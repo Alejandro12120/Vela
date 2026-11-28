@@ -787,6 +787,7 @@ impl Workspace {
                 }),
             )
             .h(px(26.))
+            .px_1()
             .when(Self::show_edit_count(count), |button| {
                 button.child(
                     div()

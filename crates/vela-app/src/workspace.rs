@@ -2061,16 +2061,19 @@ impl Workspace {
                         .px_1()
                         .into_any_element()
                     }),
-                    self.sidebar_visible.get() && window.viewport_size().width < px(862.),
+                    window.viewport_size().width
+                        < px(708.
+                            + if self.sidebar_visible.get() {
+                                sidebar::WIDTH
+                            } else {
+                                0.
+                            }),
                 ),
                 theme,
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .children(self.mcp_agent_header(theme, cx))
-                    .child(self.mcp_header(&id, theme, cx))
-                    .child(self.edit_header(&id, theme, cx)),
+                (
+                    self.mcp_action_group(&id, theme, cx),
+                    self.edit_header(&id, theme, cx),
+                ),
                 self.edit_status(&id, theme, cx),
                 cx.listener(move |this, _, window, cx| this.disconnect(&id, window, cx)),
             );
@@ -2157,9 +2160,8 @@ impl Workspace {
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap_1()
-                    .children(self.mcp_agent_header(theme, cx))
-                    .child(self.mcp_header(id, theme, cx))
+                    .gap_3()
+                    .child(self.mcp_action_group(id, theme, cx))
                     .child(self.edit_header(id, theme, cx)),
             );
         let mut details = div()

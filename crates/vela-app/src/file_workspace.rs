@@ -247,11 +247,12 @@ impl Panes {
         server: &Server,
         controls: (impl IntoElement, impl IntoElement, Option<AnyElement>, bool),
         theme: Theme,
-        edit_header: impl IntoElement,
+        action_groups: (impl IntoElement, impl IntoElement),
         edit_status: impl IntoElement,
         disconnect: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Stateful<Div> {
         let (sidebar_button, view_switch, external_terminal_button, compact) = controls;
+        let (mcp_header, edit_header) = action_groups;
         let identity = div()
             .flex_1()
             .min_w_0()
@@ -282,7 +283,17 @@ impl Panes {
             .flex_none()
             .flex()
             .items_center()
-            .gap_1()
+            .gap_3()
+            .child(mcp_header)
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(edit_header)
+                    .children(external_terminal_button),
+            )
             .child(
                 icon_text_button(
                     "disconnect",
@@ -296,9 +307,9 @@ impl Panes {
                 .h(px(26.))
                 .px_1(),
             )
-            .child(edit_header)
-            .children(external_terminal_button)
-            .when(compact, |actions| actions.justify_end().pb_2());
+            .when(compact, |actions| {
+                actions.flex_wrap().justify_end().gap_y_1().pb_2()
+            });
         div()
             .id("main")
             .relative()

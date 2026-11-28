@@ -402,6 +402,7 @@ impl Workspace {
                 }),
             )
             .h(px(26.))
+            .px_1()
             .when(count > 0, |button| {
                 button.child(pill(count.to_string(), theme.warning, theme.warning_bg))
             })

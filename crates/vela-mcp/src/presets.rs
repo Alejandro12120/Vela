@@ -172,7 +172,7 @@ pub fn readonly_profile() -> PermissionProfile {
         transfer_download: Decision::Allow,
         ..base(
             "readonly",
-            "Read-only",
+            "Read-Only",
             "Browse and download. Edits need approval.",
         )
     }
@@ -265,7 +265,7 @@ mod tests {
         assert_eq!(
             profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
             [
-                "Read-only",
+                "Read-Only",
                 "Diagnostics",
                 "Development",
                 "Production Protected"

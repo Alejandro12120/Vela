@@ -44,7 +44,7 @@ pub fn icon_button(
 pub fn icon_text_button(
     id: impl Into<ElementId>,
     name: IconName,
-    label: impl Into<SharedString>,
+    label: impl IntoElement,
     variant: Variant,
     tone: Option<Rgba>,
     theme: Theme,
@@ -53,7 +53,7 @@ pub fn icon_text_button(
     shell(id, variant, theme, on_click)
         .gap(px(6.))
         .child(icon(name).text_color(tone.unwrap_or_else(|| text_color(variant, theme))))
-        .child(label.into())
+        .child(label)
         .when_some(tone, |button, tone| button.text_color(tone))
 }
 
@@ -98,7 +98,7 @@ pub fn small_icon_text_button(
     theme: Theme,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    icon_text_button(id, name, label, variant, None, theme, on_click)
+    icon_text_button(id, name, label.into(), variant, None, theme, on_click)
         .h(px(24.))
         .px(px(9.))
         .text_size(px(12.))

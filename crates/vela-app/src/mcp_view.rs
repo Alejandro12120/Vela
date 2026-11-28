@@ -19,7 +19,8 @@ use std::{
 
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Div, ElementId, Entity, FocusHandle,
-    Focusable, FontWeight, IntoElement, SharedString, Stateful, Window, div, prelude::*, px,
+    Focusable, FontWeight, IntoElement, Pixels, SharedString, Stateful, Window, div, prelude::*,
+    px,
 };
 use vela_mcp::{
     McpConfig, PermissionProfile, ROLLBACK_DIR_NAME, RollbackStore, ServerAvailability,
@@ -398,27 +399,45 @@ impl Workspace {
         }
     }
 
-    pub(super) fn mcp_action_group(&self, id: &str, theme: Theme, cx: &Context<Self>) -> Div {
+    pub(super) fn mcp_header_status(&self, id: &str) -> McpHeaderStatus {
+        McpHeaderStatus::for_server(self.mcp.config(), id)
+    }
+
+    pub(super) fn mcp_action_group(
+        &self,
+        id: &str,
+        agents: Option<Stateful<Div>>,
+        status: &McpHeaderStatus,
+        label_max: Pixels,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
         div()
             .flex_none()
             .flex()
             .items_center()
             .gap_1()
-            .children(self.mcp_agent_header(theme, cx))
-            .child(self.mcp_header(id, theme, cx))
+            .children(agents)
+            .child(self.mcp_header(id, status, label_max, theme, cx))
     }
 
-    fn mcp_header(&self, id: &str, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
-        let status = McpHeaderStatus::for_server(self.mcp.config(), id);
+    fn mcp_header(
+        &self,
+        id: &str,
+        status: &McpHeaderStatus,
+        label_max: Pixels,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let tooltip: SharedString = status.tooltip().into();
         let id = id.to_owned();
         icon_text_button(
             "open-server-mcp",
             IconName::Shield,
             div()
-                .max_w(px(128.))
+                .max_w(label_max)
                 .truncate()
-                .child(format!("MCP: {}", status.label())),
+                .child(status.button_label()),
             Variant::Secondary,
             status.is_off().then_some(theme.secondary_text),
             theme,
@@ -825,7 +844,7 @@ fn technical_sentence(
         )
 }
 
-enum McpHeaderStatus {
+pub(super) enum McpHeaderStatus {
     Profile(String),
     GloballyOff,
     ServerOff,
@@ -857,6 +876,10 @@ impl McpHeaderStatus {
             Self::Profile(name) => name,
             _ => "Off",
         }
+    }
+
+    pub(super) fn button_label(&self) -> String {
+        format!("MCP: {}", self.label())
     }
 
     fn is_off(&self) -> bool {

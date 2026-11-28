@@ -45,6 +45,7 @@ pub enum IconName {
     Key,
     Lock,
     Shield,
+    Activity,
     Plug,
     Unplug,
     Spinner,
@@ -103,6 +104,7 @@ impl IconName {
         IconName::Key,
         IconName::Lock,
         IconName::Shield,
+        IconName::Activity,
         IconName::Plug,
         IconName::Unplug,
         IconName::Spinner,
@@ -159,6 +161,7 @@ impl IconName {
             Self::Key => "icons/key-round.svg",
             Self::Lock => "icons/lock.svg",
             Self::Shield => "icons/shield.svg",
+            Self::Activity => "icons/activity.svg",
             Self::Plug => "icons/plug.svg",
             Self::Unplug => "icons/unplug.svg",
             Self::Spinner => "icons/loader-circle.svg",
@@ -184,6 +187,10 @@ const ICONS: &[(&str, &[u8])] = &[
     (
         "icons/shield.svg",
         include_bytes!("../assets/icons/shield.svg"),
+    ),
+    (
+        "icons/activity.svg",
+        include_bytes!("../assets/icons/activity.svg"),
     ),
     (
         "icons/search.svg",

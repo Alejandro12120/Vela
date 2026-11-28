@@ -42,7 +42,10 @@ use crate::{
     },
     dev,
     external_terminal::{self, ExternalTerminals},
-    file_workspace::{Panes, SessionView, session_switch},
+    file_workspace::{
+        HEADER_BUTTON_CHROME, MCP_LABEL_MAX, Panes, SessionHeaderLayout, SessionView,
+        header_text_width, session_action_button, session_identity_width, session_switch,
+    },
     form::{Errors, Field, Form},
     icons::{IconName, icon},
     pane::{PaneMemory, icon_button},
@@ -2031,6 +2034,40 @@ impl Workspace {
             && let Some(Connection::Connected { panes, .. }) = self.connections.get(&server.id)
         {
             let id = server.id.clone();
+            let terminal_label = (panes.view == SessionView::Terminal)
+                .then(|| external_terminal::action_label("Open", ExternalTerminals::selected(cx)));
+            let mcp_status = self.mcp_header_status(&id);
+            let (agents_button, agents_width) = self.mcp_agent_header(theme, window, cx).unzip();
+            let edit_count = self.edit_header_count(&id);
+            let button_width =
+                |label: &str| HEADER_BUTTON_CHROME + header_text_width(window, label, 13.);
+            let edits_badge_width = if edit_count > 0 {
+                px(8. + 6.) + header_text_width(window, &edit_count.to_string(), 12.)
+            } else {
+                px(0.)
+            };
+            let sidebar_width = if self.sidebar_visible.get() {
+                px(sidebar::WIDTH)
+            } else {
+                px(0.)
+            };
+            let layout = SessionHeaderLayout::new(
+                window.viewport_size().width - sidebar_width,
+                session_identity_width(window),
+                agents_width,
+                header_text_width(window, &mcp_status.button_label(), 13.).min(MCP_LABEL_MAX),
+                button_width("Edits") + edits_badge_width,
+                terminal_label.as_deref().map(button_width),
+                button_width("Disconnect"),
+            );
+            let mcp_header = self.mcp_action_group(
+                &id,
+                agents_button,
+                &mcp_status,
+                layout.mcp_label_max,
+                theme,
+                cx,
+            );
             return panes.render(
                 server,
                 (
@@ -2042,38 +2079,23 @@ impl Workspace {
                                 .update(cx, |this, cx| this.switch_session_view(view, window, cx));
                         }
                     }),
-                    (panes.view == SessionView::Terminal).then(|| {
-                        icon_text_button(
+                    terminal_label.map(|label| {
+                        session_action_button(
                             "open-external-terminal",
                             IconName::ExternalLink,
-                            external_terminal::action_label(
-                                "Open",
-                                ExternalTerminals::selected(cx),
-                            ),
-                            Variant::Secondary,
-                            None,
+                            label,
+                            layout.terminal_icon_only,
                             theme,
                             cx.listener(|this, _, window, cx| {
                                 this.open_in_external_terminal(window, cx)
                             }),
                         )
-                        .h(px(26.))
-                        .px_1()
                         .into_any_element()
                     }),
-                    window.viewport_size().width
-                        < px(708.
-                            + if self.sidebar_visible.get() {
-                                sidebar::WIDTH
-                            } else {
-                                0.
-                            }),
+                    layout,
                 ),
                 theme,
-                (
-                    self.mcp_action_group(&id, theme, cx),
-                    self.edit_header(&id, theme, cx),
-                ),
+                (mcp_header, self.edit_header(edit_count, theme, cx)),
                 self.edit_status(&id, theme, cx),
                 cx.listener(move |this, _, window, cx| this.disconnect(&id, window, cx)),
             );
@@ -2113,9 +2135,12 @@ impl Workspace {
             } else {
                 "Connect to a server to get started"
             };
-            return panel.children(self.mcp_agent_header(theme, cx)).when(
-                self.config_error.is_none(),
-                |panel| {
+            return panel
+                .children(
+                    self.mcp_agent_header(theme, window, cx)
+                        .map(|(button, _)| button),
+                )
+                .when(self.config_error.is_none(), |panel| {
                     panel.child(
                         div()
                             .size_full()
@@ -2125,8 +2150,7 @@ impl Workspace {
                             .text_color(theme.secondary_text)
                             .child(hint),
                     )
-                },
-            );
+                });
         };
         let id = &server.id;
         let header = div()
@@ -2161,8 +2185,18 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(self.mcp_action_group(id, theme, cx))
-                    .child(self.edit_header(id, theme, cx)),
+                    .child(
+                        self.mcp_action_group(
+                            id,
+                            self.mcp_agent_header(theme, window, cx)
+                                .map(|(button, _)| button),
+                            &self.mcp_header_status(id),
+                            MCP_LABEL_MAX,
+                            theme,
+                            cx,
+                        ),
+                    )
+                    .child(self.edit_header(self.edit_header_count(id), theme, cx)),
             );
         let mut details = div()
             .mt_2()

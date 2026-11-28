@@ -8,15 +8,16 @@ use std::{
 
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, ClickEvent, Div, Entity, FocusHandle,
-    FontWeight, Stateful, Window, div, prelude::*, px,
+    Font, FontWeight, Pixels, SharedString, Stateful, TextRun, Window, div, prelude::*, px,
 };
 use vela_core::{Session, config::Server};
 
 use crate::{
     components::{
-        button::{Variant, icon_text_button},
+        button::{Variant, icon_button, icon_text_button},
         motion,
     },
+    context_menu::Tooltip,
     dev,
     icons::IconName,
     pane::{Pane, PaneMemory, Source},
@@ -39,6 +40,113 @@ impl SessionView {
             Self::Terminal => "Terminal",
         }
     }
+}
+
+pub const MCP_LABEL_MAX: Pixels = px(128.);
+const ICON_BUTTON_WIDTH: Pixels = px(26.);
+// Icon, label gap, horizontal padding and borders.
+pub const HEADER_BUTTON_CHROME: Pixels = px(16. + 6. + 8. + 2.);
+
+pub struct SessionHeaderLayout {
+    pub compact: bool,
+    pub terminal_icon_only: bool,
+    disconnect_icon_only: bool,
+    pub mcp_label_max: Pixels,
+}
+
+impl SessionHeaderLayout {
+    pub fn new(
+        pane_width: Pixels,
+        identity_width: Pixels,
+        agents: Option<Pixels>,
+        mcp_label: Pixels,
+        edits: Pixels,
+        terminal: Option<Pixels>,
+        disconnect: Pixels,
+    ) -> Self {
+        // Header padding and the two gaps between the three action groups.
+        let available = pane_width - px(16.);
+        let mut actions = px(24.) + HEADER_BUTTON_CHROME + mcp_label + edits + disconnect;
+        if let Some(agents) = agents {
+            actions += agents + px(4.);
+        }
+        if let Some(terminal) = terminal {
+            actions += terminal + px(4.);
+        }
+        let compact = pane_width < px(708.)
+            || (agents.is_some() && available < identity_width + px(4.) + actions);
+        let terminal_icon_only = compact && actions > available && terminal.is_some();
+        if terminal_icon_only {
+            actions -= terminal.unwrap_or_default() - ICON_BUTTON_WIDTH;
+        }
+        let disconnect_icon_only = compact && actions > available;
+        if disconnect_icon_only {
+            actions -= disconnect - ICON_BUTTON_WIDTH;
+        }
+        let mcp_label_max = if compact && actions > available {
+            (mcp_label - (actions - available)).max(px(0.))
+        } else {
+            MCP_LABEL_MAX
+        };
+        Self {
+            compact,
+            terminal_icon_only,
+            disconnect_icon_only,
+            mcp_label_max,
+        }
+    }
+}
+
+pub fn header_text_width(window: &Window, label: &str, size: f32) -> Pixels {
+    // Match the workspace's system font and the buttons' medium weight.
+    let line = label.split('\n').next().unwrap_or_default();
+    let run = TextRun {
+        len: line.len(),
+        font: Font {
+            weight: FontWeight::MEDIUM,
+            ..Font::default()
+        },
+        color: Default::default(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_line(line.to_owned().into(), px(size), &[run], None)
+        .width
+        .ceil()
+}
+
+pub fn session_identity_width(window: &Window) -> Pixels {
+    // Sidebar toggle, both view tabs, their gaps, and room for name and destination.
+    px(24. + 16. + 120. + 80.)
+        + [SessionView::Files, SessionView::Terminal]
+            .into_iter()
+            .map(|view| {
+                HEADER_BUTTON_CHROME - px(2.) + header_text_width(window, view.label(), 13.)
+            })
+            .sum::<Pixels>()
+}
+
+pub fn session_action_button(
+    id: &'static str,
+    icon: IconName,
+    label: impl Into<SharedString>,
+    icon_only: bool,
+    theme: Theme,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let label = label.into();
+    if icon_only {
+        icon_button(id, label.clone(), icon, Variant::Secondary, theme, on_click)
+            .w(ICON_BUTTON_WIDTH)
+            .px_0()
+            .hoverable_tooltip(move |_, cx| cx.new(|_| Tooltip(label.clone())).into())
+    } else {
+        icon_text_button(id, icon, label, Variant::Secondary, None, theme, on_click).px_1()
+    }
+    .h(ICON_BUTTON_WIDTH)
 }
 
 pub struct Panes {
@@ -245,13 +353,18 @@ impl Panes {
     pub fn render(
         &self,
         server: &Server,
-        controls: (impl IntoElement, impl IntoElement, Option<AnyElement>, bool),
+        controls: (
+            impl IntoElement,
+            impl IntoElement,
+            Option<AnyElement>,
+            SessionHeaderLayout,
+        ),
         theme: Theme,
         action_groups: (impl IntoElement, impl IntoElement),
         edit_status: impl IntoElement,
         disconnect: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Stateful<Div> {
-        let (sidebar_button, view_switch, external_terminal_button, compact) = controls;
+        let (sidebar_button, view_switch, external_terminal_button, layout) = controls;
         let (mcp_header, edit_header) = action_groups;
         let identity = div()
             .flex_1()
@@ -294,22 +407,15 @@ impl Panes {
                     .child(edit_header)
                     .children(external_terminal_button),
             )
-            .child(
-                icon_text_button(
-                    "disconnect",
-                    IconName::Unplug,
-                    "Disconnect",
-                    Variant::Secondary,
-                    None,
-                    theme,
-                    disconnect,
-                )
-                .h(px(26.))
-                .px_1(),
-            )
-            .when(compact, |actions| {
-                actions.flex_wrap().justify_end().gap_y_1().pb_2()
-            });
+            .child(session_action_button(
+                "disconnect",
+                IconName::Unplug,
+                "Disconnect",
+                layout.disconnect_icon_only,
+                theme,
+                disconnect,
+            ))
+            .when(layout.compact, |actions| actions.justify_end().pb_2());
         div()
             .id("main")
             .relative()
@@ -328,7 +434,7 @@ impl Panes {
                     .when(theme.glassy, |header| header.bg(theme.chrome(theme.panel)))
                     .border_b_1()
                     .border_color(theme.border)
-                    .when(compact, |header| header.flex_col().gap_0())
+                    .when(layout.compact, |header| header.flex_col().gap_0())
                     .child(identity)
                     .child(actions),
             )
@@ -370,4 +476,56 @@ pub fn session_switch(
             .px_1()
             .gap_1()
         }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agents_can_require_compact_before_the_regular_breakpoint() {
+        let layout = |agents, terminal| {
+            SessionHeaderLayout::new(
+                px(868.),
+                px(380.),
+                agents,
+                px(96.),
+                px(83.),
+                terminal,
+                px(98.),
+            )
+        };
+        assert!(!layout(None, Some(px(110.))).compact);
+        assert!(!layout(Some(px(99.)), None).compact);
+        assert!(layout(Some(px(99.)), Some(px(110.))).compact);
+    }
+
+    #[test]
+    fn compact_actions_reduce_labels_only_as_needed() {
+        let layout = |pane_width, mcp_label| {
+            SessionHeaderLayout::new(
+                px(pane_width),
+                px(380.),
+                Some(px(130.)),
+                mcp_label,
+                px(83.),
+                Some(px(110.)),
+                px(98.),
+            )
+        };
+        let ample = layout(640., MCP_LABEL_MAX);
+        assert!(ample.compact);
+        assert!(!ample.terminal_icon_only);
+        assert!(!ample.disconnect_icon_only);
+
+        let narrow = layout(504., px(60.));
+        assert!(narrow.terminal_icon_only);
+        assert!(!narrow.disconnect_icon_only);
+        assert_eq!(narrow.mcp_label_max, MCP_LABEL_MAX);
+
+        let minimum = layout(408., MCP_LABEL_MAX);
+        assert!(minimum.terminal_icon_only);
+        assert!(minimum.disconnect_icon_only);
+        assert_eq!(minimum.mcp_label_max, px(63.));
+    }
 }

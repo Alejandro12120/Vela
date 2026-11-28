@@ -15,6 +15,7 @@ use vela_mcp::{ServerIdentity, config::ServerAvailability, ipc::socket_path};
 use super::*;
 use crate::{
     components::button::{icon_text_button, small_icon_text_button},
+    file_workspace::{HEADER_BUTTON_CHROME, header_text_width},
     mcp_broker::{Activity, Answer, Approval, Backend, Broker, Reply, Status, UiRequest, Worker},
     mcp_model::{DiffLine, approval_text, classify_diff_line},
     workspace::Connection,
@@ -372,8 +373,9 @@ impl Workspace {
     pub(in crate::workspace) fn mcp_agent_header(
         &self,
         theme: Theme,
+        window: &Window,
         cx: &Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Option<(Stateful<Div>, Pixels)> {
         let state = self.mcp_live.broker.state();
         if !state.config.enabled {
             return None;
@@ -383,10 +385,19 @@ impl Workspace {
         if count == 0 && !jit && state.agents.is_empty() && state.history.is_empty() {
             return None;
         }
-        Some(
+        let count = (count > 0).then(|| count.to_string());
+        let pills = [count.as_deref(), jit.then_some("JIT")];
+        let width = HEADER_BUTTON_CHROME
+            + header_text_width(window, "Agents", 13.)
+            + pills
+                .into_iter()
+                .flatten()
+                .map(|label| px(12. + 6.) + header_text_width(window, label, 12.))
+                .sum::<Pixels>();
+        Some((
             icon_text_button(
                 "mcp-agents",
-                IconName::Shield,
+                IconName::Activity,
                 "Agents",
                 if self.mcp_live.popover {
                     Variant::Selected
@@ -403,14 +414,14 @@ impl Workspace {
             )
             .h(px(26.))
             .px_1()
-            .when(count > 0, |button| {
-                button.child(pill(count.to_string(), theme.warning, theme.warning_bg))
-            })
-            .when(jit, |button| {
-                button.child(pill("JIT".into(), theme.warning, theme.warning_bg))
-            })
-            .into_any_element(),
-        )
+            .children(
+                pills
+                    .into_iter()
+                    .flatten()
+                    .map(|label| pill(label.to_owned(), theme.warning, theme.warning_bg)),
+            ),
+            width,
+        ))
     }
 
     pub(in crate::workspace) fn dismiss_mcp_activity(&mut self, cx: &mut Context<Self>) {
@@ -561,7 +572,7 @@ impl Workspace {
             .items_center()
             .gap_2()
             .min_w_0()
-            .child(icon(IconName::Shield).text_color(theme.warning))
+            .child(icon(IconName::Activity).text_color(theme.warning))
             .child(
                 div()
                     .max_w(px(160.))

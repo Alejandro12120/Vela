@@ -51,6 +51,8 @@ mod pasteboard {
     }
 }
 
+const EXTERNAL_DRAG: bool = cfg!(any(target_os = "macos", target_os = "linux"));
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Purpose {
     Copy,
@@ -405,13 +407,15 @@ impl Pane {
         let resolver = pane.clone();
         element
             .on_drag(drag, move |drag, offset, window, cx| {
-                if cfg!(target_os = "macos") {
+                if EXTERNAL_DRAG {
                     let _ = pane.update(cx, |pane, cx| pane.start_drag(drag, window, cx));
                 }
                 Self::drag_chip(drag, offset, window, cx)
             })
-            .when(cfg!(target_os = "macos"), |element| {
+            .when(EXTERNAL_DRAG, |element| {
                 // GPUI 0.3.11 offers Copy only for NSDraggingContext::OutsideApplication.
+                // Wayland offers Copy | Move via the standard data device;
+                // external dragging does not require data-control support.
                 element.external_drag_payload(move |drag: &Drag, window, cx| {
                     resolver
                         .update(cx, |pane, cx| pane.finder_drag_payload(drag, window, cx))
@@ -461,6 +465,12 @@ impl Pane {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<ExternalDragPayload> {
+        // GPUI offers Copy | Move on Wayland. Keep original local paths out
+        // until Dolphin's modifier/drop behavior is verified to require an
+        // explicit move choice; remote drags expose disposable staging only.
+        if cfg!(target_os = "linux") && drag.side == Side::Local {
+            return None;
+        }
         let paths = drag.paths.shared();
         let entries = if drag.side == Side::Local {
             local_urls(&paths)

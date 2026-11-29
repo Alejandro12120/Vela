@@ -36,9 +36,10 @@ pub fn root() -> io::Result<PathBuf> {
 }
 
 pub struct Directory {
+    // Held only to keep the lock until drop, so the name starts with `_`.
     // Dropped before `temp`: Windows can't delete a folder that holds an
-    // open file. `remove` releases it early for the same reason.
-    lock: Cell<Option<File>>,
+    // open file. `remove` releases it early there for the same reason.
+    _lock: Cell<Option<File>>,
     temp: tempfile::TempDir,
     keep: Cell<bool>,
 }
@@ -55,7 +56,7 @@ impl Directory {
     pub fn remove(&self) -> io::Result<()> {
         // Windows can't delete the folder while its lock file is open.
         #[cfg(windows)]
-        drop(self.lock.take());
+        drop(self._lock.take());
         remove_directory(self.path())
     }
 }
@@ -115,7 +116,7 @@ pub fn create(root: &Path) -> io::Result<Directory> {
     let temp = temp.tempdir_in(root)?;
     let stage_lock = lock(temp.path())?;
     Ok(Directory {
-        lock: Cell::new(Some(stage_lock)),
+        _lock: Cell::new(Some(stage_lock)),
         temp,
         keep: Cell::new(false),
     })

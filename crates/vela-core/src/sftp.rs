@@ -25,6 +25,9 @@ use crate::{
     ssh::{self, Master, Process},
 };
 
+#[cfg(test)]
+pub(crate) mod tests;
+
 pub(crate) const CHUNK_SIZE: usize = 64 * 1024;
 const BULK_CHUNK_SIZE: usize = 3 * CHUNK_SIZE;
 pub(crate) const PIPELINE_THRESHOLD: u64 = 512 * 1024;
@@ -427,12 +430,20 @@ pub(crate) async fn read_staged(
     budget: Option<(u64, u64)>,
 ) -> Result<(), Error> {
     let mut done = 0u64;
-    let chunk_size = BULK_CHUNK_SIZE;
     loop {
         check_cancel(cancel)?;
-        let reads = (0..PIPELINE_WIDTH).map(|index| {
+        let max_batch = (PIPELINE_WIDTH * BULK_CHUNK_SIZE) as u64;
+        // Request one byte beyond the remaining budget to distinguish EOF from overflow.
+        let batch_size = budget.map_or(max_batch, |(start, limit)| {
+            limit
+                .saturating_sub(start.saturating_add(done))
+                .saturating_add(1)
+                .min(max_batch)
+        }) as usize;
+        let reads = (0..batch_size).step_by(BULK_CHUNK_SIZE).map(|lane| {
             let mut file = source.clone();
-            let offset = done.saturating_add((index * chunk_size) as u64);
+            let offset = done.saturating_add(lane as u64);
+            let chunk_size = BULK_CHUNK_SIZE.min(batch_size - lane);
             async move {
                 let mut bytes = Vec::new();
                 file.seek(io::SeekFrom::Start(offset)).await?;
@@ -458,13 +469,13 @@ pub(crate) async fn read_staged(
                     chunk.clear();
                     buffer = chunk;
                 }
-                Ok::<_, Error>(bytes)
+                Ok::<_, Error>((bytes, chunk_size))
             }
         });
         let mut eof = false;
         for result in join_batch(reads).await {
             check_cancel(cancel)?;
-            let bytes = result?;
+            let (bytes, chunk_size) = result?;
             let allowed = budget.map_or(bytes.len(), |(start, limit)| {
                 limit
                     .saturating_sub(start.saturating_add(done))
@@ -475,15 +486,14 @@ pub(crate) async fn read_staged(
                 done += allowed as u64;
                 progress(done);
             }
-            if let Some((start, limit)) = budget
+            if let Some((start, _)) = budget
                 && allowed != bytes.len()
             {
-                crate::transfer::check_size(
+                return Err(Error::SizeLimit(
                     start
                         .saturating_add(done)
                         .saturating_add((bytes.len() - allowed) as u64),
-                    limit,
-                )?;
+                ));
             }
             if bytes.len() < chunk_size {
                 eof = true;

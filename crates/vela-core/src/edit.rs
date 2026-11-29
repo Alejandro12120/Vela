@@ -491,7 +491,9 @@ impl Index {
                 }
                 Ok(false) => true,
                 Err(error) => {
-                    result = Err(error);
+                    if result.is_ok() {
+                        result = Err(error);
+                    }
                     true
                 }
             }

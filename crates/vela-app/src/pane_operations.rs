@@ -155,6 +155,17 @@ impl DragPaths {
     }
 }
 
+fn drag_selection(tree: &Tree, path: &Arc<Path>, name: &SharedString) -> (DragPaths, SharedString) {
+    if tree.selected.len() > 1 && tree.selected.contains(path) {
+        let selected = tree.selected_paths();
+        if selected.len() > 1 {
+            let label = format!("{} items", selected.len()).into();
+            return (DragPaths::Multi(selected), label);
+        }
+    }
+    (DragPaths::Single(path.clone()), name.clone())
+}
+
 pub(super) struct DragChip {
     drag: Drag,
     offset: Point<Pixels>,
@@ -207,13 +218,7 @@ impl Pane {
         pane: EntityId,
     ) -> Option<Drag> {
         self.operations.as_ref()?;
-        let (paths, label) = if self.tree.selected.len() > 1 && self.tree.selected.contains(path) {
-            let selected = self.selected_paths();
-            let label = format!("{} items", selected.len()).into();
-            (DragPaths::Multi(selected), label)
-        } else {
-            (DragPaths::Single(path.clone()), name.clone())
-        };
+        let (paths, label) = drag_selection(&self.tree, path, name);
         Some(Drag {
             side: self.source.side(),
             pane,
@@ -915,6 +920,33 @@ fn runnable(mode: Option<u32>, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drags_one_visible_item_by_name_when_another_selected_path_is_hidden() {
+        let root = PathBuf::from("/files");
+        let path: Arc<Path> = root.join("visible.txt").into();
+        let mut tree = Tree::new(root.clone(), false, Default::default());
+        tree.finish(
+            root.as_path().into(),
+            Ok(crate::tree::prepare(
+                &root,
+                vec![vela_core::Entry {
+                    name: "visible.txt".into(),
+                    kind: vela_core::EntryKind::File,
+                    symlink_target_kind: None,
+                    size: None,
+                    mtime: None,
+                    mode: None,
+                }],
+            )),
+        );
+        tree.selected.insert(path.clone());
+        tree.selected.insert(root.join(".hidden.txt").into());
+
+        let (paths, label) = drag_selection(&tree, &path, &"visible.txt".into());
+        assert_eq!(label, "visible.txt");
+        assert!(matches!(paths, DragPaths::Single(selected) if selected == path));
+    }
 
     #[test]
     fn runs_files_with_an_execute_bit_or_a_sh_name() {

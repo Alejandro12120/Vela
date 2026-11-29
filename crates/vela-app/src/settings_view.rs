@@ -424,6 +424,12 @@ impl Workspace {
             .spawn(async move { vela_core::bitwarden_agent_sockets().contains(&socket) });
         cx.spawn_in(window, async move |this, cx| {
             let is_bitwarden = check.await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                if this.settings_page.agent_probe_generation == generation {
+                    this.settings_page.is_bitwarden_agent = is_bitwarden;
+                    cx.notify();
+                }
+            });
             let result = match client {
                 Some(client) => client.list_agent_keys(path).await.map(|keys| keys.len()),
                 None => Err(AgentError::Unavailable),
@@ -431,7 +437,6 @@ impl Workspace {
             let _ = this.update_in(cx, |this, _, cx| {
                 if this.settings_page.agent_probe_generation == generation {
                     this.settings_page.agent_probe = Some(result);
-                    this.settings_page.is_bitwarden_agent = is_bitwarden;
                     cx.notify();
                 }
             });
@@ -1082,9 +1087,30 @@ impl Workspace {
                     .min_h_0()
                     .child({
                         let viewport = self.settings_page.settings_viewport.clone();
-                        canvas(move |rect, _, _| viewport.set(Some(rect)), |_, _, _, _| {})
-                            .absolute()
-                            .inset_0()
+                        let picker = self
+                            .settings_page
+                            .settings_menu
+                            .as_ref()
+                            .filter(|menu| !menu.closing)
+                            .map(|menu| menu.picker);
+                        let weak = cx.weak_entity();
+                        canvas(
+                            move |rect, _, cx| {
+                                if viewport.replace(Some(rect)) != Some(rect)
+                                    && let Some(picker) = picker
+                                {
+                                    let weak = weak.clone();
+                                    cx.defer(move |cx| {
+                                        let _ = weak.update(cx, |this, cx| {
+                                            this.update_settings_menu_placement(picker, cx);
+                                        });
+                                    });
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0()
                     })
                     .child(
                         div()

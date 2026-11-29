@@ -1021,10 +1021,21 @@ impl Transfers {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct HistoryItem {
     job: JobId,
     detail: Option<usize>,
+    has_bottom_pad: bool,
+}
+
+impl HistoryItem {
+    fn for_job(job: JobId, details: usize) -> impl Iterator<Item = Self> {
+        (0..=details).map(move |index| Self {
+            job,
+            detail: index.checked_sub(1),
+            has_bottom_pad: index == details,
+        })
+    }
 }
 
 struct HistoryState {
@@ -1051,14 +1062,7 @@ impl RenderOnce for TransferHistory {
                     let items: Rc<[_]> = queue
                         .rows
                         .iter()
-                        .flat_map(|row| {
-                            std::iter::once(None)
-                                .chain((0..row.details.len()).map(Some))
-                                .map(|detail| HistoryItem {
-                                    job: row.id,
-                                    detail,
-                                })
-                        })
+                        .flat_map(|row| HistoryItem::for_job(row.id, row.details.len()))
                         .collect();
                     let prefix = history
                         .items
@@ -1091,11 +1095,11 @@ impl RenderOnce for TransferHistory {
                         div()
                             .text_size(px(12.))
                             .text_color(theme.secondary_text)
-                            .when(detail + 1 == row.details.len(), |row| row.pb_1())
+                            .when(item.has_bottom_pad, |row| row.pb_1())
                             .child(row.details[detail].clone())
                             .into_any_element()
                     } else {
-                        history_heading(row, theme).into_any_element()
+                        history_heading(row, item.has_bottom_pad, theme).into_any_element()
                     }
                 })
                 .with_sizing_behavior(ListSizingBehavior::Infer)
@@ -1133,7 +1137,7 @@ impl RenderOnce for TransferHistory {
     }
 }
 
-fn history_heading(row: &Row, theme: Theme) -> gpui::Div {
+fn history_heading(row: &Row, has_bottom_pad: bool, theme: Theme) -> gpui::Div {
     let (direction, direction_icon) = match row.direction {
         Direction::Upload => (Cow::Borrowed("Upload"), IconName::Upload),
         Direction::Download => (Cow::Borrowed("Download"), IconName::Download),
@@ -1165,7 +1169,7 @@ fn history_heading(row: &Row, theme: Theme) -> gpui::Div {
         .border_t_1()
         .border_color(theme.border)
         .pt_1()
-        .when(row.details.is_empty(), |row| row.pb_1())
+        .when(has_bottom_pad, |row| row.pb_1())
         .child(
             div()
                 .flex()
@@ -1263,6 +1267,22 @@ impl Render for TransferOverlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_row_identity_changes_when_bottom_padding_moves() {
+        let heading = HistoryItem::for_job(1, 0).next().unwrap();
+        let first: Vec<_> = HistoryItem::for_job(1, 1).collect();
+        let second: Vec<_> = HistoryItem::for_job(1, 2).collect();
+
+        assert!(heading.has_bottom_pad);
+        assert_ne!(heading, first[0]);
+        assert!(!first[0].has_bottom_pad);
+        assert_eq!(first[0], second[0]);
+        assert!(first[1].has_bottom_pad);
+        assert_ne!(first[1], second[1]);
+        assert!(!second[1].has_bottom_pad);
+        assert!(second[2].has_bottom_pad);
+    }
 
     #[test]
     fn queue_status_and_progress() {

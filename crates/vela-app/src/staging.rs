@@ -16,6 +16,14 @@ pub fn root() -> io::Result<PathBuf> {
     if let Some(path) = crate::dev::staging_root() {
         return Ok(path);
     }
+    #[cfg(target_os = "linux")]
+    return std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| std::env::home_dir().map(|home| home.join(".cache")))
+        .map(|cache| cache.join("vela/staging"))
+        .ok_or_else(|| io::Error::other("Cache folder not found"));
+    #[cfg(not(target_os = "linux"))]
     std::env::home_dir()
         .map(|home| home.join("Library/Caches/Vela/staging"))
         .ok_or_else(|| io::Error::other("Cache folder not found"))
@@ -89,7 +97,7 @@ pub fn cleanup(root: &Path, paths: &[PathBuf]) -> io::Result<()> {
     cleanup_matching(root, paths, |_| true)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn cleanup_before(
     root: &Path,
     paths: &[PathBuf],

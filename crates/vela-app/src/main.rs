@@ -13,6 +13,8 @@ mod keybindings;
 mod left_pane;
 mod move_paths;
 mod pane;
+#[cfg(target_os = "linux")]
+mod pasteboard_linux;
 #[cfg(target_os = "macos")]
 mod pasteboard_macos;
 mod rename;

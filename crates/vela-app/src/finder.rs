@@ -24,9 +24,16 @@ use crate::{dev, file_metadata, staging, transfers_view::TransferOrigin};
 #[cfg(target_os = "macos")]
 use crate::pasteboard_macos as pasteboard;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+use crate::pasteboard_linux as pasteboard;
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 mod pasteboard {
     use std::{io, path::PathBuf};
+
+    pub fn available() -> bool {
+        false
+    }
 
     pub fn change_count() -> isize {
         0
@@ -135,21 +142,23 @@ impl Global for FinderClipboard {}
 
 pub fn initialize(cx: &mut App) {
     cx.set_global(FinderClipboard::default());
-    #[cfg(target_os = "macos")]
-    match staging::root() {
-        Ok(root) if root.is_dir() => {
-            let cutoff = std::time::SystemTime::now();
-            let paths = clipboard_paths(cx);
-            cx.background_executor()
-                .spawn(async move {
-                    if let Err(error) = staging::cleanup_before(&root, &paths, cutoff) {
-                        dev::log(format_args!("Finder cache: {error}"));
-                    }
-                })
-                .detach();
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if pasteboard::available() {
+        match staging::root() {
+            Ok(root) if root.is_dir() => {
+                let cutoff = std::time::SystemTime::now();
+                let paths = clipboard_paths(cx);
+                cx.background_executor()
+                    .spawn(async move {
+                        if let Err(error) = staging::cleanup_before(&root, &paths, cutoff) {
+                            dev::log(format_args!("Finder cache: {error}"));
+                        }
+                    })
+                    .detach();
+            }
+            Ok(_) => {}
+            Err(error) => dev::log(format_args!("Finder cache: {error}")),
         }
-        Ok(_) => {}
-        Err(error) => dev::log(format_args!("Finder cache: {error}")),
     }
 }
 
@@ -195,7 +204,7 @@ pub fn quit_cleanup(cx: &mut App) -> impl FnOnce() + use<> {
 }
 
 fn cleanup(cx: &App) {
-    if cfg!(target_os = "macos") {
+    if pasteboard::available() {
         let result = staging::root().and_then(|root| {
             if root.is_dir() {
                 staging::cleanup(&root, &clipboard_paths(cx))?;
@@ -319,10 +328,10 @@ impl Pane {
                 });
             let paired = copy.is_some();
             cx.global_mut::<FinderClipboard>().pane_copy = copy;
-            if cfg!(target_os = "macos") && (native || !paired) {
+            if pasteboard::available() && (native || !paired) {
                 self.begin_copy(paths, true, window, cx);
             }
-        } else if cfg!(target_os = "macos") {
+        } else if pasteboard::available() {
             match pasteboard::write(&local_urls(&paths)) {
                 Ok(()) => {
                     let clipboard = cx.global_mut::<FinderClipboard>();
@@ -339,7 +348,9 @@ impl Pane {
     }
 
     pub fn dev_copy(&mut self, paths: Vec<PathBuf>, window: &Window, cx: &mut Context<Self>) {
-        self.begin_copy(paths.into(), false, window, cx);
+        if pasteboard::available() {
+            self.begin_copy(paths.into(), false, window, cx);
+        }
     }
 
     fn begin_copy(
@@ -680,7 +691,7 @@ impl Pane {
                         return match status {
                             Status::Cancelled => Ok(None),
                             Status::Completed if !staged.urls.is_empty() => Ok(Some(staged)),
-                            _ => Err("Couldn't prepare the files for Finder".into()),
+                            _ => Err(prepare_error().into()),
                         };
                     }
                 }
@@ -762,7 +773,7 @@ impl Pane {
             }
             clipboard.current = Some(ClipboardCopy { staged, session });
             cleanup(cx);
-            "Ready to paste in Finder"
+            ready_message()
         } else {
             self.finder.ready.insert(paths, staged);
             "Ready to drag"
@@ -774,6 +785,22 @@ impl Pane {
 fn size_message(bytes: u64) -> String {
     let size = file_metadata::format_size(bytes);
     format!("Too large to copy to the clipboard ({size}). Use Download.")
+}
+
+fn prepare_error() -> &'static str {
+    if cfg!(target_os = "linux") {
+        "Couldn't prepare the files for the file manager"
+    } else {
+        "Couldn't prepare the files for Finder"
+    }
+}
+
+fn ready_message() -> &'static str {
+    if cfg!(target_os = "linux") {
+        "Ready to paste in the file manager"
+    } else {
+        "Ready to paste in Finder"
+    }
 }
 
 #[cfg(test)]

@@ -1,27 +1,32 @@
 //! Recursive file transfers and the session worker's transfer messages.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap, VecDeque},
     ffi::{OsStr, OsString},
     io,
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Component, Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime},
 };
 
-use openssh_sftp_client::{Sftp, UnixTimeStamp, error::SftpErrorKind, metadata::MetaDataBuilder};
+use openssh_sftp_client::{
+    Sftp, UnixTimeStamp,
+    error::SftpErrorKind,
+    metadata::{MetaData, MetaDataBuilder},
+};
 use tokio::{fs, task::JoinSet};
 
-use crate::{Entry, EntryKind, Error, local, sftp};
+use crate::{Entry, EntryKind, Error, Session, local, sftp};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Direction {
     Upload,
     Download,
+    Relay,
 }
 
 #[derive(Clone, Debug)]
@@ -157,16 +162,104 @@ pub struct Job {
     pub cancel: Cancel,
 }
 
+#[derive(Clone, Copy)]
+enum Endpoint<'a> {
+    Local,
+    Remote(&'a Sftp),
+}
+
+#[derive(Default)]
+struct CopyProgress {
+    bytes: u64,
+    directories: Vec<(PathBuf, Option<u32>, Option<SystemTime>)>,
+}
+
+type DirectoryMetadata = (PathBuf, Option<u32>, Option<SystemTime>);
+type PlanningNode = Result<(Entry, Vec<Entry>), Error>;
+type PlannedItem = (PathBuf, PathBuf, Entry);
+type PreparedBatch<'a> = VecDeque<(Result<PreparedFile<'a>, Error>, u64)>;
+const MAX_TREE_DEPTH: usize = 128;
+const MAX_PLAN_ENTRIES: usize = 250_000;
+const SMALL_FILE_LIMIT: u64 = 256 * 1024;
+const SMALL_FILE_WIDTH: usize = 4;
+
+#[derive(Clone, Copy)]
+enum PlanLimit {
+    Depth,
+    Entries,
+    Size(u64),
+}
+
+impl From<PlanLimit> for Error {
+    fn from(limit: PlanLimit) -> Self {
+        let message = match limit {
+            PlanLimit::Depth => "The file tree exceeds the maximum depth of 128.",
+            PlanLimit::Entries => "The file tree exceeds the maximum of 250,000 entries.",
+            PlanLimit::Size(bytes) => return Error::SizeLimit(bytes),
+        };
+        io::Error::new(io::ErrorKind::InvalidData, message).into()
+    }
+}
+
+#[derive(Default)]
+struct PlanBudget {
+    entries: usize,
+    bytes: u64,
+    size_limit: Option<u64>,
+    failure: Option<PlanLimit>,
+}
+
+impl PlanBudget {
+    fn check(&self) -> Result<(), Error> {
+        self.failure.map_or(Ok(()), |limit| Err(limit.into()))
+    }
+
+    fn resolve_size(&mut self, depth: usize, listed: u64, actual: u64) -> Result<(), Error> {
+        self.check()?;
+        self.bytes = self.bytes.saturating_sub(listed);
+        self.visit(depth, false, actual)
+    }
+
+    fn visit(&mut self, depth: usize, new_entry: bool, file_size: u64) -> Result<(), Error> {
+        self.check()?;
+        self.entries += usize::from(new_entry);
+        self.bytes = self.bytes.saturating_add(file_size);
+        self.failure = if depth > MAX_TREE_DEPTH {
+            Some(PlanLimit::Depth)
+        } else if self.entries > MAX_PLAN_ENTRIES {
+            Some(PlanLimit::Entries)
+        } else if self.size_limit.is_some_and(|limit| self.bytes > limit) {
+            Some(PlanLimit::Size(self.bytes))
+        } else {
+            None
+        };
+        self.check()
+    }
+}
+
+fn file_size(entry: &Entry) -> u64 {
+    if entry.kind == EntryKind::File {
+        entry.size.unwrap_or(0)
+    } else {
+        0
+    }
+}
+
 pub(crate) struct Work {
     spec: Spec,
     staging_limit: Option<u64>,
+    relay_source: Option<Session>,
     events: async_channel::Sender<Event>,
     cancellation: async_channel::Receiver<()>,
     pub(crate) cancel: Cancel,
 }
 
 impl Work {
-    pub(crate) fn new(spec: Spec, staging_limit: Option<u64>) -> (Job, Self) {
+    pub(crate) fn new(
+        spec: Spec,
+        staging_limit: Option<u64>,
+        relay_source: Option<Session>,
+    ) -> (Job, Self) {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         let (events, receiver) = async_channel::unbounded();
         let (signal, cancellation) = async_channel::bounded(1);
@@ -177,6 +270,7 @@ impl Work {
         let work = Self {
             spec,
             staging_limit,
+            relay_source,
             events,
             cancellation,
             cancel: cancel.clone(),
@@ -209,7 +303,48 @@ impl Work {
         }));
     }
 
-    pub(crate) async fn run(self, sftp: &Sftp) {
+    pub(crate) async fn run(mut self, sftp: &Sftp) {
+        let destination = Endpoint::Remote(sftp);
+        match self.spec.direction {
+            Direction::Upload => self.run_between(Endpoint::Local, destination).await,
+            Direction::Download => self.run_between(destination, Endpoint::Local).await,
+            Direction::Relay => {
+                let source = self.relay_source.take().expect("relay source");
+                let result = tokio::select! {
+                    biased;
+                    _ = self.cancellation.recv() => {
+                        self.cancel_queued();
+                        return;
+                    }
+                    result = source.sftp() => result,
+                };
+                let channel = match result {
+                    Ok(channel) => channel,
+                    Err(error) => {
+                        self.emit(Event::Item {
+                            source: self.spec.destination.clone(),
+                            destination: None,
+                            result: ItemResult::Failed(error.to_string()),
+                        });
+                        self.finish(Status::Error, Totals::default(), 0, 0, 1);
+                        return;
+                    }
+                };
+                let cancel = self.cancel.clone();
+                let transfer = self.run_between(Endpoint::Remote(&channel), destination);
+                tokio::pin!(transfer);
+                tokio::select! {
+                    _ = &mut transfer => {}
+                    _ = source.closed() => {
+                        cancel.cancel();
+                        transfer.await;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn run_between(self, from: Endpoint<'_>, to: Endpoint<'_>) {
         if self.cancel.check().is_err() {
             self.cancel_queued();
             return;
@@ -225,6 +360,10 @@ impl Work {
         let mut copied = 0;
         let mut totals = Totals::default();
         let mut plan = Vec::new();
+        let budget = Arc::new(Mutex::new(PlanBudget {
+            size_limit: self.staging_limit,
+            ..PlanBudget::default()
+        }));
         let mut roots = self.spec.sources.clone();
         roots.sort();
         roots.dedup();
@@ -246,51 +385,76 @@ impl Work {
                 continue;
             };
             let destination = self.spec.destination.join(name);
-            let mut pending = vec![(source.clone(), destination, None::<Entry>)];
-            while let Some((path, destination, entry)) = pending.pop() {
+            let mut nodes = match from {
+                Endpoint::Local => {
+                    let path = source.clone();
+                    let cancel = self.cancel.clone();
+                    let budget = budget.clone();
+                    match tokio::task::spawn_blocking(move || local_plan(path, &cancel, &budget))
+                        .await
+                    {
+                        Ok(nodes) => nodes,
+                        Err(error) => {
+                            HashMap::from([(source.clone(), Err(io::Error::other(error).into()))])
+                        }
+                    }
+                }
+                Endpoint::Remote(sftp) => self.remote_plan(sftp, source.clone(), &budget).await,
+            };
+            let failure = budget.lock().unwrap().failure;
+            if let Some(failure) = failure {
+                match failure {
+                    PlanLimit::Size(bytes) => {
+                        totals.bytes = bytes;
+                        self.emit(Event::Planned(totals));
+                        self.emit(Event::SizeLimit(bytes));
+                    }
+                    _ => self.emit(Event::Item {
+                        source,
+                        destination: None,
+                        result: ItemResult::Failed(Error::from(failure).to_string()),
+                    }),
+                }
+                self.finish(Status::Error, totals, copied, skipped, errors + 1);
+                return;
+            }
+            let mut pending = vec![(source.clone(), destination, None)];
+            while let Some((path, destination, listed)) = pending.pop() {
                 if self.cancel.check().is_err() {
                     break;
                 }
-                let entry = match entry {
-                    // Recheck directories immediately before traversing them.
-                    // Links and incomplete READDIR attributes also need a stat.
-                    Some(entry)
-                        if entry.kind == EntryKind::File
-                            && entry.size.is_some()
-                            && entry.mode.is_some()
-                            && entry.mtime.is_some() =>
-                    {
-                        Ok(entry)
-                    }
-                    _ => self.source(sftp, &path).await,
+                let node = match listed {
+                    Some(entry) if complete_file(&entry) => Ok((entry, Vec::new())),
+                    _ => nodes.remove(&path).unwrap_or_else(|| {
+                        Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "Repeated path in source listing",
+                        )
+                        .into())
+                    }),
                 };
-                let result = match entry {
-                    Ok(entry) if entry.kind == EntryKind::Directory => {
-                        match self.children(sftp, &path).await {
-                            Ok(children) => {
-                                if path == source {
-                                    covered.push(path.clone());
-                                }
-                                pending.extend(children.into_iter().rev().map(|entry| {
-                                    (
-                                        path.join(&entry.name),
-                                        destination.join(&entry.name),
-                                        Some(entry),
-                                    )
-                                }));
-                                plan.push((path, destination, entry));
-                                continue;
-                            }
-                            Err(error) => ItemResult::Failed(error.to_string()),
+                let result = match node {
+                    Ok((entry, children)) if entry.kind == EntryKind::Directory => {
+                        if path == source {
+                            covered.push(path.clone());
                         }
+                        pending.extend(children.into_iter().rev().map(|entry| {
+                            (
+                                path.join(&entry.name),
+                                destination.join(&entry.name),
+                                Some(entry),
+                            )
+                        }));
+                        plan.push((path, destination, entry));
+                        continue;
                     }
-                    Ok(entry) if entry.kind == EntryKind::File => {
+                    Ok((entry, _)) if entry.kind == EntryKind::File => {
                         totals.files += 1;
                         totals.bytes = totals.bytes.saturating_add(entry.size.unwrap_or(0));
                         plan.push((path, destination, entry));
                         continue;
                     }
-                    Ok(entry) => {
+                    Ok((entry, _)) => {
                         let reason = match entry.symlink_target_kind {
                             Some(EntryKind::Directory) => "Skipped: link to a folder",
                             None if entry.kind == EntryKind::Symlink => "Skipped: broken link",
@@ -316,15 +480,8 @@ impl Work {
             self.finish(Status::Cancelled, totals, copied, skipped, errors);
             return;
         }
-        if let Some(limit) = self.staging_limit
-            && check_size(totals.bytes, limit).is_err()
-        {
-            self.emit(Event::SizeLimit(totals.bytes));
-            self.finish(Status::Error, totals, 0, skipped, errors + 1);
-            return;
-        }
         if !plan.is_empty()
-            && let Err(error) = self.prepare_destination(sftp).await
+            && let Err(error) = self.prepare_destination(to).await
         {
             if self.cancel.check().is_err() {
                 self.finish(Status::Cancelled, totals, copied, skipped, errors);
@@ -341,15 +498,15 @@ impl Work {
         self.emit(Event::Status(Status::Running));
         let mut directories = HashMap::<PathBuf, Option<PathBuf>>::new();
         let mut policy = None;
-        let mut bytes = 0u64;
+        let mut progress = CopyProgress::default();
         let mut index = 0;
-        let mut directory_times = Vec::new();
-        for (source, planned, entry) in plan {
+        let mut plan = plan.into_iter();
+        let mut prepared = PreparedBatch::new();
+        while let Some((source, planned, entry)) = plan.next() {
             if self.cancel.check().is_err() {
                 break;
             }
             let directory = entry.kind == EntryKind::Directory;
-            let mtime = entry.mtime;
             if !directory {
                 index += 1;
                 self.emit(Event::File {
@@ -367,8 +524,43 @@ impl Work {
             };
             let result = match target {
                 Some(target) => {
-                    self.copy(sftp, &source, target, entry, &mut policy, &mut bytes)
+                    let mut existing = None;
+                    if self.staging_limit.is_none() && prepared.is_empty() && small_file(&entry) {
+                        (existing, prepared) = self
+                            .prepare_small_batch(
+                                (from, to),
+                                (&source, &planned, &entry, &target),
+                                plan.as_slice(),
+                            )
+                            .await;
+                        if self.cancel.check().is_err() {
+                            break;
+                        }
+                    }
+                    if let Some((result, bytes)) = prepared.pop_front() {
+                        let result = match result {
+                            Ok(part) => part.publish(&target, &self.cancel, true).await,
+                            Err(error) => Err(error),
+                        };
+                        if bytes > 0 && result.is_ok() {
+                            progress.bytes = progress.bytes.saturating_add(bytes);
+                            self.emit(Event::Progress {
+                                bytes: progress.bytes,
+                            });
+                        }
+                        result.map(|result| (Some(target), result))
+                    } else {
+                        self.copy(
+                            (from, to),
+                            &source,
+                            target,
+                            entry,
+                            &mut policy,
+                            &mut progress,
+                            existing,
+                        )
                         .await
+                    }
                 }
                 None => Ok((
                     None,
@@ -391,12 +583,6 @@ impl Work {
                 ItemResult::Skipped(_) => skipped += 1,
                 ItemResult::Failed(_) | ItemResult::Incomplete(_) => errors += 1,
             }
-            if self.staging_limit.is_some()
-                && result == ItemResult::Directory
-                && let (Some(path), Some(mtime)) = (&destination, mtime)
-            {
-                directory_times.push((path.clone(), mtime));
-            }
             if directory {
                 directories.insert(
                     planned,
@@ -411,23 +597,46 @@ impl Work {
                 result,
             });
         }
-        for (directory, mtime) in directory_times.into_iter().rev() {
-            if self.cancel.check().is_err() {
-                break;
+        sftp::join_batch(
+            prepared
+                .into_iter()
+                .filter_map(|(result, _)| result.ok().map(PreparedFile::discard)),
+        )
+        .await;
+        let metadata_errors = match to {
+            Endpoint::Local => {
+                let cancel = self.cancel.clone();
+                let destination = self.spec.destination.clone();
+                tokio::task::spawn_blocking(move || {
+                    progress
+                        .directories
+                        .into_iter()
+                        .rev()
+                        .take_while(|_| cancel.check().is_ok())
+                        .filter_map(|(path, _, mtime)| {
+                            let mtime = mtime?;
+                            std::fs::File::open(&path)
+                                .and_then(|file| file.set_modified(mtime))
+                                .err()
+                                .map(|error| (path, Error::from(error)))
+                        })
+                        .collect()
+                })
+                .await
+                .unwrap_or_else(|error| vec![(destination, io::Error::other(error).into())])
             }
-            let result = fs::File::open(&directory).await;
-            let result = match result {
-                Ok(file) => file.into_std().await.set_modified(mtime),
-                Err(error) => Err(error),
-            };
-            if let Err(error) = result {
-                errors += 1;
-                self.emit(Event::Item {
-                    source: directory,
-                    destination: None,
-                    result: ItemResult::Failed(error.to_string()),
-                });
+            Endpoint::Remote(sftp) => {
+                self.restore_remote_directories(sftp, progress.directories)
+                    .await
             }
+        };
+        for (directory, error) in metadata_errors {
+            errors += 1;
+            self.emit(Event::Item {
+                source: directory,
+                destination: None,
+                result: ItemResult::Failed(error.to_string()),
+            });
         }
         let status = if self.cancel.check().is_err() {
             Status::Cancelled
@@ -439,11 +648,51 @@ impl Work {
         self.finish(status, totals, copied, skipped, errors);
     }
 
-    async fn prepare_destination(&self, sftp: &Sftp) -> Result<(), Error> {
-        let destination = &self.spec.destination;
-        if self.spec.direction == Direction::Download {
-            return Ok(fs::create_dir_all(destination).await?);
+    async fn restore_remote_directories(
+        &self,
+        sftp: &Sftp,
+        directories: Vec<DirectoryMetadata>,
+    ) -> Vec<(PathBuf, Error)> {
+        let mut levels = BTreeMap::<_, Vec<_>>::new();
+        for (index, row) in directories.into_iter().rev().enumerate() {
+            levels
+                .entry(row.0.components().count())
+                .or_default()
+                .push((index, row));
         }
+        let mut errors = Vec::new();
+        'levels: for (_, rows) in levels.into_iter().rev() {
+            for batch in rows.chunks(sftp::METADATA_CONCURRENCY) {
+                if self.cancel.check().is_err() {
+                    break 'levels;
+                }
+                let done =
+                    sftp::join_batch(batch.iter().map(|(index, (path, mode, mtime))| async move {
+                        let result = async {
+                            if let Some(metadata) = remote_metadata(*mode, *mtime)? {
+                                sftp.fs().set_metadata(path, metadata).await?;
+                            }
+                            Ok::<_, Error>(())
+                        }
+                        .await;
+                        result.err().map(|error| (*index, path.clone(), error))
+                    }))
+                    .await;
+                errors.extend(done.into_iter().flatten());
+            }
+        }
+        errors.sort_unstable_by_key(|(index, _, _)| *index);
+        errors
+            .into_iter()
+            .map(|(_, path, error)| (path, error))
+            .collect()
+    }
+
+    async fn prepare_destination(&self, to: Endpoint<'_>) -> Result<(), Error> {
+        let destination = &self.spec.destination;
+        let Endpoint::Remote(sftp) = to else {
+            return Ok(fs::create_dir_all(destination).await?);
+        };
 
         let mut fs = sftp.fs();
         let mut missing = Vec::new();
@@ -484,93 +733,176 @@ impl Work {
         Ok(())
     }
 
-    async fn source(&self, sftp: &Sftp, path: &Path) -> Result<Entry, Error> {
-        match self.spec.direction {
-            Direction::Upload => {
-                let info = fs::symlink_metadata(path).await?;
-                if info.is_symlink() {
-                    match fs::metadata(path).await {
-                        Ok(target) if target.is_dir() => {
-                            let mut entry = local_entry(path, &info);
-                            entry.symlink_target_kind = Some(EntryKind::Directory);
-                            Ok(entry)
-                        }
-                        Ok(target) => Ok(local_entry(path, &target)),
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                            Ok(local_entry(path, &info))
-                        }
-                        Err(error) => Err(error.into()),
+    async fn remote_plan(
+        &self,
+        sftp: &Sftp,
+        root: PathBuf,
+        budget: &Mutex<PlanBudget>,
+    ) -> HashMap<PathBuf, PlanningNode> {
+        let mut nodes = HashMap::new();
+        let mut pending = vec![(root, 0, 0)];
+        while !pending.is_empty() && self.cancel.check().is_ok() {
+            let start = pending.len().saturating_sub(sftp::METADATA_CONCURRENCY);
+            let batch = pending
+                .drain(start..)
+                .map(|(path, depth, listed_bytes)| async move {
+                    let node = async {
+                        self.cancel.check()?;
+                        budget.lock().unwrap().visit(depth, depth == 0, 0)?;
+                        let entry = remote_source(sftp, &path).await?;
+                        budget.lock().unwrap().resolve_size(
+                            depth,
+                            listed_bytes,
+                            file_size(&entry),
+                        )?;
+                        let children = if entry.kind == EntryKind::Directory {
+                            let mut children = sftp::read_dir_with(sftp, &path, |child| {
+                                self.cancel.check()?;
+                                visit_child(budget, depth, child)
+                            })
+                            .await?;
+                            children.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+                            children
+                        } else {
+                            Vec::new()
+                        };
+                        Ok((entry, children))
                     }
-                } else {
-                    Ok(local_entry(path, &info))
+                    .await;
+                    (path, depth, node)
+                });
+            for (path, depth, node) in sftp::join_batch(batch).await {
+                if let Ok((_, children)) = &node {
+                    pending.extend(
+                        children
+                            .iter()
+                            .filter(|entry| !complete_file(entry))
+                            .map(|entry| (path.join(&entry.name), depth + 1, file_size(entry))),
+                    );
                 }
+                nodes.insert(path, node);
             }
-            Direction::Download => {
-                let info = sftp.fs().symlink_metadata(path).await?;
-                let name = path.file_name().unwrap_or(path.as_os_str()).to_owned();
-                let mut entry = sftp::entry(name.clone(), info);
-                if entry.kind == EntryKind::Symlink {
-                    match sftp.fs().metadata(path).await {
-                        Ok(target) => {
-                            let target = sftp::entry(name, target);
-                            if target.kind == EntryKind::Directory {
-                                entry.symlink_target_kind = Some(EntryKind::Directory);
-                            } else {
-                                entry = target;
-                            }
-                        }
-                        Err(openssh_sftp_client::Error::SftpError(
-                            SftpErrorKind::NoSuchFile,
-                            _,
-                        )) => {}
-                        Err(error) => return Err(error.into()),
-                    }
-                }
-                Ok(entry)
+            if budget.lock().unwrap().failure.is_some() {
+                break;
             }
         }
+        nodes
     }
 
-    async fn children(&self, sftp: &Sftp, path: &Path) -> Result<Vec<Entry>, Error> {
-        let mut entries = match self.spec.direction {
-            Direction::Upload => {
-                let path = path.to_owned();
-                let cancel = self.cancel.flag.clone();
-                tokio::task::spawn_blocking(move || local::transfer_entries(&path, &cancel))
-                    .await
-                    .map_err(io::Error::other)??
-            }
-            Direction::Download => sftp::read_dir(sftp, path).await?,
-        };
-        entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-        Ok(entries)
-    }
-
-    async fn existing(&self, sftp: &Sftp, path: &Path) -> Result<Option<Entry>, Error> {
-        match self.spec.direction {
-            Direction::Download => match fs::symlink_metadata(path).await {
+    async fn existing(&self, to: Endpoint<'_>, path: &Path) -> Result<Option<Entry>, Error> {
+        match to {
+            Endpoint::Local => match fs::symlink_metadata(path).await {
                 Ok(info) => Ok(Some(local_entry(path, &info))),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
                 Err(error) => Err(error.into()),
             },
-            Direction::Upload => remote_existing(sftp, path).await,
+            Endpoint::Remote(sftp) => remote_existing(sftp, path).await,
         }
     }
 
+    async fn prepare_small_batch<'a>(
+        &self,
+        (from, to): (Endpoint<'a>, Endpoint<'a>),
+        (source, planned, entry, target): (&Path, &Path, &Entry, &Path),
+        rest: &[PlannedItem],
+    ) -> (Option<Result<Option<Entry>, Error>>, PreparedBatch<'a>) {
+        let parent = target.parent().unwrap_or(Path::new(""));
+        let hidden = matches!(to, Endpoint::Remote(_));
+        let key = |path: &Path| path.to_string_lossy().to_lowercase();
+        let mut batch = vec![(
+            source,
+            entry,
+            target.to_owned(),
+            key(target),
+            key(&partial_path(target, hidden)),
+        )];
+        for (source, next, entry) in rest.iter().take(SMALL_FILE_WIDTH - 1) {
+            if !small_file(entry) || next.parent() != planned.parent() {
+                break;
+            }
+            let next = parent.join(next.file_name().expect("planned child"));
+            let next_key = key(&next);
+            let part_key = key(&partial_path(&next, hidden));
+            if batch.iter().any(|(_, _, _, target, staged)| {
+                *target == next_key || *target == part_key || *staged == next_key
+            }) {
+                break;
+            }
+            batch.push((source, entry, next, next_key, part_key));
+        }
+        if batch.len() < 2 {
+            return (None, VecDeque::new());
+        }
+        let mut existing = sftp::join_batch(
+            batch
+                .iter()
+                .map(|(_, _, target, _, _)| self.existing(to, target)),
+        )
+        .await;
+        let count = existing
+            .iter()
+            .take_while(|result| matches!(result, Ok(None)))
+            .count();
+        if count < 2 || self.cancel.check().is_err() {
+            return (Some(existing.swap_remove(0)), VecDeque::new());
+        }
+
+        // Only the conflict-free prefix is staged. Publish in plan order so
+        // the transfer has the same conflict and cancellation boundaries.
+        let jobs = batch
+            .into_iter()
+            .take(count)
+            .map(|(source, entry, target, _, _)| async move {
+                let bytes = AtomicU64::new(0);
+                let report = |done| bytes.store(done, Ordering::Relaxed);
+                let metadata = FileMetadata {
+                    mode: entry.mode,
+                    mtime: entry.mtime,
+                    size: entry.size,
+                };
+                let prepared = self
+                    .prepare_file(
+                        (from, to),
+                        source,
+                        &target,
+                        FileTarget::Batch,
+                        &metadata,
+                        &report,
+                        0,
+                    )
+                    .await;
+                (prepared, bytes.into_inner())
+            });
+        (None, sftp::join_batch(jobs).await.into())
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn copy(
         &self,
-        sftp: &Sftp,
+        (from, to): (Endpoint<'_>, Endpoint<'_>),
         source: &Path,
         mut target: PathBuf,
         entry: Entry,
         policy: &mut Option<Choice>,
-        bytes: &mut u64,
+        progress: &mut CopyProgress,
+        existing: Option<Result<Option<Entry>, Error>>,
     ) -> Result<(Option<PathBuf>, ItemResult), Error> {
+        self.cancel.check()?;
         let directory = entry.kind == EntryKind::Directory;
         let mut overwrite = None;
         let mtime = entry.mtime;
         let mode = entry.mode;
-        if let Some(existing) = self.existing(sftp, &target).await? {
+        let metadata = FileMetadata {
+            mode,
+            mtime,
+            size: entry.size,
+        };
+        let existing = match existing {
+            Some(existing) => existing,
+            None => self.existing(to, &target).await,
+        };
+        self.cancel.check()?;
+        if let Some(existing) = existing? {
             if self.staging_limit.is_some() {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
@@ -617,7 +949,7 @@ impl Work {
                     for index in 1.. {
                         self.cancel.check()?;
                         target.set_file_name(numbered_name(&name, index));
-                        if self.existing(sftp, &target).await?.is_none() {
+                        if self.existing(to, &target).await?.is_none() {
                             break;
                         }
                     }
@@ -634,20 +966,25 @@ impl Work {
         }
         self.cancel.check()?;
         if directory {
-            match self.spec.direction {
-                Direction::Upload => sftp.fs().create_dir(&target).await?,
-                Direction::Download if self.staging_limit.is_some() => {
+            match to {
+                Endpoint::Remote(sftp) => sftp.fs().create_dir(&target).await?,
+                Endpoint::Local if self.staging_limit.is_some() => {
                     fs::DirBuilder::new().mode(0o700).create(&target).await?;
                 }
-                Direction::Download => fs::create_dir(&target).await?,
+                Endpoint::Local => fs::create_dir(&target).await?,
+            }
+            if self.spec.direction == Direction::Relay && (mode.is_some() || mtime.is_some()) {
+                progress.directories.push((target.clone(), mode, mtime));
+            } else if self.staging_limit.is_some() && mtime.is_some() {
+                progress.directories.push((target.clone(), None, mtime));
             }
             return Ok((Some(target), ItemResult::Directory));
         }
 
-        let start = *bytes;
-        let progress = Mutex::new((0, Instant::now()));
+        let start = progress.bytes;
+        let file_progress = Mutex::new((0, Instant::now()));
         let report = |current| {
-            let mut progress = progress.lock().expect("transfer progress");
+            let mut progress = file_progress.lock().expect("transfer progress");
             progress.0 = current;
             if progress.1.elapsed() >= Duration::from_millis(50) {
                 progress.1 = Instant::now();
@@ -656,74 +993,193 @@ impl Work {
                 });
             }
         };
-        let result = match self.spec.direction {
-            Direction::Upload => {
-                self.upload(
-                    sftp,
-                    source,
-                    &target,
-                    overwrite.is_some(),
-                    mode,
-                    mtime,
-                    &report,
-                )
-                .await
-            }
-            Direction::Download => {
-                self.download(
-                    sftp, source, &target, overwrite, mode, mtime, &report, start,
-                )
-                .await
-            }
+        let result = match self
+            .prepare_file(
+                (from, to),
+                source,
+                &target,
+                overwrite.map_or(FileTarget::New, FileTarget::Overwrite),
+                &metadata,
+                &report,
+                start,
+            )
+            .await
+        {
+            Ok(prepared) => prepared.publish(&target, &self.cancel, false).await,
+            Err(error) => Err(error),
         };
-        *bytes = start.saturating_add(progress.into_inner().expect("transfer progress").0);
-        self.emit(Event::Progress { bytes: *bytes });
+        progress.bytes =
+            start.saturating_add(file_progress.into_inner().expect("transfer progress").0);
+        self.emit(Event::Progress {
+            bytes: progress.bytes,
+        });
         result.map(|result| (Some(target), result))
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn upload(
+    async fn prepare_file<'a>(
         &self,
-        sftp: &Sftp,
+        (from, to): (Endpoint<'a>, Endpoint<'a>),
         source: &Path,
         target: &Path,
-        overwrite: bool,
-        mode: Option<u32>,
-        mtime: Option<SystemTime>,
+        handling: FileTarget,
+        metadata: &FileMetadata,
+        report: &(dyn Fn(u64) + Send + Sync),
+        start: u64,
+    ) -> Result<PreparedFile<'a>, Error> {
+        match (from, to) {
+            (Endpoint::Local, Endpoint::Remote(sftp)) => {
+                self.upload(sftp, source, target, handling, *metadata, report)
+                    .await
+            }
+            (Endpoint::Remote(sftp), Endpoint::Local) => {
+                self.download(sftp, source, target, handling, *metadata, report, start)
+                    .await
+            }
+            (Endpoint::Remote(from), Endpoint::Remote(to)) => {
+                self.relay((from, to), source, target, handling, *metadata, report)
+                    .await
+            }
+            (Endpoint::Local, Endpoint::Local) => unreachable!("local transfers use the file pane"),
+        }
+    }
+
+    async fn relay<'a>(
+        &self,
+        (from, to): (&Sftp, &'a Sftp),
+        source: &Path,
+        target: &Path,
+        handling: FileTarget,
+        metadata: FileMetadata,
         progress: &(dyn Fn(u64) + Send + Sync),
-    ) -> Result<ItemResult, Error> {
-        let mut source = fs::File::open(source).await?;
-        let mut metadata = MetaDataBuilder::new();
-        if let Some(mtime) = mtime {
-            let time = UnixTimeStamp::new(mtime).map_err(io::Error::other)?;
-            metadata.time(time, time);
+    ) -> Result<PreparedFile<'a>, Error> {
+        let overwrite = matches!(handling, FileTarget::Overwrite(_));
+        if overwrite && !to.support_posix_rename() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "The destination server doesn't support atomic overwrite",
+            )
+            .into());
         }
-        if let Some(mode) = mode.filter(|_| !overwrite) {
-            metadata.permissions(((mode & 0o777) as u16).into());
+        let mode = match handling {
+            FileTarget::Overwrite(Some(mode)) => Some(mode),
+            _ => metadata.mode,
+        };
+        let metadata = remote_metadata(mode, metadata.mtime)?;
+        let part = partial_path(target, true);
+        self.cancel.check()?;
+        let (source, output) = tokio::join!(from.open(source), async {
+            to.options().write(true).create_new(true).open(&part).await
+        });
+        let mut source = match source {
+            Ok(source) => source,
+            Err(error) => {
+                if let Ok(output) = output {
+                    let _ = output.close().await;
+                    return Err(remove_partial(to, &part, error.into()).await);
+                }
+                return Err(error.into());
+            }
+        };
+        let mut output = match output {
+            Ok(output) => output,
+            Err(error) => {
+                let _ = source.close().await;
+                return Err(error.into());
+            }
+        };
+        let streamed =
+            sftp::relay_file(&mut source, &mut output, progress, &self.cancel.flag).await;
+        let (source_closed, closed) = tokio::join!(source.close(), output.close());
+        let result = async {
+            streamed?;
+            source_closed?;
+            closed?;
+            self.cancel.check()?;
+            finish_remote_part(
+                to,
+                &part,
+                target,
+                metadata,
+                matches!(handling, FileTarget::New),
+            )
+            .await?;
+            self.cancel.check()?;
+            Ok::<_, Error>(())
         }
+        .await;
+        match result {
+            Ok(()) => Ok(PreparedFile::Remote {
+                sftp: to,
+                part,
+                overwrite,
+            }),
+            Err(error) => Err(remove_partial(to, &part, error).await),
+        }
+    }
+
+    async fn upload<'a>(
+        &self,
+        sftp: &'a Sftp,
+        source: &Path,
+        target: &Path,
+        handling: FileTarget,
+        metadata: FileMetadata,
+        progress: &(dyn Fn(u64) + Send + Sync),
+    ) -> Result<PreparedFile<'a>, Error> {
+        let overwrite = matches!(handling, FileTarget::Overwrite(_));
+        let FileMetadata { mode, mtime, size } = metadata;
+        let metadata = remote_metadata(mode.filter(|_| !overwrite), mtime)?;
         let part = if overwrite {
             target.to_path_buf()
         } else {
             partial_path(target, true)
         };
         self.cancel.check()?;
-        let mut output = sftp
-            .options()
-            .write(true)
-            .create(overwrite)
-            .truncate(overwrite)
-            .create_new(!overwrite)
-            .open(&part)
-            .await?;
+        let (mut source, mut output) = if overwrite {
+            // Opening an overwrite truncates the file. Validate the source first.
+            let source = fs::File::open(source).await?;
+            self.cancel.check()?;
+            let output = sftp
+                .options()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&part)
+                .await?;
+            (source, output)
+        } else {
+            let (source, output) = tokio::join!(fs::File::open(source), async {
+                sftp.options()
+                    .write(true)
+                    .create_new(true)
+                    .open(&part)
+                    .await
+            });
+            match source {
+                Ok(source) => (source, output?),
+                Err(error) => {
+                    if let Ok(output) = output {
+                        let _ = output.close().await;
+                        return Err(remove_partial(sftp, &part, error.into()).await);
+                    }
+                    return Err(error.into());
+                }
+            }
+        };
         let result = async {
-            sftp::write_file(
-                &mut source,
-                &mut output,
-                progress,
-                &self.cancel.flag,
-                !overwrite,
-            )
-            .await?;
+            if !overwrite && size.is_some_and(|size| size > sftp::PIPELINE_THRESHOLD) {
+                sftp::write_staged(&mut source, &output, progress, &self.cancel.flag).await?;
+            } else {
+                sftp::write_file(
+                    &mut source,
+                    &mut output,
+                    progress,
+                    &self.cancel.flag,
+                    !overwrite,
+                )
+                .await?;
+            }
             self.cancel.check()?;
             Ok::<_, Error>(())
         }
@@ -733,46 +1189,44 @@ impl Work {
             result?;
             closed?;
             self.cancel.check()?;
-            if mode.is_some() && !overwrite || mtime.is_some() {
-                sftp.fs().set_metadata(&part, metadata.create()).await?;
-            }
+            finish_remote_part(
+                sftp,
+                &part,
+                target,
+                metadata,
+                matches!(handling, FileTarget::New),
+            )
+            .await?;
             self.cancel.check()?;
-            if !overwrite {
-                ensure_remote_free(sftp, target).await?;
-                sftp.fs().rename(&part, target).await?;
-            }
             Ok::<_, Error>(())
         }
         .await;
         match result {
-            Ok(()) => Ok(ItemResult::Copied),
-            Err(error) if overwrite => Ok(ItemResult::Incomplete(format!(
+            Ok(()) if overwrite => Ok(PreparedFile::InPlace(ItemResult::Copied)),
+            Ok(()) => Ok(PreparedFile::Remote {
+                sftp,
+                part,
+                overwrite: false,
+            }),
+            Err(error) if overwrite => Ok(PreparedFile::InPlace(ItemResult::Incomplete(format!(
                 "Incomplete at destination: {error}"
-            ))),
-            Err(error) => {
-                sftp.fs().remove_file(&part).await.map_err(|cleanup| {
-                    io::Error::other(format!(
-                        "{error}. Couldn't remove {}: {cleanup}",
-                        part.display()
-                    ))
-                })?;
-                Err(error)
-            }
+            )))),
+            Err(error) => Err(remove_partial(sftp, &part, error).await),
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn download(
+    async fn download<'a>(
         &self,
         sftp: &Sftp,
         source: &Path,
         target: &Path,
-        overwrite: Option<Option<u32>>,
-        mode: Option<u32>,
-        mtime: Option<SystemTime>,
+        handling: FileTarget,
+        metadata: FileMetadata,
         progress: &(dyn Fn(u64) + Send + Sync),
         start: u64,
-    ) -> Result<ItemResult, Error> {
+    ) -> Result<PreparedFile<'a>, Error> {
+        let FileMetadata { mode, mtime, size } = metadata;
         let source = sftp.open(source).await?;
         let part = partial_path(target, false);
         self.cancel.check()?;
@@ -782,32 +1236,298 @@ impl Work {
             .mode(0o600)
             .open(&part)
             .await?;
-        let mut partial = LocalPartial(Some(part));
-        sftp::read_file(
-            source,
-            &mut output,
-            progress,
-            &self.cancel.flag,
-            self.staging_limit.map(|limit| (start, limit)),
-        )
-        .await?;
-        let output = output.into_std().await;
-        if let Some(mode) = overwrite.unwrap_or(mode.map(|mode| mode & 0o777)) {
-            output.set_permissions(std::fs::Permissions::from_mode(mode))?;
-        }
-        if let Some(mtime) = mtime {
-            output.set_modified(mtime)?;
-        }
-        drop(output);
-        self.cancel.check()?;
-        let part = partial.0.as_ref().expect("owned partial download");
-        if overwrite.is_some() {
-            std::fs::rename(part, target)?;
+        let partial = LocalPartial(Some(part));
+        let budget = self.staging_limit.map(|limit| (start, limit));
+        if size.is_some_and(|size| size > sftp::PIPELINE_THRESHOLD) {
+            sftp::read_staged(source, &mut output, progress, &self.cancel.flag, budget).await?;
         } else {
-            local::rename(part, target)?;
+            sftp::read_file(
+                source,
+                &mut output,
+                progress,
+                &self.cancel.flag,
+                budget,
+                None,
+            )
+            .await?;
         }
-        partial.0 = None;
-        Ok(ItemResult::Copied)
+        let output = output.into_std().await;
+        Ok(PreparedFile::Local {
+            partial,
+            output,
+            overwrite: matches!(handling, FileTarget::Overwrite(_)),
+            mode: match handling {
+                FileTarget::Overwrite(mode) if self.staging_limit.is_none() => mode,
+                _ => sanitized_download_mode(mode, self.staging_limit.is_some()),
+            },
+            mtime,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum FileTarget {
+    /// A new destination that will be checked during ordered publication.
+    Batch,
+    New,
+    Overwrite(Option<u32>),
+}
+
+#[derive(Clone, Copy)]
+struct FileMetadata {
+    mode: Option<u32>,
+    mtime: Option<SystemTime>,
+    size: Option<u64>,
+}
+
+enum PreparedFile<'a> {
+    InPlace(ItemResult),
+    Remote {
+        sftp: &'a Sftp,
+        part: PathBuf,
+        overwrite: bool,
+    },
+    Local {
+        // Close before unlink on drop.
+        output: std::fs::File,
+        partial: LocalPartial,
+        overwrite: bool,
+        mode: Option<u32>,
+        mtime: Option<SystemTime>,
+    },
+}
+
+impl PreparedFile<'_> {
+    async fn publish(
+        self,
+        target: &Path,
+        cancel: &Cancel,
+        recheck: bool,
+    ) -> Result<ItemResult, Error> {
+        match self {
+            Self::InPlace(result) => Ok(result),
+            Self::Remote {
+                sftp,
+                part,
+                overwrite,
+            } => {
+                let result = async {
+                    cancel.check()?;
+                    if recheck && !overwrite {
+                        ensure_remote_free(sftp, target).await?;
+                        cancel.check()?;
+                    }
+                    sftp.fs().rename(&part, target).await?;
+                    Ok(ItemResult::Copied)
+                }
+                .await;
+                match result {
+                    Ok(result) => Ok(result),
+                    Err(error) => Err(remove_partial(sftp, &part, error).await),
+                }
+            }
+            Self::Local {
+                mut partial,
+                output,
+                overwrite,
+                mode,
+                mtime,
+            } => {
+                let target = target.to_owned();
+                let cancel = cancel.clone();
+                tokio::task::spawn_blocking(move || {
+                    if let Some(mode) = mode {
+                        output.set_permissions(std::fs::Permissions::from_mode(mode))?;
+                    }
+                    if let Some(mtime) = mtime {
+                        output.set_modified(mtime)?;
+                    }
+                    drop(output);
+                    cancel.check()?;
+                    let part = partial.0.as_ref().expect("owned partial download");
+                    if overwrite {
+                        std::fs::rename(part, target)?;
+                    } else {
+                        local::rename(part, &target)?;
+                    }
+                    drop(partial.0.take());
+                    Ok(ItemResult::Copied)
+                })
+                .await
+                .map_err(io::Error::other)?
+            }
+        }
+    }
+
+    async fn discard(self) {
+        match self {
+            Self::Remote { sftp, part, .. } => {
+                let _ = remove_partial(sftp, &part, Error::Cancelled).await;
+            }
+            Self::Local {
+                output, partial, ..
+            } => {
+                let _ = tokio::task::spawn_blocking(move || {
+                    drop(output);
+                    drop(partial);
+                })
+                .await;
+            }
+            Self::InPlace(_) => {}
+        }
+    }
+}
+
+fn small_file(entry: &Entry) -> bool {
+    entry.kind == EntryKind::File && entry.size.is_some_and(|size| size <= SMALL_FILE_LIMIT)
+}
+
+fn complete_file(entry: &Entry) -> bool {
+    entry.kind == EntryKind::File
+        && entry.size.is_some()
+        && entry.mode.is_some()
+        && entry.mtime.is_some()
+}
+
+fn visit_child(
+    budget: &Mutex<PlanBudget>,
+    parent_depth: usize,
+    child: &Entry,
+) -> Result<(), Error> {
+    budget
+        .lock()
+        .unwrap()
+        .visit(parent_depth + 1, true, file_size(child))
+}
+
+fn local_plan(
+    root: PathBuf,
+    cancel: &Cancel,
+    budget: &Mutex<PlanBudget>,
+) -> HashMap<PathBuf, PlanningNode> {
+    let mut nodes = HashMap::new();
+    let mut pending = vec![(root, 0, 0)];
+    while let Some((path, depth, listed_bytes)) = pending.pop() {
+        if cancel.check().is_err() || budget.lock().unwrap().failure.is_some() {
+            break;
+        }
+        let node = (|| {
+            budget.lock().unwrap().visit(depth, depth == 0, 0)?;
+            let entry = local_source(&path)?;
+            budget
+                .lock()
+                .unwrap()
+                .resolve_size(depth, listed_bytes, file_size(&entry))?;
+            let children = if entry.kind == EntryKind::Directory {
+                let mut children = local::transfer_entries(&path, &cancel.flag, |child| {
+                    visit_child(budget, depth, child)
+                })?;
+                children.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+                children
+            } else {
+                Vec::new()
+            };
+            pending.extend(
+                children
+                    .iter()
+                    .rev()
+                    .filter(|entry| !complete_file(entry))
+                    .map(|entry| (path.join(&entry.name), depth + 1, file_size(entry))),
+            );
+            Ok((entry, children))
+        })();
+        nodes.insert(path, node);
+    }
+    nodes
+}
+
+fn local_source(path: &Path) -> Result<Entry, Error> {
+    let info = std::fs::symlink_metadata(path)?;
+    let mut entry = local_entry(path, &info);
+    if info.is_symlink() {
+        match std::fs::metadata(path) {
+            Ok(target) if target.is_dir() => entry.symlink_target_kind = Some(EntryKind::Directory),
+            Ok(target) => entry = local_entry(path, &target),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(entry)
+}
+
+async fn remote_source(sftp: &Sftp, path: &Path) -> Result<Entry, Error> {
+    let info = sftp.fs().symlink_metadata(path).await?;
+
+    let name = path.file_name().unwrap_or(path.as_os_str()).to_owned();
+    let mut entry = sftp::entry(name.clone(), info);
+    if entry.kind == EntryKind::Symlink {
+        match sftp.fs().metadata(path).await {
+            Ok(target) => {
+                let target = sftp::entry(name, target);
+                if target.kind == EntryKind::Directory {
+                    entry.symlink_target_kind = Some(EntryKind::Directory);
+                } else {
+                    entry = target;
+                }
+            }
+            Err(openssh_sftp_client::Error::SftpError(SftpErrorKind::NoSuchFile, _)) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(entry)
+}
+
+async fn finish_remote_part(
+    sftp: &Sftp,
+    part: &Path,
+    target: &Path,
+    metadata: Option<MetaData>,
+    check_target: bool,
+) -> Result<(), Error> {
+    let (metadata, free) = tokio::join!(
+        async {
+            if let Some(metadata) = metadata {
+                sftp.fs().set_metadata(part, metadata).await?;
+            }
+            Ok::<_, Error>(())
+        },
+        async {
+            if check_target {
+                ensure_remote_free(sftp, target).await?;
+            }
+            Ok::<_, Error>(())
+        }
+    );
+    metadata?;
+    free
+}
+
+fn remote_metadata(
+    mode: Option<u32>,
+    mtime: Option<SystemTime>,
+) -> Result<Option<MetaData>, Error> {
+    if mode.is_none() && mtime.is_none() {
+        return Ok(None);
+    }
+    let mut metadata = MetaDataBuilder::new();
+    if let Some(mtime) = mtime {
+        let time = UnixTimeStamp::new(mtime).map_err(io::Error::other)?;
+        metadata.time(time, time);
+    }
+    if let Some(mode) = mode {
+        metadata.permissions(((mode & 0o777) as u16).into());
+    }
+    Ok(Some(metadata.create()))
+}
+
+async fn remove_partial(sftp: &Sftp, part: &Path, error: Error) -> Error {
+    match sftp.fs().remove_file(part).await {
+        Ok(()) => error,
+        Err(cleanup) => io::Error::other(format!(
+            "{error}. Couldn't remove {}: {cleanup}",
+            part.display()
+        ))
+        .into(),
     }
 }
 
@@ -829,6 +1549,40 @@ impl Drop for LocalPartial {
     }
 }
 
+fn sanitized_download_mode(remote_mode: Option<u32>, staged: bool) -> Option<u32> {
+    if staged {
+        return Some(0o600);
+    }
+    remote_mode.map(|mode| (mode & 0o755 & !process_umask()) | 0o600)
+}
+
+fn process_umask() -> u32 {
+    static MASK: OnceLock<u32> = OnceLock::new();
+    *MASK.get_or_init(|| {
+        #[cfg(target_os = "linux")]
+        if let Ok(status) = std::fs::read_to_string("/proc/self/status")
+            && let Some(mask) = status
+                .lines()
+                .find_map(|line| u32::from_str_radix(line.strip_prefix("Umask:")?.trim(), 8).ok())
+        {
+            return mask;
+        }
+        // Let the kernel apply umask to an empty file in a private directory
+        // when /proc is unavailable. Calling umask(2) would affect other threads.
+        use std::os::unix::fs::OpenOptionsExt;
+        let probe = || -> io::Result<u32> {
+            let dir = tempfile::tempdir()?;
+            let file = std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o777)
+                .open(dir.path().join("mode"))?;
+            Ok(!file.metadata()?.mode() & 0o777)
+        };
+        probe().unwrap_or(0o077)
+    })
+}
+
 fn local_entry(path: &Path, info: &std::fs::Metadata) -> Entry {
     let kind = if info.is_file() {
         EntryKind::File
@@ -845,7 +1599,7 @@ fn local_entry(path: &Path, info: &std::fs::Metadata) -> Entry {
         symlink_target_kind: None,
         size: Some(info.len()),
         mtime: info.modified().ok(),
-        mode: Some(info.mode() & 0o7777),
+        mode: Some(info.mode() & 0o777),
     }
 }
 
@@ -879,51 +1633,82 @@ pub(crate) async fn remove_remote_tree(sftp: &Sftp, path: PathBuf) -> Result<(),
         );
     }
     let normalized: PathBuf = path.components().collect();
-    let mut pending = vec![(normalized, false)];
-    while let Some((path, visited)) = pending.pop() {
-        let mut fs = sftp.fs();
-        if visited {
-            fs.remove_dir(&path).await?;
-            continue;
-        }
-        // A directory may have been replaced by a symlink since READDIR.
-        // Recheck immediately before descending. Unlinking files itself
-        // already handles symlinks without following their targets.
-        let is_dir = fs
-            .symlink_metadata(&path)
-            .await?
-            .file_type()
-            .is_some_and(|kind| kind.is_dir());
-        if !is_dir {
-            fs.remove_file(&path).await?;
-            continue;
-        }
-        let children = sftp::read_dir(sftp, &path).await?;
-        let mut deletes = JoinSet::new();
-        let mut child_dirs = Vec::new();
-        for entry in children.into_iter().rev() {
-            let child = path.join(entry.name);
-            match entry.kind {
-                EntryKind::Directory | EntryKind::Other => {
-                    child_dirs.push((child, false));
-                }
-                _ => {
-                    if deletes.len() == sftp::METADATA_CONCURRENCY
-                        && let Some(result) = deletes.join_next().await
-                    {
-                        result.map_err(io::Error::other)??;
+    let mut pending = vec![(normalized, 0)];
+    let budget = &Mutex::new(PlanBudget {
+        entries: 1,
+        ..PlanBudget::default()
+    });
+    let mut levels = BTreeMap::<_, Vec<_>>::new();
+    let mut deletes = JoinSet::new();
+    while !pending.is_empty() {
+        let start = pending.len().saturating_sub(sftp::METADATA_CONCURRENCY);
+        let walks = sftp::join_batch(pending.drain(start..).map(|(path, depth)| async move {
+            // Recheck immediately before descending. Unlink itself does not follow links.
+            let is_dir = sftp
+                .fs()
+                .symlink_metadata(&path)
+                .await?
+                .file_type()
+                .is_some_and(|kind| kind.is_dir());
+            let children = if is_dir {
+                Some(
+                    sftp::read_dir_with(sftp, &path, |child| visit_child(budget, depth, child))
+                        .await?,
+                )
+            } else {
+                None
+            };
+            Ok::<_, Error>((path, depth, children))
+        }))
+        .await;
+        for result in walks {
+            let (path, depth, children) = result?;
+            if let Some(children) = children {
+                for entry in children {
+                    let child = path.join(entry.name);
+                    if matches!(entry.kind, EntryKind::Directory | EntryKind::Other) {
+                        pending.push((child, depth + 1));
+                    } else {
+                        queue_unlink(sftp, &mut deletes, child).await?;
                     }
-                    let mut fs = sftp.fs();
-                    deletes.spawn(async move { fs.remove_file(child).await });
                 }
+                levels.entry(depth).or_default().push(path);
+            } else {
+                queue_unlink(sftp, &mut deletes, path).await?;
             }
         }
-        while let Some(result) = deletes.join_next().await {
-            result.map_err(io::Error::other)??;
-        }
-        pending.push((path, true));
-        pending.extend(child_dirs.into_iter().rev());
     }
+    while let Some(result) = deletes.join_next().await {
+        result.map_err(io::Error::other)??;
+    }
+    for (_, directories) in levels.into_iter().rev() {
+        for batch in directories.chunks(sftp::METADATA_CONCURRENCY) {
+            for result in sftp::join_batch(
+                batch
+                    .iter()
+                    .map(|path| async move { sftp.fs().remove_dir(path).await }),
+            )
+            .await
+            {
+                result?;
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn queue_unlink(
+    sftp: &Sftp,
+    deletes: &mut JoinSet<Result<(), openssh_sftp_client::Error>>,
+    path: PathBuf,
+) -> Result<(), Error> {
+    if deletes.len() == sftp::METADATA_CONCURRENCY
+        && let Some(result) = deletes.join_next().await
+    {
+        result.map_err(io::Error::other)??;
+    }
+    let mut fs = sftp.fs();
+    deletes.spawn(async move { fs.remove_file(path).await });
     Ok(())
 }
 
@@ -949,6 +1734,220 @@ pub fn numbered_name(name: &OsStr, index: usize) -> OsString {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn download_permissions_strip_special_and_shared_write_bits() {
+        let expected = 0o600 | (0o155 & !process_umask());
+        assert_eq!(sanitized_download_mode(Some(0o777), false), Some(expected));
+        assert_eq!(sanitized_download_mode(Some(0o4755), false), Some(expected));
+        assert_eq!(sanitized_download_mode(Some(0), false), Some(0o600));
+        assert_eq!(sanitized_download_mode(Some(0o4777), true), Some(0o600));
+        assert_eq!(sanitized_download_mode(None, true), Some(0o600));
+    }
+
+    #[test]
+    fn local_plan_stops_at_the_entry_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("file"), []).unwrap();
+        let (_, work) = planning_work(None);
+        let budget = Mutex::new(PlanBudget {
+            entries: MAX_PLAN_ENTRIES - 1,
+            ..PlanBudget::default()
+        });
+        let nodes = local_plan(dir.path().into(), &work.cancel, &budget);
+        assert!(matches!(
+            budget.lock().unwrap().failure,
+            Some(PlanLimit::Entries)
+        ));
+        assert!(nodes[dir.path()].is_err());
+    }
+
+    fn planning_work(limit: Option<u64>) -> (Job, Work) {
+        Work::new(
+            Spec {
+                direction: Direction::Download,
+                sources: vec![PathBuf::from("/source")],
+                destination: PathBuf::from("/destination"),
+            },
+            limit,
+            None,
+        )
+    }
+
+    fn listing_entry(name: &str, mode: u32, size: u64) -> (u8, Vec<u8>) {
+        let mut payload = 1_u32.to_be_bytes().to_vec(); // one name
+        for field in [name, ""] {
+            payload.extend((field.len() as u32).to_be_bytes());
+            payload.extend(field.as_bytes());
+        }
+        payload.extend(5_u32.to_be_bytes()); // size and permissions
+        payload.extend(size.to_be_bytes());
+        payload.extend(mode.to_be_bytes());
+        (104, payload)
+    }
+
+    #[tokio::test]
+    async fn remote_plan_and_delete_refuse_an_overdeep_tree() {
+        for delete in [false, true] {
+            let mut listings = 0;
+            let mut listed = false;
+            let sftp = sftp::tests::server(move |kind, _| match kind {
+                7 => {
+                    let mut attrs = 4_u32.to_be_bytes().to_vec();
+                    attrs.extend(0o040755_u32.to_be_bytes());
+                    (105, attrs)
+                }
+                11 => {
+                    listings += 1;
+                    assert!(listings <= MAX_TREE_DEPTH + 1);
+                    listed = false;
+                    (102, vec![0, 0, 0, 1, 0])
+                }
+                12 if !listed => {
+                    listed = true;
+                    listing_entry("child", 0o040755, 0)
+                }
+                12 => (101, vec![0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]), // EOF
+                4 => (101, vec![0; 12]),
+                _ => panic!("unexpected SFTP request {kind}"),
+            })
+            .await;
+            if delete {
+                let error = remove_remote_tree(&sftp, "/source".into())
+                    .await
+                    .unwrap_err();
+                assert!(error.to_string().contains("maximum depth"));
+            } else {
+                let (job, work) = planning_work(None);
+                work.run(&sftp).await;
+                assert!(
+                    std::iter::from_fn(|| job.events.try_recv().ok()).any(|event| {
+                        matches!(event, Event::Item { result: ItemResult::Failed(reason), .. }
+                        if reason.contains("maximum depth"))
+                    })
+                );
+            }
+            sftp.close().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_staging_stops_reading_the_listing_at_the_byte_limit() {
+        let mut reads = 0;
+        let sftp = sftp::tests::server(move |kind, _| match kind {
+            7 => {
+                let mut attrs = 4_u32.to_be_bytes().to_vec();
+                attrs.extend(0o040755_u32.to_be_bytes());
+                (105, attrs)
+            }
+            11 => (102, vec![0, 0, 0, 1, 0]),
+            12 => {
+                reads += 1;
+                assert_eq!(reads, 1, "read past the staging limit");
+                listing_entry("large", 0o100644, 100)
+            }
+            4 => (101, vec![0; 12]),
+            _ => panic!("unexpected SFTP request {kind}"),
+        })
+        .await;
+        let (job, work) = planning_work(Some(99));
+        work.run(&sftp).await;
+        sftp.close().await.unwrap();
+        assert!(
+            std::iter::from_fn(|| job.events.try_recv().ok())
+                .any(|event| matches!(event, Event::SizeLimit(100)))
+        );
+    }
+
+    #[tokio::test]
+    async fn case_insensitive_collision_uses_sequential_copy() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("README.md");
+        std::fs::write(&target, "existing").unwrap();
+        let entry = local_source(&target).unwrap();
+        let (_, work) = Work::new(
+            Spec {
+                direction: Direction::Download,
+                sources: Vec::new(),
+                destination: directory.path().to_owned(),
+            },
+            None,
+            None,
+        );
+        for name in ["readme.md", "readme.md.VELA-PART"] {
+            let rest = [(
+                PathBuf::from(name),
+                directory.path().join(name),
+                local_source(&target).unwrap(),
+            )];
+            let (existing, prepared) = work
+                .prepare_small_batch(
+                    (Endpoint::Local, Endpoint::Local),
+                    (Path::new("README.md"), &target, &entry, &target),
+                    &rest,
+                )
+                .await;
+            assert!(existing.is_none(), "batch probed colliding target {name}");
+            assert!(prepared.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn cancellation_during_batch_checks_does_not_report_a_conflict() {
+        let directory = tempfile::tempdir().unwrap();
+        let sources: Vec<_> = ["first", "second"]
+            .into_iter()
+            .map(|name| {
+                let path = directory.path().join(name);
+                std::fs::write(&path, name).unwrap();
+                path
+            })
+            .collect();
+        let (job, work) = Work::new(
+            Spec {
+                direction: Direction::Upload,
+                sources,
+                destination: PathBuf::from("/destination"),
+            },
+            None,
+            None,
+        );
+        let cancel = job.cancel.clone();
+        let sftp = sftp::tests::server(move |kind, _| {
+            let mode: u32 = match kind {
+                17 => 0o040755, // STAT destination folder
+                7 => {
+                    cancel.cancel(); // LSTAT during prepare_small_batch
+                    0o100644
+                }
+                _ => panic!("unexpected SFTP request {kind}"),
+            };
+            let mut attrs = 4_u32.to_be_bytes().to_vec();
+            attrs.extend(mode.to_be_bytes());
+            (105, attrs) // ATTRS with permissions
+        })
+        .await;
+        tokio::time::timeout(Duration::from_secs(5), work.run(&sftp))
+            .await
+            .unwrap();
+        sftp.close().await.unwrap();
+
+        let mut finished = false;
+        while let Ok(event) = job.events.try_recv() {
+            match event {
+                Event::Conflict(_) | Event::Item { .. } | Event::Progress { .. } => {
+                    panic!("unexpected event after mid-batch cancellation: {event:?}");
+                }
+                Event::Finished(summary) => {
+                    assert_eq!(summary.status, Status::Cancelled);
+                    assert_eq!((summary.copied, summary.skipped, summary.errors), (0, 0, 0));
+                    finished = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(finished);
+    }
 
     #[test]
     fn staging_size_guard_accepts_the_limit() {

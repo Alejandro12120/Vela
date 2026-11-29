@@ -1,11 +1,15 @@
 use std::{
+    cell::OnceCell,
     cmp::Ordering,
     collections::{HashMap, HashSet},
     path::{Component, Path, PathBuf},
     sync::{Arc, LazyLock},
 };
 
+use gpui::SharedString;
 use vela_core::Entry;
+
+use crate::file_metadata::{self, Modified};
 
 pub type PathSet = HashSet<Arc<Path>>;
 
@@ -14,6 +18,11 @@ pub type Child = Arc<ChildNode>;
 pub struct ChildNode {
     pub path: Arc<Path>,
     pub entry: Entry,
+    pub display_name: SharedString,
+    pub size_text: SharedString,
+    pub permissions_text: SharedString,
+    pub is_text: bool,
+    pub mtime_parts: Option<Modified>,
 }
 
 enum Children {
@@ -66,7 +75,8 @@ pub struct Tree {
     pub show_hidden: bool,
     pub expanded: PathSet,
     pub selected: PathSet,
-    selected_paths: Arc<[PathBuf]>,
+    selected_paths: OnceCell<Arc<[PathBuf]>>,
+    pub version: u64,
     cursor: Option<Arc<Path>>,
     cursor_index: Option<usize>,
     anchor: Option<Arc<Path>>,
@@ -82,7 +92,8 @@ impl Tree {
             show_hidden,
             expanded,
             selected: PathSet::new(),
-            selected_paths: Self::empty_paths(),
+            selected_paths: OnceCell::new(),
+            version: 0,
             cursor: None,
             cursor_index: None,
             anchor: None,
@@ -128,17 +139,39 @@ impl Tree {
         // when a fresh listing proves that one of the components is gone.
         let directories = &self.directories;
         let root = &self.root;
+        let mut surviving = HashSet::<&Path>::new();
+        let mut pending = vec![root.as_path()];
+        while let Some(parent) = pending.pop() {
+            if let Some(Children::Loaded(children)) = directories.get(parent) {
+                for child in children
+                    .iter()
+                    .take_while(|child| child.entry.is_directory())
+                {
+                    if surviving.insert(&child.path) {
+                        pending.push(&child.path);
+                    }
+                }
+            }
+        }
         let exists = |path: &Path| {
             path.ancestors()
-                .take_while(|path| *path != root)
-                .all(
-                    |path| match path.parent().and_then(|parent| directories.get(parent)) {
-                        Some(Children::Loaded(children)) => children
-                            .iter()
-                            .any(|child| child.path.as_ref() == path && child.entry.is_directory()),
+                .take_while(|path| *path != root && !surviving.contains(*path))
+                .all(|path| {
+                    match path.parent().and_then(|parent| {
+                        directories.get(parent).map(|children| (parent, children))
+                    }) {
+                        Some((parent, Children::Loaded(children))) => {
+                            // Ancestors with a failed or missing listing may have cached children.
+                            parent != root
+                                && !surviving.contains(parent)
+                                && children
+                                    .iter()
+                                    .take_while(|child| child.entry.is_directory())
+                                    .any(|child| child.path.as_ref() == path)
+                        }
                         _ => true,
-                    },
-                )
+                    }
+                })
         };
         self.expanded.retain(|path| exists(path));
         let stale: Vec<_> = directories
@@ -237,11 +270,7 @@ impl Tree {
         }
         self.cursor = Some(path);
         self.cursor_index = Some(index);
-        if self.selected.len() == 1 && self.selected.contains(row.path()) {
-            self.selected_paths = Arc::from([row.path().to_path_buf()]);
-        } else {
-            self.update_selected_paths();
-        }
+        self.selected_paths.take();
     }
 
     pub fn step(&mut self, down: bool, mode: Selection) {
@@ -258,11 +287,10 @@ impl Tree {
     }
 
     pub fn select_parent(&mut self, index: usize) {
-        let parent = self.rows[index].path().parent();
-        if let Some(index) = self
-            .rows
+        let depth = self.rows[index].depth;
+        if let Some(index) = self.rows[..index]
             .iter()
-            .position(|row| Some(row.path().as_ref()) == parent && row.entry().is_some())
+            .rposition(|row| row.depth < depth && row.entry().is_some())
         {
             self.select(index, Selection::Single);
         }
@@ -282,36 +310,38 @@ impl Tree {
                 .map(|index| self.rows[index].path().clone());
         }
         self.anchor = self.cursor.clone();
-        self.update_selected_paths();
+        self.selected_paths.take();
     }
 
     pub fn replace_selection(&mut self, selected: PathSet) {
         self.selected = selected;
-        self.update_selected_paths();
+        self.selected_paths.take();
     }
 
     pub fn selected_paths(&self) -> Arc<[PathBuf]> {
-        self.selected_paths.clone()
-    }
-
-    fn empty_paths() -> Arc<[PathBuf]> {
-        static EMPTY: LazyLock<Arc<[PathBuf]>> = LazyLock::new(|| Arc::from([]));
-        EMPTY.clone()
-    }
-
-    fn update_selected_paths(&mut self) {
-        self.selected_paths = if self.selected.is_empty() {
-            Self::empty_paths()
-        } else {
-            self.rows
-                .iter()
-                .filter(|row| self.selected.contains(row.path()))
-                .map(|row| row.path().to_path_buf())
-                .collect()
-        };
+        self.selected_paths
+            .get_or_init(|| {
+                static EMPTY: LazyLock<Arc<[PathBuf]>> = LazyLock::new(|| Arc::from([]));
+                if self.selected.is_empty() {
+                    EMPTY.clone()
+                } else if let Some(row) = self.cursor_index.and_then(|i| self.rows.get(i))
+                    && self.selected.len() == 1
+                    && self.selected.contains(row.path())
+                {
+                    Arc::from([row.path().to_path_buf()])
+                } else {
+                    self.rows
+                        .iter()
+                        .filter(|row| self.selected.contains(row.path()))
+                        .map(|row| row.path().to_path_buf())
+                        .collect()
+                }
+            })
+            .clone()
     }
 
     fn rebuild(&mut self) {
+        self.version = self.version.wrapping_add(1);
         self.rows.clear();
         self.count = 0;
         flatten(
@@ -323,37 +353,35 @@ impl Tree {
             &mut self.rows,
             &mut self.count,
         );
-        self.cursor_index = self.cursor.as_ref().and_then(|path| {
-            self.rows
-                .iter()
-                .position(|row| row.path() == path && row.entry().is_some())
-        });
+        self.cursor_index = None;
         if self.selected.is_empty() && self.cursor.is_none() && self.anchor.is_none() {
             return;
         }
-        let limit = 8;
-        let visible: Option<HashSet<&Path>> = (self.selected.len() > limit).then(|| {
-            self.rows
-                .iter()
-                .filter(|row| row.entry().is_some())
-                .map(|row| row.path().as_ref())
-                .collect()
-        });
-        let visible = |path: &Arc<Path>| match &visible {
-            Some(visible) => visible.contains(path.as_ref()),
-            None => self
-                .rows
-                .iter()
-                .any(|row| row.entry().is_some() && row.path() == path),
-        };
-        self.selected.retain(&visible);
+        let mut selected = PathSet::with_capacity(self.selected.len());
+        let mut anchor_visible = false;
+        for (index, row) in self.rows.iter().enumerate() {
+            if row.entry().is_none() {
+                continue;
+            }
+            let path = row.path();
+            if self.cursor.as_ref() == Some(path) {
+                self.cursor_index = Some(index);
+            }
+            if self.anchor.as_ref() == Some(path) {
+                anchor_visible = true;
+            }
+            if self.selected.contains(path) {
+                selected.insert(path.clone());
+            }
+        }
+        self.selected = selected;
         if self.cursor_index.is_none() {
             self.cursor = None;
         }
-        if self.anchor.as_ref().is_some_and(|path| !visible(path)) {
+        if !anchor_visible {
             self.anchor = self.cursor.clone();
         }
-        self.update_selected_paths();
+        self.selected_paths.take();
     }
 }
 
@@ -433,6 +461,11 @@ pub fn prepare(path: &Path, entries: Vec<Entry>) -> Vec<Child> {
         .map(|(_, entry)| {
             Arc::new(ChildNode {
                 path: path.join(&entry.name).into(),
+                display_name: entry.name.to_string_lossy().into_owned().into(),
+                size_text: file_metadata::size(&entry).into(),
+                permissions_text: file_metadata::permissions(&entry).into(),
+                is_text: vela_core::local::has_text_extension(Path::new(&entry.name)),
+                mtime_parts: entry.mtime.and_then(Modified::new),
                 entry,
             })
         })

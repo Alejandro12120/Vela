@@ -1,6 +1,6 @@
 // Adapted from Zed crates/terminal_view/src/terminal_element.rs (v1.27.0), GPL-3.0-or-later.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, ops::Range};
 
 use alacritty_terminal::{
     index::{Column, Direction, Line, Point as CellPoint},
@@ -169,11 +169,42 @@ pub(super) struct StyleKey {
     underline: Option<u32>,
 }
 
-pub(super) type ShapeCache = HashMap<(StyleKey, bool), HashMap<SharedString, ShapedLine>>;
+#[derive(Default)]
+pub(super) struct ShapeCache {
+    styles: HashMap<(StyleKey, bool), HashMap<SharedString, CachedLine>>,
+    frame_seq: u64,
+    count: usize,
+}
+
+struct CachedLine {
+    line: ShapedLine,
+    last_used: u64,
+}
+
+impl ShapeCache {
+    pub(super) fn clear(&mut self) {
+        self.styles.clear();
+        self.count = 0;
+    }
+
+    fn begin_frame(&mut self) {
+        self.frame_seq += 1;
+        if self.count > 2048 || self.frame_seq.is_multiple_of(120) {
+            let cutoff = self.frame_seq.saturating_sub(4);
+            self.styles.retain(|_, lines| {
+                let before = lines.len();
+                lines.retain(|_, line| line.last_used >= cutoff);
+                self.count -= before - lines.len();
+                !lines.is_empty()
+            });
+        }
+    }
+}
 
 struct Run {
     key: StyleKey,
-    text: String,
+    text: Range<usize>,
+    trailing_spaces: usize,
     col: usize,
     row: i32,
     columns: usize,
@@ -185,6 +216,7 @@ pub(super) struct Frame {
     default_background: u32,
     backgrounds: Vec<(u32, Bounds<Pixels>)>,
     runs: Vec<Run>,
+    text_buf: String,
     cursor: Option<(CursorShape, u32, Bounds<Pixels>)>,
 }
 
@@ -229,12 +261,12 @@ impl Element for Surface {
                 .geometry
                 .is_some_and(|old| old.width != geometry.width || old.scale != geometry.scale)
             {
-                view.shaped.clear();
+                view.shaped.borrow_mut().clear();
             }
             view.geometry = Some(geometry);
             view.spawn_measured(geometry.size, window, cx);
             view.ime_bounds = None;
-            let mut frame = Frame::default();
+            let mut frame = std::mem::take(&mut view.frame);
             let palette = &view.palette;
             let Some(terminal) = view.terminal.as_mut() else {
                 frame.default_background = palette.background;
@@ -365,41 +397,38 @@ impl Element for Surface {
                     && run.fixed
                     && run.key == key
                     && run.row == row
-                    && run.col + run.columns == col
+                    && run.col + run.columns + run.trailing_spaces == col
                 {
-                    // Delay allocating for a run of plain spaces until it
-                    // contains a glyph. Keep the complete shaped text if it does.
-                    if !blank || !run.text.is_empty() {
-                        if run.text.is_empty() {
-                            run.text.extend(std::iter::repeat_n(' ', run.columns));
-                        }
-                        run.text.push(character);
+                    if blank {
+                        run.trailing_spaces += 1;
+                    } else {
+                        frame
+                            .text_buf
+                            .extend(std::iter::repeat_n(' ', run.trailing_spaces));
+                        frame.text_buf.push(character);
+                        run.text.end = frame.text_buf.len();
+                        run.columns += run.trailing_spaces + 1;
+                        run.trailing_spaces = 0;
                     }
-                    run.columns += 1;
                 } else {
-                    let mut text = String::new();
+                    frame.runs.extend(text_run.take());
                     if !blank {
-                        text.push(character);
-                        text.extend(combining);
-                    }
-                    if let Some(previous) = text_run.replace(Run {
-                        key,
-                        text,
-                        col,
-                        row,
-                        columns,
-                        fixed,
-                    }) && !previous.text.is_empty()
-                    {
-                        frame.runs.push(previous);
+                        let start = frame.text_buf.len();
+                        frame.text_buf.push(character);
+                        frame.text_buf.extend(combining);
+                        text_run = Some(Run {
+                            key,
+                            text: start..frame.text_buf.len(),
+                            trailing_spaces: 0,
+                            col,
+                            row,
+                            columns,
+                            fixed,
+                        });
                     }
                 }
             }
-            if let Some(run) = text_run
-                && !run.text.is_empty()
-            {
-                frame.runs.push(run);
-            }
+            frame.runs.extend(text_run);
             if let Some((Some(color), col, row, columns)) = background_run {
                 frame
                     .backgrounds
@@ -426,12 +455,12 @@ impl Element for Surface {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let previous = self
-            .0
-            .update(cx, |view, _| std::mem::take(&mut view.shaped));
-        let mut previous = previous;
-        let mut next = ShapeCache::with_capacity(previous.len());
         let view = self.0.read(cx);
+        let cache = view.shaped.clone();
+        let mut cache = cache.borrow_mut();
+        cache.begin_frame();
+        let frame_seq = cache.frame_seq;
+        let mut new_lines = 0;
         let geometry = view.geometry.unwrap();
         let fonts = view.fonts.clone();
         let font_size = px(view.settings.size);
@@ -447,58 +476,52 @@ impl Element for Surface {
             for &(color, rect) in &frame.backgrounds {
                 window.paint_quad(fill(rect, rgb(color)));
             }
-            for run in &mut frame.runs {
+            for run in &frame.runs {
                 let rect = geometry.rect(run.col, run.row, run.columns);
                 let flags = run.key.decoration;
                 let foreground = rgb(run.key.fg).into();
                 let underline = rgb(run.key.underline.unwrap_or(run.key.fg)).into();
-                let style = (run.key, run.fixed);
-                let lines = next.entry(style).or_default();
-                let text = run.text.as_str();
-                if !lines.contains_key(text) {
-                    let shaped = previous
-                        .get_mut(&style)
-                        .and_then(|lines| lines.remove(text))
-                        .unwrap_or_else(|| {
-                            let len = run.text.len();
-                            window.text_system().shape_line(
-                                std::mem::take(&mut run.text).into(),
-                                font_size,
-                                &[TextRun {
-                                    len,
-                                    font: fonts[run.key.variant].clone(),
-                                    color: foreground,
-                                    strikethrough: flags.contains(Flags::STRIKEOUT).then_some(
-                                        StrikethroughStyle {
-                                            color: Some(foreground),
-                                            thickness: px(1.),
-                                        },
-                                    ),
-                                    ..Default::default()
-                                }],
-                                run.fixed.then_some(geometry.width),
-                            )
-                        });
-                    let text = shaped.text.clone();
-                    let _ = shaped.paint(
-                        rect.origin,
-                        geometry.height,
-                        TextAlign::Left,
-                        None,
-                        window,
-                        cx,
-                    );
-                    lines.insert(text, shaped);
+                let text = &frame.text_buf[run.text.clone()];
+                let lines = cache.styles.entry((run.key, run.fixed)).or_default();
+                let shaped = if let Some(entry) = lines.get_mut(text) {
+                    entry.last_used = frame_seq;
+                    &entry.line
                 } else {
-                    let _ = lines[text].paint(
-                        rect.origin,
-                        geometry.height,
-                        TextAlign::Left,
-                        None,
-                        window,
-                        cx,
+                    let text: SharedString = text.to_owned().into();
+                    let line = window.text_system().shape_line(
+                        text,
+                        font_size,
+                        &[TextRun {
+                            len: run.text.len(),
+                            font: fonts[run.key.variant].clone(),
+                            color: foreground,
+                            strikethrough: flags.contains(Flags::STRIKEOUT).then_some(
+                                StrikethroughStyle {
+                                    color: Some(foreground),
+                                    thickness: px(1.),
+                                },
+                            ),
+                            ..Default::default()
+                        }],
+                        run.fixed.then_some(geometry.width),
                     );
-                }
+                    new_lines += 1;
+                    &lines
+                        .entry(line.text.clone())
+                        .or_insert(CachedLine {
+                            line,
+                            last_used: frame_seq,
+                        })
+                        .line
+                };
+                let _ = shaped.paint(
+                    rect.origin,
+                    geometry.height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
                 if flags.intersects(Flags::ALL_UNDERLINES) {
                     let base = point(rect.left(), rect.bottom() - px(2.));
                     if flags.intersects(Flags::DOTTED_UNDERLINE | Flags::DASHED_UNDERLINE) {
@@ -566,7 +589,13 @@ impl Element for Surface {
                 );
             }
         });
-        self.0.update(cx, |view, _| view.shaped = next);
+        cache.count += new_lines;
+        frame.backgrounds.clear();
+        frame.runs.clear();
+        frame.text_buf.clear();
+        frame.cursor = None;
+        self.0
+            .update(cx, |view, _| view.frame = std::mem::take(frame));
     }
 }
 

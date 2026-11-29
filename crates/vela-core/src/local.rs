@@ -5,19 +5,18 @@ use std::{
     fs::{self, FileType},
     io::{self, Read},
     os::unix::fs::MetadataExt,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 #[cfg(not(target_os = "macos"))]
 use std::{
     ffi::OsStr,
-    fs::{OpenOptions, Permissions},
+    fs::{DirBuilder, OpenOptions},
     io::Write,
     os::unix::{
         ffi::{OsStrExt, OsStringExt},
-        fs::PermissionsExt,
+        fs::DirBuilderExt,
     },
-    path::PathBuf,
 };
 
 use crate::{Entry, EntryKind};
@@ -39,13 +38,14 @@ pub fn list_dir(path: &Path) -> io::Result<Vec<Entry>> {
 pub(crate) fn transfer_entries(
     path: &Path,
     cancel: &std::sync::atomic::AtomicBool,
+    mut visit: impl FnMut(&Entry) -> Result<(), crate::Error>,
 ) -> Result<Vec<Entry>, crate::Error> {
     fs::read_dir(path)?
         .map(|item| {
             let item = item?;
             crate::sftp::check_cancel(cancel)?;
             let name = item.file_name();
-            Ok(match item.metadata() {
+            let entry = match item.metadata() {
                 Ok(metadata) => {
                     let mut entry = metadata_entry(name, metadata);
                     entry.mode = entry.mode.map(|mode| mode & 0o7777);
@@ -59,7 +59,9 @@ pub(crate) fn transfer_entries(
                     mtime: None,
                     mode: None,
                 },
-            })
+            };
+            visit(&entry)?;
+            Ok(entry)
         })
         .collect()
 }
@@ -178,7 +180,7 @@ pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Move the item to the system Trash and return its new path, when supplied by macOS.
 #[cfg(target_os = "macos")]
-pub fn trash(path: &Path) -> io::Result<Option<std::path::PathBuf>> {
+pub fn trash(path: &Path) -> io::Result<Option<PathBuf>> {
     use objc2_foundation::{NSFileManager, NSURL};
     use std::{
         ffi::{CStr, CString, OsStr},
@@ -216,7 +218,32 @@ pub fn trash(path: &Path) -> io::Result<Option<std::path::PathBuf>> {
 
 #[cfg(not(target_os = "macos"))]
 pub fn trash(path: &Path) -> io::Result<Option<PathBuf>> {
-    trash_in(path, &home_trash_dir()?, unsafe { libc::getuid() })
+    TrashBatch::default().trash(path)
+}
+
+/// Resolve a disk's Trash once while processing a selection.
+#[derive(Default)]
+pub struct TrashBatch {
+    #[cfg(not(target_os = "macos"))]
+    locations: std::collections::HashMap<u64, TrashLocation>,
+}
+
+impl TrashBatch {
+    pub fn trash(&mut self, path: &Path) -> io::Result<Option<PathBuf>> {
+        #[cfg(target_os = "macos")]
+        {
+            trash(path)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            trash_in(
+                path,
+                &home_trash_dir()?,
+                unsafe { libc::getuid() },
+                &mut self.locations,
+            )
+        }
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -241,7 +268,12 @@ struct TrashLocation {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn trash_in(path: &Path, home_trash: &Path, uid: u32) -> io::Result<Option<PathBuf>> {
+fn trash_in(
+    path: &Path,
+    home_trash: &Path,
+    uid: u32,
+    locations: &mut std::collections::HashMap<u64, TrashLocation>,
+) -> io::Result<Option<PathBuf>> {
     if !path.is_absolute() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -250,11 +282,16 @@ fn trash_in(path: &Path, home_trash: &Path, uid: u32) -> io::Result<Option<PathB
     }
     let dev = fs::symlink_metadata(path)?.dev();
 
-    let home_existed = home_trash.is_dir();
-    fs::create_dir_all(home_trash.join("files"))?;
-    fs::create_dir_all(home_trash.join("info"))?;
-    if !home_existed {
-        fs::set_permissions(home_trash, Permissions::from_mode(0o700))?;
+    if let Some(parent) = home_trash.parent() {
+        DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(parent)?;
+    }
+    // Desktop file managers may have created a readable home trash. Its
+    // directories still need to belong to us and exclude writes by other users.
+    if !prepare_trash_dirs(home_trash, uid, 0o022) {
+        return Err(trash_unavailable());
     }
 
     let home = || TrashLocation {
@@ -265,12 +302,26 @@ fn trash_in(path: &Path, home_trash: &Path, uid: u32) -> io::Result<Option<PathB
     // it is a block device. Memory and virtual filesystems such as tmpfs, and
     // a trash that cannot be prepared, fall back to the home trash, which
     // file managers always list.
-    let location = if fs::metadata(home_trash)?.dev() == dev {
-        home()
-    } else if mount_source_is_block_device(dev) {
-        volume_trash(&mount_topdir(path, dev)?, uid).unwrap_or_else(|_| home())
-    } else {
-        home()
+    let location = match locations.entry(dev) {
+        std::collections::hash_map::Entry::Occupied(entry)
+            if entry
+                .get()
+                .relative_to
+                .as_ref()
+                .is_none_or(|base| path.starts_with(base)) =>
+        {
+            entry.into_mut()
+        }
+        entry => {
+            let location = if fs::symlink_metadata(home_trash)?.dev() == dev {
+                home()
+            } else if mount_source_is_block_device(dev) {
+                volume_trash(&mount_topdir(path, dev)?, uid).unwrap_or_else(|_| home())
+            } else {
+                home()
+            };
+            entry.insert_entry(location).into_mut()
+        }
     };
 
     let name = path
@@ -338,8 +389,7 @@ fn trash_in(path: &Path, home_trash: &Path, uid: u32) -> io::Result<Option<PathB
 
     let written = (|| -> io::Result<()> {
         info_file.write_all(contents.as_bytes())?;
-        info_file.flush()?;
-        info_file.sync_all()
+        info_file.flush()
     })();
     if let Err(error) = written {
         drop(info_file);
@@ -352,7 +402,9 @@ fn trash_in(path: &Path, home_trash: &Path, uid: u32) -> io::Result<Option<PathB
     match fs::rename(path, &destination) {
         Ok(()) => {}
         Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
-            if let Err(error) = copy_tree(path, &destination) {
+            if let Err(error) = fs::symlink_metadata(path)
+                .and_then(|metadata| copy_tree(path, &destination, metadata))
+            {
                 let _ = remove_tree(&destination);
                 let _ = fs::remove_file(&info_path);
                 return Err(error);
@@ -371,8 +423,7 @@ fn trash_in(path: &Path, home_trash: &Path, uid: u32) -> io::Result<Option<PathB
 /// Copy a file, folder or symlink across disks, keeping permissions and
 /// never following symlinks.
 #[cfg(not(target_os = "macos"))]
-fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
-    let meta = fs::symlink_metadata(from)?;
+fn copy_tree(from: &Path, to: &Path, meta: fs::Metadata) -> io::Result<()> {
     let kind = meta.file_type();
     if kind.is_symlink() {
         std::os::unix::fs::symlink(fs::read_link(from)?, to)
@@ -380,7 +431,11 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
         fs::create_dir(to)?;
         for entry in fs::read_dir(from)? {
             let entry = entry?;
-            copy_tree(&entry.path(), &to.join(entry.file_name()))?;
+            copy_tree(
+                &entry.path(),
+                &to.join(entry.file_name()),
+                entry.metadata()?,
+            )?;
         }
         // Set last, so a read-only folder still receives its children.
         fs::set_permissions(to, meta.permissions())
@@ -448,11 +503,11 @@ fn mount_topdir(path: &Path, dev: u64) -> io::Result<PathBuf> {
 fn volume_trash(topdir: &Path, uid: u32) -> io::Result<TrashLocation> {
     let dot_trash = topdir.join(".Trash");
     if let Ok(meta) = fs::symlink_metadata(&dot_trash)
-        && meta.is_dir()
+        && meta.file_type().is_dir()
         && meta.mode() & 0o1000 != 0
     {
         let user_dir = dot_trash.join(uid.to_string());
-        if prepare_trash_root(&user_dir) {
+        if prepare_trash_root(&user_dir, uid) {
             return Ok(TrashLocation {
                 root: user_dir,
                 relative_to: Some(topdir.to_owned()),
@@ -461,17 +516,9 @@ fn volume_trash(topdir: &Path, uid: u32) -> io::Result<TrashLocation> {
     }
 
     let user_dir = topdir.join(format!(".Trash-{uid}"));
-    match fs::symlink_metadata(&user_dir) {
-        Ok(meta) if meta.is_dir() && meta.uid() == uid => {}
-        Ok(_) => return Err(trash_unavailable()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir(&user_dir)?;
-            fs::set_permissions(&user_dir, Permissions::from_mode(0o700))?;
-        }
-        Err(error) => return Err(error),
+    if !prepare_trash_root(&user_dir, uid) {
+        return Err(trash_unavailable());
     }
-    fs::create_dir_all(user_dir.join("files"))?;
-    fs::create_dir_all(user_dir.join("info"))?;
     Ok(TrashLocation {
         root: user_dir,
         relative_to: Some(topdir.to_owned()),
@@ -479,21 +526,24 @@ fn volume_trash(topdir: &Path, uid: u32) -> io::Result<TrashLocation> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn prepare_trash_root(root: &Path) -> bool {
-    match fs::create_dir(root) {
-        Ok(()) => {
-            if fs::set_permissions(root, Permissions::from_mode(0o700)).is_err() {
-                return false;
+fn prepare_trash_root(root: &Path, uid: u32) -> bool {
+    prepare_trash_dirs(root, uid, 0o077)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn prepare_trash_dirs(root: &Path, uid: u32, forbidden_bits: u32) -> bool {
+    [root.to_owned(), root.join("files"), root.join("info")]
+        .iter()
+        .all(|path| {
+            match DirBuilder::new().mode(0o700).create(path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(_) => return false,
             }
-        }
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            if !fs::symlink_metadata(root).is_ok_and(|meta| meta.is_dir()) {
-                return false;
-            }
-        }
-        Err(_) => return false,
-    }
-    fs::create_dir_all(root.join("files")).is_ok() && fs::create_dir_all(root.join("info")).is_ok()
+            fs::symlink_metadata(path).is_ok_and(|meta| {
+                meta.file_type().is_dir() && meta.uid() == uid && meta.mode() & forbidden_bits == 0
+            })
+        })
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -656,7 +706,12 @@ mod tests {
 #[cfg(all(test, not(target_os = "macos")))]
 mod trash_tests {
     use super::*;
+    use std::fs::Permissions;
     use std::os::unix::fs::{PermissionsExt, symlink};
+
+    fn trash_in(path: &Path, home: &Path, uid: u32) -> io::Result<Option<PathBuf>> {
+        super::trash_in(path, home, uid, &mut std::collections::HashMap::new())
+    }
 
     fn uid() -> u32 {
         unsafe { libc::getuid() }
@@ -789,8 +844,7 @@ mod trash_tests {
     fn a_failed_move_leaves_no_info_file() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("trash");
-        fs::create_dir_all(home.join("files")).unwrap();
-        fs::create_dir_all(home.join("info")).unwrap();
+        assert!(prepare_trash_root(&home, uid()));
         let file = dir.path().join("notas.txt");
         fs::write(&file, b"x").unwrap();
 
@@ -801,6 +855,42 @@ mod trash_tests {
         assert!(result.is_err());
         assert_eq!(fs::read_dir(home.join("info")).unwrap().count(), 0);
         assert!(file.exists());
+    }
+
+    #[test]
+    fn home_trash_accepts_directories_created_by_the_file_manager() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Trash");
+        assert!(prepare_trash_root(&root, uid()));
+        for path in [root.clone(), root.join("files"), root.join("info")] {
+            fs::set_permissions(path, Permissions::from_mode(0o755)).unwrap();
+        }
+        let file = dir.path().join("note");
+        fs::write(&file, "trash me").unwrap();
+        assert_eq!(
+            trash_in(&file, &root, uid()).unwrap(),
+            Some(root.join("files/note")),
+        );
+    }
+
+    #[test]
+    fn trash_rejects_nonprivate_roots_and_symlinked_subdirectories() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("trash");
+        DirBuilder::new().mode(0o700).create(&root).unwrap();
+        fs::set_permissions(&root, Permissions::from_mode(0o755)).unwrap();
+        assert!(!prepare_trash_root(&root, uid()));
+        fs::set_permissions(&root, Permissions::from_mode(0o700)).unwrap();
+        assert!(!prepare_trash_root(&root, uid() ^ 1));
+
+        let outside = tempfile::tempdir().unwrap();
+        for name in ["files", "info"] {
+            let child = root.join(name);
+            symlink(outside.path(), &child).unwrap();
+            assert!(!prepare_trash_root(&root, uid()));
+            fs::remove_file(child).unwrap();
+        }
+        assert!(prepare_trash_root(&root, uid()));
     }
 
     #[test]

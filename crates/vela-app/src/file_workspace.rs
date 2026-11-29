@@ -2,7 +2,6 @@ use std::{
     cell::Cell,
     path::PathBuf,
     rc::Rc,
-    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -20,6 +19,7 @@ use crate::{
     context_menu::Tooltip,
     dev,
     icons::IconName,
+    left_pane::LeftPicker,
     pane::{Pane, PaneMemory, Source},
     terminal::view::TerminalView,
     theme::Theme,
@@ -154,8 +154,13 @@ pub struct Panes {
     pub terminal: Option<Entity<TerminalView>>,
     pub switched: Option<Instant>,
     local: Entity<Pane>,
+    left_server: Option<(String, Entity<Pane>)>,
     remote: Entity<Pane>,
+    initial_remote_path: PathBuf,
+    left_picker: Entity<LeftPicker>,
     local_focus: FocusHandle,
+    remote_focus: FocusHandle,
+    sidebar: Rc<Cell<bool>>,
     transfers: Entity<Transfers>,
     overlay: Entity<TransferOverlay>,
 }
@@ -163,15 +168,14 @@ pub struct Panes {
 impl Panes {
     pub fn new(
         session: Session,
-        server: &Server,
+        left_picker: Entity<LeftPicker>,
         remote_path: PathBuf,
         memory: PaneMemory,
         sidebar: Rc<Cell<bool>>,
         window: &mut Window,
         cx: &mut App,
     ) -> Self {
-        let transfers =
-            cx.new(|cx| Transfers::new(session.clone(), server.display_name().to_owned(), cx));
+        let transfers = cx.new(|cx| Transfers::new(session.clone(), cx));
         let overlay = cx.new(|cx| TransferOverlay::new(transfers.clone(), cx));
         let local_focus = cx.focus_handle().tab_stop(true);
         let remote_focus = cx.focus_handle().tab_stop(true);
@@ -192,21 +196,21 @@ impl Panes {
         let remote = cx.new(|cx| {
             Pane::new(
                 Source::Remote(session),
-                remote_path,
+                remote_path.clone(),
                 memory.remote,
-                sidebar,
-                remote_focus,
+                sidebar.clone(),
+                remote_focus.clone(),
                 local_focus.clone(),
                 cx,
             )
         });
-        let server = Arc::<str>::from(server.id.as_str());
         local.update(cx, |pane, cx| {
-            pane.wire(server.clone(), remote.downgrade(), transfers.clone());
+            pane.set_left_picker(left_picker.clone());
+            pane.wire(remote.downgrade(), transfers.clone());
             pane.start(window, cx);
         });
         remote.update(cx, |pane, cx| {
-            pane.wire(server, local.downgrade(), transfers.clone());
+            pane.wire(local.downgrade(), transfers.clone());
             pane.start(window, cx);
         });
         if dev::drop_highlight() {
@@ -235,6 +239,7 @@ impl Panes {
             let pane = match spec.direction {
                 vela_core::transfer::Direction::Upload => remote.downgrade(),
                 vela_core::transfer::Direction::Download => local.downgrade(),
+                vela_core::transfer::Direction::Relay => unreachable!("dev transfer is local"),
             };
             transfers.update(cx, |queue, cx| {
                 let delay = dev::transfer_delay();
@@ -272,11 +277,66 @@ impl Panes {
             terminal: None,
             switched: None,
             local,
+            left_server: None,
             remote,
+            initial_remote_path: remote_path,
+            left_picker,
             local_focus,
+            remote_focus,
+            sidebar,
             transfers,
             overlay,
         }
+    }
+
+    pub fn left(&self) -> &Entity<Pane> {
+        self.left_server
+            .as_ref()
+            .map_or(&self.local, |(_, pane)| pane)
+    }
+
+    pub fn initial_remote_path(&self) -> &std::path::Path {
+        &self.initial_remote_path
+    }
+
+    pub fn set_left(
+        &mut self,
+        server: Option<(String, String, Session, PathBuf)>,
+        waiting: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Entity<Pane>> {
+        self.local
+            .update(cx, |pane, cx| pane.set_left_waiting(waiting, cx));
+        if self.left_server.as_ref().map(|(id, _)| id) == server.as_ref().map(|(id, ..)| id) {
+            return None;
+        }
+        self.left_server = server.map(|(id, name, session, path)| {
+            let pane = cx.new(|cx| {
+                Pane::new(
+                    Source::Remote(session),
+                    path,
+                    Default::default(),
+                    self.sidebar.clone(),
+                    self.local_focus.clone(),
+                    self.remote_focus.clone(),
+                    cx,
+                )
+            });
+            pane.update(cx, |pane, cx| {
+                pane.set_left_picker(self.left_picker.clone());
+                pane.set_server_name(name);
+                pane.wire(self.remote.downgrade(), self.transfers.clone());
+                pane.start(window, cx);
+            });
+            (id, pane)
+        });
+        let left = self.left().downgrade();
+        self.remote.update(cx, |pane, cx| {
+            pane.wire(left, self.transfers.clone());
+            cx.notify();
+        });
+        self.left_server.as_ref().map(|(_, pane)| pane.clone())
     }
 
     pub fn local(&self) -> &Entity<Pane> {
@@ -285,6 +345,17 @@ impl Panes {
 
     pub fn remote(&self) -> &Entity<Pane> {
         &self.remote
+    }
+
+    pub fn pane_for_server(&self, owner: &str, server: &str) -> Option<&Entity<Pane>> {
+        if owner == server {
+            Some(&self.remote)
+        } else {
+            self.left_server
+                .as_ref()
+                .filter(|(id, _)| id == server)
+                .map(|(_, pane)| pane)
+        }
     }
 
     pub fn overlay(&self) -> Entity<TransferOverlay> {
@@ -307,7 +378,7 @@ impl Panes {
                 .size_full()
                 .flex()
                 .when(!theme.glassy, |body| body.bg(theme.panel))
-                .child(self.local.clone())
+                .child(self.left().clone())
                 .child(div().w(px(1.)).flex_none().bg(theme.border))
                 .child(self.remote.clone())
         };

@@ -7,8 +7,8 @@ use std::{
 };
 
 use gpui::{
-    App, ClipboardEntry, Context, Div, ExternalDragPayload, ExternalPaths, FileDragPaths, Global,
-    Stateful, Window, prelude::*,
+    App, ClipboardEntry, Context, Div, EntityId, ExternalDragPayload, ExternalPaths, FileDragPaths,
+    Global, Stateful, Window, prelude::*,
 };
 use vela_core::{
     Session,
@@ -27,6 +27,10 @@ use crate::pasteboard_macos as pasteboard;
 #[cfg(not(target_os = "macos"))]
 mod pasteboard {
     use std::{io, path::PathBuf};
+
+    pub fn change_count() -> isize {
+        0
+    }
 
     pub fn paths() -> Vec<PathBuf> {
         Vec::new()
@@ -110,9 +114,17 @@ struct ClipboardCopy {
     session: Session,
 }
 
+struct PaneCopy {
+    from: EntityId,
+    to: EntityId,
+    paths: Arc<[PathBuf]>,
+    clipboard_change: isize,
+}
+
 #[derive(Default)]
 struct FinderClipboard {
     pending: Option<Rc<Request>>,
+    pane_copy: Option<PaneCopy>,
     current: Option<ClipboardCopy>,
     active: Vec<Weak<staging::Directory>>,
     drag_directories: Vec<Rc<staging::Directory>>,
@@ -142,7 +154,9 @@ pub fn initialize(cx: &mut App) {
 }
 
 pub fn cancel_copy(cx: &mut App) {
-    if let Some(request) = cx.global_mut::<FinderClipboard>().pending.take() {
+    let clipboard = cx.global_mut::<FinderClipboard>();
+    clipboard.pane_copy = None;
+    if let Some(request) = clipboard.pending.take() {
         request.cancel();
     }
 }
@@ -285,15 +299,30 @@ impl Pane {
                 .all(|path| self.tree.selected.contains(path.as_path()))
     }
 
-    pub(super) fn finder_copy(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn finder_copy(&mut self, native: bool, window: &Window, cx: &mut Context<Self>) {
         let paths = self.selected_paths();
         if paths.is_empty() {
             return;
         }
+        cancel_copy(cx);
         if self.source.side() == Side::Remote {
-            self.begin_copy(paths, true, window, cx);
-        } else {
-            cancel_copy(cx);
+            let copy = self
+                .operations
+                .as_ref()
+                .and_then(|operations| operations.other.upgrade())
+                .filter(|other| other.read(cx).source.side() == Side::Remote)
+                .map(|other| PaneCopy {
+                    from: cx.entity_id(),
+                    to: other.entity_id(),
+                    paths: paths.clone(),
+                    clipboard_change: pasteboard::change_count(),
+                });
+            let paired = copy.is_some();
+            cx.global_mut::<FinderClipboard>().pane_copy = copy;
+            if cfg!(target_os = "macos") && (native || !paired) {
+                self.begin_copy(paths, true, window, cx);
+            }
+        } else if cfg!(target_os = "macos") {
             match pasteboard::write(&local_urls(&paths)) {
                 Ok(()) => {
                     let clipboard = cx.global_mut::<FinderClipboard>();
@@ -371,18 +400,18 @@ impl Pane {
         if drag.side != Side::Remote {
             return;
         }
-        let paths = &drag.paths;
-        if let Some(ready) = self.finder.ready.get(paths)
+        let paths = drag.paths.shared();
+        if let Some(ready) = self.finder.ready.get(&paths)
             && ready.urls.iter().all(|(path, _)| path.exists())
         {
             return;
         }
-        self.finder.ready.remove(paths);
+        self.finder.ready.remove(&paths);
         if self
             .finder
             .drag
             .as_ref()
-            .is_some_and(|(request, pending)| paths == pending && !request.cancelled.get())
+            .is_some_and(|(request, pending)| &paths == pending && !request.cancelled.get())
         {
             return;
         }
@@ -391,7 +420,7 @@ impl Pane {
         }
         let request = Rc::new(Request::default());
         self.finder.drag = Some((request.clone(), paths.clone()));
-        self.stage(paths.clone(), Purpose::Drag, request, window, cx);
+        self.stage(paths, Purpose::Drag, request, window, cx);
     }
 
     pub(super) fn finder_drag_payload(
@@ -400,9 +429,10 @@ impl Pane {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<ExternalDragPayload> {
+        let paths = drag.paths.shared();
         let entries = if drag.side == Side::Local {
-            local_urls(&drag.paths)
-        } else if let Some(ready) = self.finder.ready.get(&drag.paths) {
+            local_urls(&paths)
+        } else if let Some(ready) = self.finder.ready.get(&paths) {
             // A native drag can outlive the pane's cached view of this selection.
             let directories = &mut cx.global_mut::<FinderClipboard>().drag_directories;
             if !directories
@@ -414,8 +444,8 @@ impl Pane {
             ready.urls.clone()
         } else {
             let pending =
-                self.finder.drag.as_ref().is_some_and(|(request, paths)| {
-                    !request.cancelled.get() && paths == &drag.paths
+                self.finder.drag.as_ref().is_some_and(|(request, pending)| {
+                    !request.cancelled.get() && pending == &paths
                 });
             dev::log(format_args!(
                 "remote drag out: no payload (preparing={pending})"
@@ -436,10 +466,6 @@ impl Pane {
     }
 
     pub fn finder_paste(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let paths = clipboard_paths(cx);
-        if !absolute_paths(&paths) {
-            return;
-        }
         let Some(operations) = &self.operations else {
             return;
         };
@@ -453,16 +479,46 @@ impl Pane {
             })
             .map(|row| row.path().as_ref());
         let destination = folder.unwrap_or(self.root()).to_owned();
+        let relay = cx
+            .global::<FinderClipboard>()
+            .pane_copy
+            .as_ref()
+            .filter(|copy| {
+                copy.to == cx.entity_id()
+                    && copy.from == operations.other.entity_id()
+                    && copy.clipboard_change == pasteboard::change_count()
+            });
+        if let Some(copy) = relay
+            && let Some(other) = operations.other.upgrade()
+        {
+            let (origin, direction) = other.read(cx).route_to(self);
+            self.enqueue_copy(
+                origin,
+                direction,
+                copy.paths.to_vec(),
+                destination,
+                window,
+                cx,
+            );
+            return;
+        }
+        let paths = clipboard_paths(cx);
+        if !absolute_paths(&paths) {
+            return;
+        }
         let target = cx.entity().downgrade();
-        if self.source.side() == Side::Remote {
+        if let Source::Remote(session) = &self.source {
             let origin = cx
                 .global::<FinderClipboard>()
                 .current
                 .as_ref()
                 .filter(|copy| staging::referenced(copy.staged.directory.path(), &paths))
-                .map_or(TransferOrigin::Pane, |copy| {
-                    TransferOrigin::StagedUpload(copy.staged.directory.clone())
-                });
+                .map_or_else(
+                    || TransferOrigin::Session(session.clone()),
+                    |copy| {
+                        TransferOrigin::StagedUpload(session.clone(), copy.staged.directory.clone())
+                    },
+                );
             operations.transfers.update(cx, |queue, cx| {
                 queue.enqueue_using(
                     origin,
@@ -485,7 +541,7 @@ impl Pane {
                 .map(|copy| (copy.session.clone(), copy.staged.sources.clone()));
             operations.transfers.update(cx, |queue, cx| match copied {
                 Some((session, sources)) => queue.enqueue_using(
-                    TransferOrigin::RemoteCopy(session),
+                    TransferOrigin::Session(session),
                     Spec {
                         direction: Direction::Download,
                         sources,
@@ -507,28 +563,18 @@ impl Pane {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if let (Some(destination), Some(operations)) = (
-            external_drop_target(
-                self.source.side() == Side::Remote,
-                paths.paths(),
-                self.root(),
-                folder,
-            ),
-            &self.operations,
-        ) {
-            let target = cx.entity().downgrade();
-            operations.transfers.update(cx, |queue, cx| {
-                queue.enqueue(
-                    Spec {
-                        direction: Direction::Upload,
-                        sources: paths.paths().to_vec(),
-                        destination,
-                    },
-                    target,
-                    window,
-                    cx,
-                );
-            });
+        if let Source::Remote(session) = &self.source
+            && let Some(destination) =
+                external_drop_target(true, paths.paths(), self.root(), folder)
+        {
+            self.enqueue_copy(
+                TransferOrigin::Session(session.clone()),
+                Direction::Upload,
+                paths.paths().to_vec(),
+                destination,
+                window,
+                cx,
+            );
         }
     }
 
@@ -620,7 +666,9 @@ impl Pane {
                         _ => None,
                     };
                     if queue
-                        .update(cx, |queue, cx| queue.stage_event(id, event, cx))
+                        .update_in(cx, |queue, window, cx| {
+                            queue.stage_event(id, event, window, cx)
+                        })
                         .is_err()
                     {
                         request.cancel();
@@ -704,7 +752,15 @@ impl Pane {
                 "Finder: clipboard ready ({} paths)",
                 staged.urls.len()
             ));
-            cx.global_mut::<FinderClipboard>().current = Some(ClipboardCopy { staged, session });
+            let pane = cx.entity_id();
+            let clipboard = cx.global_mut::<FinderClipboard>();
+            if let Some(copy) = &mut clipboard.pane_copy
+                && copy.from == pane
+                && copy.paths == paths
+            {
+                copy.clipboard_change = pasteboard::change_count();
+            }
+            clipboard.current = Some(ClipboardCopy { staged, session });
             cleanup(cx);
             "Ready to paste in Finder"
         } else {

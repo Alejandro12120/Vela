@@ -10,6 +10,7 @@ mod file_workspace;
 mod form;
 mod icons;
 mod keybindings;
+mod left_pane;
 mod mcp_broker;
 mod mcp_model;
 mod move_paths;
@@ -131,8 +132,9 @@ fn main() {
                                 ..Default::default()
                             },
                             |window, cx| {
-                                #[cfg(target_os = "linux")]
                                 window.on_next_frame(|_, cx| {
+                                    terminal::view::warm_font_names(cx);
+                                    #[cfg(target_os = "linux")]
                                     cx.background_executor()
                                         .spawn(async {
                                             let _ = crate::theme::monospace();

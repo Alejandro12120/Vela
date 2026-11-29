@@ -159,10 +159,16 @@ impl SshRuntime {
         })
     }
 
-    async fn connect(&self, spec: vela_core::ConnectionSpec) -> Result<Session, vela_core::Error> {
+    async fn connect(
+        &self,
+        mut spec: vela_core::ConnectionSpec,
+    ) -> Result<Session, vela_core::Error> {
         // Each attempt gets its own path: different saved servers may share
         // the same host, port and user but have different authentication.
         let directory = private_tempdir("s", self.root.path())?.keep();
+        // The private directory already isolates the profile. Omitting the
+        // filename prefix leaves room for OpenSSH's temporary socket on macOS.
+        spec.server_id = None;
         struct CancelConnect(ConnectCancel);
         impl Drop for CancelConnect {
             fn drop(&mut self) {

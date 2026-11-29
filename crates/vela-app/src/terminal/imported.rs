@@ -20,7 +20,7 @@ pub enum OptionAsAlt {
     Both,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct ImportedConfig {
     pub path: Option<PathBuf>,
     pub source: Option<TerminalConfigSource>,
@@ -62,11 +62,10 @@ impl ImportedConfig {
 
     pub fn resolved_family(&self, names: &[String]) -> &str {
         let fallback = crate::theme::monospace();
-        let key = crate::theme::family_key(&self.family);
-        if key == crate::theme::family_key(fallback)
+        if crate::theme::family_key_eq(&self.family, fallback)
             || names
                 .iter()
-                .any(|name| crate::theme::family_key(name) == key)
+                .any(|name| crate::theme::family_key_eq(name, &self.family))
         {
             &self.family
         } else {

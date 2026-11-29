@@ -120,16 +120,11 @@ impl Client {
 
     pub async fn effective_identities(&self, spec: ConnectionSpec) -> Result<Vec<PathBuf>, Error> {
         let (send, reply) = oneshot::channel();
-        let app = self.app.clone();
-        let requests = self.send_request.clone();
         let stopping = self.stopping.clone();
         self.submit(async move {
             let result = tokio::select! {
                 _ = stopping.recv() => Err(Error::Cancelled),
-                result = async {
-                    let askpass = askpass::Server::start(app, requests, spec.destination(), None)?;
-                    ssh::identities(&spec, &askpass).await
-                } => result,
+                result = ssh::identities(&spec) => result,
             };
             let _ = send.send(result);
         })
@@ -231,8 +226,7 @@ impl Client {
             match result {
                 Ok((master, channel, process)) => {
                     let (send_command, commands) = async_channel::bounded(16);
-                    let terminal =
-                        Arc::new((master.spec.clone(), master.askpass.directory().to_owned()));
+                    let terminal = Arc::new((master.spec.clone(), master.control_dir.clone()));
                     let _ = send.send(Ok(Session {
                         commands: send_command,
                         terminal,
@@ -365,7 +359,13 @@ async fn connect(
     if cancel.is_closed() {
         return Err(Error::Cancelled);
     }
-    let server = askpass::Server::start(app, requests, spec.destination(), directory)?;
+    let server = askpass::Server::start(
+        app,
+        requests,
+        spec.destination(),
+        directory,
+        (&spec.auth).into(),
+    )?;
     let mut master =
         ssh::Master::connect(spec, server, readiness_timeout, stopping, cancel).await?;
     let channel = tokio::select! {
@@ -645,7 +645,37 @@ impl Session {
     }
 
     pub async fn enqueue_transfer(&self, spec: transfer::Spec) -> Result<transfer::Job, Error> {
-        self.queue_transfer(spec, None).await
+        if spec.direction == transfer::Direction::Relay {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "A relay needs a source session",
+            )
+            .into());
+        }
+        self.queue_transfer(spec, None, None).await
+    }
+
+    /// Stream files from another SFTP session through this session's transfer queue.
+    pub async fn enqueue_relay(
+        &self,
+        source: Session,
+        sources: Vec<PathBuf>,
+        destination: PathBuf,
+    ) -> Result<transfer::Job, Error> {
+        self.queue_transfer(
+            transfer::Spec {
+                direction: transfer::Direction::Relay,
+                sources,
+                destination,
+            },
+            None,
+            Some(source),
+        )
+        .await
+    }
+
+    pub(crate) async fn sftp(&self) -> Result<Arc<Sftp>, Error> {
+        self.run(|sftp| async move { Ok(sftp) }).await
     }
 
     /// Download into a private staging directory with exact names and a byte limit.
@@ -662,6 +692,7 @@ impl Session {
                 destination,
             },
             Some(limit),
+            None,
         )
         .await
     }
@@ -670,8 +701,9 @@ impl Session {
         &self,
         spec: transfer::Spec,
         staging_limit: Option<u64>,
+        relay_source: Option<Session>,
     ) -> Result<transfer::Job, Error> {
-        let (job, work) = transfer::Work::new(spec, staging_limit);
+        let (job, work) = transfer::Work::new(spec, staging_limit, relay_source);
         self.commands
             .send(Command::Transfer(work))
             .await
@@ -721,7 +753,7 @@ impl Session {
         .await
     }
 
-    async fn run<T, F>(
+    pub(crate) async fn run<T, F>(
         &self,
         operation: impl FnOnce(Arc<Sftp>) -> F + Send + 'static,
     ) -> Result<T, Error>
@@ -732,7 +764,7 @@ impl Session {
         self.run_cancellable(None, operation).await
     }
 
-    async fn run_cancellable<T, F>(
+    pub(crate) async fn run_cancellable<T, F>(
         &self,
         cancel: Option<Arc<AtomicBool>>,
         operation: impl FnOnce(Arc<Sftp>) -> F + Send + 'static,

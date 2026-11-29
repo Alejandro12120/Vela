@@ -48,7 +48,8 @@ use crate::{
     },
     form::{Errors, Field, Form},
     icons::{IconName, icon},
-    pane::{PaneMemory, icon_button},
+    left_pane::LeftPicker,
+    pane::{FilesChanged, Pane, PaneMemory, icon_button},
     sidebar::{self, RowAction, RowMenu, ServerReorder},
     terminal::{copy_on_select, font_size},
     theme::Theme,
@@ -76,6 +77,13 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new("tab", Next, Some("Workspace")),
         KeyBinding::new("shift-tab", Previous, Some("Workspace")),
         KeyBinding::new("escape", DismissMenu, Some("Workspace")),
+        KeyBinding::new(
+            "escape",
+            crate::components::dropdown::Dismiss,
+            Some("LeftSourceMenu"),
+        ),
+        KeyBinding::new("tab", modal::Next, Some("LeftSourceMenu")),
+        KeyBinding::new("shift-tab", modal::Previous, Some("LeftSourceMenu")),
         KeyBinding::new(
             "escape",
             crate::components::dropdown::Dismiss,
@@ -107,7 +115,7 @@ pub enum Connection {
     },
     Connected {
         session: Session,
-        panes: Panes,
+        panes: Box<Panes>,
     },
     Disconnecting,
     Error(Error),
@@ -171,6 +179,7 @@ pub struct Workspace {
     loading: bool,
     sidebar_visible: Rc<Cell<bool>>,
     pane_memory: HashMap<String, PaneMemory>,
+    pub(crate) left_sources: HashMap<String, String>,
     quitting: bool,
     config_error: Option<&'static str>,
     connect_attempts: u64,
@@ -524,6 +533,7 @@ impl Workspace {
             loading: true,
             sidebar_visible: Rc::new(Cell::new(!dev::hide_sidebar())),
             pane_memory: HashMap::new(),
+            left_sources: HashMap::new(),
             quitting: false,
             config_error: None,
             connect_attempts: 0,
@@ -570,7 +580,8 @@ impl Workspace {
             if let Some(client) = client {
                 client.shutdown().await;
             }
-            if let Some(mut index) = index {
+            if let Some(index) = index {
+                let mut index = index.await;
                 executor
                     .spawn(async move {
                         if let Err(error) = index.cleanup_synced() {
@@ -898,18 +909,23 @@ impl Workspace {
         let Some(reorder) = &mut self.reorder else {
             return;
         };
-        reorder.pointer_y = pointer_y;
-        let (pinned, unpinned) = sidebar::split(&self.servers);
-        let id = reorder.id.as_str();
-        let others = |group: &[&str]| group.iter().filter(|other| **other != id).count();
+        let previous = reorder.target;
+        let mut counts = [0, 0];
+        let mut grouped = false;
+        for server in &self.servers {
+            grouped |= server.pinned;
+            if server.id != reorder.id {
+                counts[usize::from(!server.pinned)] += 1;
+            }
+        }
         let centre = pointer_y - reorder.grab_offset_y + sidebar::ROW_H / 2.;
         // Moving to another group changes the layout the card is measured against,
         // so repeat until the slot agrees with the layout it produces.
         for _ in 0..3 {
             let target = sidebar::target_for(
-                others(&pinned),
-                others(&unpinned),
-                !pinned.is_empty(),
+                counts[0],
+                counts[1],
+                grouped,
                 reorder.target,
                 pointer_y,
                 centre,
@@ -919,7 +935,10 @@ impl Workspace {
             }
             reorder.target = target;
         }
-        cx.notify();
+        if (pointer_y - reorder.pointer_y).abs() >= 0.25 || reorder.target != previous {
+            reorder.pointer_y = pointer_y;
+            cx.notify();
+        }
     }
 
     /// Releases the card over the list: it moves to its target and is saved.
@@ -1000,6 +1019,107 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    pub(crate) fn choose_left(
+        &mut self,
+        owner: &str,
+        source: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selected.as_deref() != Some(owner)
+            || self.saving
+            || self.quitting
+            || !matches!(
+                self.connections.get(owner),
+                Some(Connection::Connected { .. })
+            )
+        {
+            return;
+        }
+        match source {
+            Some(id) if id != owner && self.servers.iter().any(|server| server.id == id) => {
+                if matches!(self.connections.get(&id), Some(Connection::Disconnecting)) {
+                    return;
+                }
+                self.left_sources.insert(owner.to_owned(), id.clone());
+                self.connect(&id, window, cx);
+                if !matches!(
+                    self.connections.get(&id),
+                    Some(Connection::Connecting { .. } | Connection::Connected { .. })
+                ) {
+                    self.left_sources.remove(owner);
+                }
+            }
+            Some(_) => return,
+            None => {
+                self.left_sources.remove(owner);
+            }
+        }
+        self.sync_left(owner, window, cx);
+    }
+
+    fn sync_left(&mut self, owner: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let choice = self.left_sources.get(owner);
+        let waiting = choice.is_some_and(|id| {
+            matches!(
+                self.connections.get(id),
+                Some(Connection::Connecting { .. })
+            )
+        });
+        let source = choice.and_then(|id| {
+            let server = self.servers.iter().find(|server| server.id == *id)?;
+            let Connection::Connected { session, panes } = self.connections.get(id)? else {
+                return None;
+            };
+            Some((
+                server.clone(),
+                session.clone(),
+                panes.initial_remote_path().to_owned(),
+            ))
+        });
+        let server = source.as_ref().map(|(server, ..)| server.clone());
+        if let Some(Connection::Connected { panes, .. }) = self.connections.get_mut(owner) {
+            let pane = panes.set_left(
+                source.map(|(server, session, path)| {
+                    (
+                        server.id.clone(),
+                        server.display_name().to_owned(),
+                        session,
+                        path,
+                    )
+                }),
+                waiting,
+                window,
+                cx,
+            );
+            if let (Some(pane), Some(server)) = (pane, server) {
+                Self::wire_remote_pane(&pane, &server, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn update_left_dependents(
+        &mut self,
+        id: &str,
+        connected: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let owners: Vec<_> = self
+            .left_sources
+            .iter()
+            .filter(|(_, source)| source.as_str() == id)
+            .map(|(owner, _)| owner.clone())
+            .collect();
+        for owner in owners {
+            if !connected {
+                self.left_sources.remove(&owner);
+            }
+            self.sync_left(&owner, window, cx);
+        }
     }
 
     pub fn connect(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1117,15 +1237,24 @@ impl Workspace {
                     None
                 };
                 this.connections.insert(server.id.clone(), state);
+                this.update_left_dependents(&server.id, connected.is_some(), window, cx);
                 if let Some(session) = connected {
+                    this.sync_left(&server.id, window, cx);
+                    if dev::autoconnect().as_deref() == Some(server.display_name())
+                        && let Some(name) = dev::left_source()
+                        && let Some(left) = this.servers.iter().find(|left| left.id != server.id && left.display_name() == name)
+                    {
+                        this.choose_left(&server.id, Some(left.id.clone()), window, cx);
+                    }
                     this.edits_connected(&server, window, cx);
                     let id = server.id.clone();
                     cx.spawn_in(window, async move |this, cx| {
                         session.closed().await;
-                        let _ = this.update_in(cx, |this, _, cx| {
+                        let _ = this.update_in(cx, |this, window, cx| {
                             if matches!(this.connections.get(&id), Some(Connection::Connected { session: current, .. }) if current.same_connection(&session)) {
-                                this.connections.insert(id, Connection::Error(std::io::Error::new(
+                                this.connections.insert(id.clone(), Connection::Error(std::io::Error::new(
                                     std::io::ErrorKind::BrokenPipe, "SSH connection closed").into()));
+                                this.update_left_dependents(&id, false, window, cx);
                                 cx.notify();
                             }
                         });
@@ -1143,6 +1272,7 @@ impl Workspace {
             return;
         };
         cancel.cancel();
+        self.update_left_dependents(id, false, window, cx);
         let Some(server) = self.servers.iter().find(|server| server.id == id) else {
             cx.notify();
             return;
@@ -1170,24 +1300,21 @@ impl Workspace {
     ) -> Connection {
         let id = &server.id;
         let memory = self.pane_memory.entry(id.to_owned()).or_default().clone();
+        let workspace = cx.weak_entity();
+        let picker = cx.new(|cx| LeftPicker::new(workspace, id.clone(), self, cx));
         let mut panes = Panes::new(
             session.clone(),
-            server,
+            picker,
             path,
             memory,
             self.sidebar_visible.clone(),
             window,
             cx,
         );
-        let run_server = id.clone();
-        cx.subscribe_in(
-            panes.remote(),
-            window,
-            move |this, _, run: &crate::pane::RunRemote, window, cx| {
-                this.run_remote(&run_server, run, window, cx);
-            },
-        )
-        .detach();
+        panes.remote().update(cx, |pane, _| {
+            pane.set_server_name(server.display_name().to_owned())
+        });
+        Self::wire_remote_pane(panes.remote(), server, window, cx);
         if dev::terminal_view() {
             let terminal = Self::terminal_for(&mut panes, id, window, cx);
             panes.view = SessionView::Terminal;
@@ -1197,18 +1324,82 @@ impl Workspace {
             let args = session.terminal_command(&command);
             terminal.update(cx, |terminal, cx| terminal.start(args, window, cx));
         }
+        cx.subscribe_in(
+            panes.local(),
+            window,
+            move |this, pane, event: &crate::pane::OpenLocalFile, window, cx| {
+                let path = event.0.clone();
+                let editor = this.settings.editor.clone();
+                let pane = pane.downgrade();
+                let open = cx
+                    .background_executor()
+                    .spawn(async move { dev::open_file(&path, editor.as_deref()) });
+                cx.spawn_in(window, async move |_, cx| {
+                    if let Err(error) = open.await {
+                        let _ =
+                            pane.update(cx, |pane, cx| pane.report_error(error.to_string(), cx));
+                    }
+                })
+                .detach();
+            },
+        )
+        .detach();
+        if self.selected.as_deref() == Some(id) && self.dialog.is_none() {
+            panes.focus(window, cx);
+        }
+        Connection::Connected {
+            session,
+            panes: Box::new(panes),
+        }
+    }
+
+    fn wire_remote_pane(
+        pane: &Entity<Pane>,
+        server: &Server,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let run_server = server.id.clone();
+        cx.subscribe_in(
+            pane,
+            window,
+            move |this, _, run: &crate::pane::RunRemote, window, cx| {
+                if this.selected.as_deref() != Some(&run_server) {
+                    this.select_session(&run_server, window, cx);
+                }
+                this.run_remote(&run_server, run, window, cx);
+            },
+        )
+        .detach();
         let edit_server = server.clone();
         cx.subscribe_in(
-            panes.remote(),
+            pane,
             window,
             move |this, _, event: &crate::pane::EditFile, window, cx| {
                 this.open_edit(Target::new(&edit_server, event.0.clone()), window, cx);
             },
         )
         .detach();
-        let move_server = id.clone();
+        let changed_server = server.id.clone();
         cx.subscribe_in(
-            panes.remote(),
+            pane,
+            window,
+            move |this, origin, changed: &FilesChanged, window, cx| {
+                // The same session can back another view with its own tree and navigation.
+                for (id, state) in &this.connections {
+                    if let Connection::Connected { panes, .. } = state
+                        && let Some(peer) = panes.pane_for_server(id, &changed_server)
+                        && peer != origin
+                    {
+                        peer.update(cx, |pane, cx| pane.refresh_peer(changed, window, cx));
+                    }
+                }
+            },
+        )
+        .detach();
+        let move_server = server.id.clone();
+        cx.subscribe_in(
+            pane,
             window,
             move |this, pane, event: &crate::pane::MoveFiles, window, cx| {
                 let blocked = event.sources.iter().find(|source| {
@@ -1241,33 +1432,9 @@ impl Workspace {
             },
         )
         .detach();
-        cx.subscribe_in(
-            panes.local(),
-            window,
-            move |this, pane, event: &crate::pane::OpenLocalFile, window, cx| {
-                let path = event.0.clone();
-                let editor = this.settings.editor.clone();
-                let pane = pane.downgrade();
-                let open = cx
-                    .background_executor()
-                    .spawn(async move { dev::open_file(&path, editor.as_deref()) });
-                cx.spawn_in(window, async move |_, cx| {
-                    if let Err(error) = open.await {
-                        let _ =
-                            pane.update(cx, |pane, cx| pane.report_error(error.to_string(), cx));
-                    }
-                })
-                .detach();
-            },
-        )
-        .detach();
-        if self.selected.as_deref() == Some(id) && self.dialog.is_none() {
-            panes.focus(window, cx);
-        }
-        Connection::Connected { session, panes }
     }
 
-    pub fn disconnect(&mut self, id: &str, window: &Window, cx: &mut Context<Self>) {
+    pub fn disconnect(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.connections.get(id), Some(Connection::Connected { .. })) {
             return;
         }
@@ -1277,6 +1444,7 @@ impl Workspace {
         else {
             return;
         };
+        self.update_left_dependents(id, false, window, cx);
         let terminal_cleanup = panes
             .terminal
             .and_then(|terminal| terminal.update(cx, |terminal, cx| terminal.stop(cx)));
@@ -1770,7 +1938,9 @@ impl Workspace {
                                 this.connections.remove(id);
                             }
                             if server.is_none() {
+                                this.update_left_dependents(id, false, window, cx);
                                 this.pane_memory.remove(id);
+                                this.left_sources.remove(id);
                             }
                             this.warnings.remove(id);
                         }

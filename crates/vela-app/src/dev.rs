@@ -51,6 +51,10 @@ pub fn autoconnect() -> Option<String> {
     value("VELA_DEV_AUTOCONNECT")
 }
 
+pub fn left_source() -> Option<String> {
+    value("VELA_DEV_LEFT")
+}
+
 pub fn appearance() -> Option<WindowAppearance> {
     match value("VELA_DEV_THEME").as_deref() {
         Some("light") => Some(WindowAppearance::Light),

@@ -100,6 +100,17 @@ impl Row {
     }
 }
 
+fn remove_row(rows: &mut Vec<Row>, indices: &mut HashMap<JobId, usize>, id: JobId) -> bool {
+    let Some(index) = indices.remove(&id) else {
+        return false;
+    };
+    rows.remove(index);
+    for (position, row) in rows.iter().enumerate().skip(index) {
+        indices.insert(row.id, position);
+    }
+    true
+}
+
 fn ratio(bytes: u64, totals: Totals, files: usize) -> f32 {
     if totals.bytes > 0 {
         (bytes as f32 / totals.bytes as f32).clamp(0., 1.)
@@ -364,6 +375,15 @@ impl Transfers {
             cancel: job.cancel.clone(),
         });
         cx.notify();
+    }
+
+    /// Drops the row of a speculative drag stage that nobody asked to see: one
+    /// the user's drop made redundant, or one too large to offer outside Vela.
+    pub fn discard_stage(&mut self, id: JobId, cx: &mut Context<Self>) {
+        if remove_row(&mut self.rows, &mut self.row_indices, id) {
+            self.history_dirty = true;
+            cx.notify();
+        }
     }
 
     fn push_row(&mut self, row: Row) {
@@ -1314,5 +1334,41 @@ mod tests {
             ),
             1.
         );
+    }
+
+    fn stage_row(id: JobId) -> Row {
+        Row {
+            id,
+            direction: Direction::Download,
+            relay: None,
+            staging: Some(Purpose::Drag),
+            status: Status::Preparing,
+            totals: Totals::default(),
+            file: None,
+            bytes: 0,
+            started: None,
+            speed: 0.,
+            errors: 0,
+            details: Vec::new(),
+            cancel: transfer::Cancel::default(),
+        }
+    }
+
+    #[test]
+    fn removing_a_row_keeps_the_others_addressable() {
+        let mut rows: Vec<_> = (1..=4).map(stage_row).collect();
+        let mut indices: HashMap<_, _> = rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| (row.id, index))
+            .collect();
+
+        assert!(remove_row(&mut rows, &mut indices, 2));
+        assert!(!remove_row(&mut rows, &mut indices, 2));
+        assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), [1, 3, 4]);
+        for row in &rows {
+            assert_eq!(rows[indices[&row.id]].id, row.id);
+        }
+        assert!(!indices.contains_key(&2));
     }
 }

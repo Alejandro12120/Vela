@@ -162,6 +162,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dropping_a_stage_removes_its_partial_files_unless_kept() {
+        let cache = tempfile::tempdir().unwrap();
+        let root = cache.path().join("staging");
+        let discarded = create(&root).unwrap();
+        let discarded_path = discarded.path().to_owned();
+        fs::write(discarded_path.join("partial.bin"), [0; 64]).unwrap();
+        drop(discarded);
+        assert!(!discarded_path.exists());
+
+        let kept = create(&root).unwrap();
+        let kept_path = kept.path().to_owned();
+        kept.keep();
+        drop(kept);
+        assert!(kept_path.exists());
+    }
+
+    #[test]
     fn creates_unique_private_directories() {
         let cache = tempfile::tempdir().unwrap();
         let root = cache.path().join("staging");

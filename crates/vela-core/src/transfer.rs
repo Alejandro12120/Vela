@@ -145,6 +145,16 @@ pub struct Cancel {
     signal: async_channel::Sender<()>,
 }
 
+impl Default for Cancel {
+    /// A token no job listens to, for placeholders and tests.
+    fn default() -> Self {
+        Self {
+            flag: Arc::new(AtomicBool::new(false)),
+            signal: async_channel::bounded(1).0,
+        }
+    }
+}
+
 impl Cancel {
     pub fn cancel(&self) {
         self.flag.store(true, Ordering::Relaxed);

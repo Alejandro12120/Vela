@@ -1165,6 +1165,9 @@ async fn recursive_queue_round_trip_preserves_content_modes_and_mtimes() {
     let (summary, results) = collect(&job, &[]).await;
     assert_eq!(summary.status, Status::Completed, "{results:?}");
     assert_eq!((summary.copied, summary.skipped), (5, 2));
+    let probe = fixture.path("umask-probe");
+    fs::write(&probe, b"").unwrap();
+    let umask = 0o666 & !(fs::metadata(&probe).unwrap().mode() & 0o777);
     let download = download.join("origen");
     for path in [&remote, &download] {
         assert!(path.join("anidada/vacía").is_dir());
@@ -1175,7 +1178,7 @@ async fn recursive_queue_round_trip_preserves_content_modes_and_mtimes() {
             assert_eq!(meta.modified().unwrap(), mtime);
             let source_mode = 0o640 + index as u32;
             let expected_mode = if path == &download {
-                source_mode & 0o755
+                ((source_mode & 0o755) & !umask) | 0o600
             } else {
                 source_mode
             };

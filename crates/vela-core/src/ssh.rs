@@ -1020,7 +1020,7 @@ mod tests {
             let command = run_script_command(folder, filename, executable).unwrap();
             let output = std::process::Command::new("sh")
                 .current_dir(dir.path())
-                .env("SHELL", "/bin/true")
+                .env("SHELL", "true")
                 .args(["-c", &command])
                 .output()
                 .unwrap();

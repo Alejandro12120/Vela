@@ -92,7 +92,14 @@ impl From<&Auth> for AuthContext {
             {
                 Self::PrivateKey(identity_pub.clone())
             }
-            Auth::Agent { .. } => Self::Agent,
+            Auth::Agent { identity_pub, .. } => {
+                let sibling = identity_pub.with_extension("");
+                if sibling.is_file() {
+                    Self::PrivateKey(sibling)
+                } else {
+                    Self::Agent
+                }
+            }
         }
     }
 }
@@ -540,9 +547,53 @@ mod tests {
         assert!(!ct_eq(&token, &token[..63]));
     }
 
+    #[test]
+    fn pub_key_with_sibling_private_key_allows_matching_passphrase_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let pub_only = dir.path().join("agent_only.pub");
+        fs::write(&pub_only, "ssh-ed25519 AAAA").unwrap();
+        let auth = Auth::Agent {
+            identity_pub: pub_only,
+            agent_socket: None,
+        };
+        assert_eq!(
+            PromptContext::new(AuthContext::from(&auth)).classify(&format!(
+                "Enter passphrase for key '{}': ",
+                dir.path().join("agent_only").display()
+            )),
+            Kind::Other
+        );
+
+        let private = dir.path().join("id_ed25519");
+        let public = dir.path().join("id_ed25519.pub");
+        fs::write(&private, "private").unwrap();
+        fs::write(&public, "ssh-ed25519 AAAA").unwrap();
+        let auth = Auth::Agent {
+            identity_pub: public,
+            agent_socket: None,
+        };
+        let context = PromptContext::new(AuthContext::from(&auth));
+        assert_eq!(
+            context.classify(&format!(
+                "Enter passphrase for key '{}': ",
+                private.display()
+            )),
+            Kind::Passphrase
+        );
+        assert_eq!(
+            context.classify("Enter passphrase for key '/other/key': "),
+            Kind::Other
+        );
+    }
+
     #[tokio::test]
     async fn peer_uid_must_match() {
-        let (stream, _) = UnixStream::pair().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("peer.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let (_client, accepted) = tokio::join!(UnixStream::connect(&socket), listener.accept());
+        let _client = _client.unwrap();
+        let (stream, _) = accepted.unwrap();
         let uid = unsafe { libc::geteuid() };
         assert!(check_peer_uid(&stream, uid).is_ok());
         assert_eq!(

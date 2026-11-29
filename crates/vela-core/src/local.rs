@@ -5,7 +5,7 @@ use std::{
     fs::{self, FileType},
     io::{self, Read},
     os::unix::fs::MetadataExt,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 #[cfg(not(target_os = "macos"))]
@@ -17,7 +17,6 @@ use std::{
         ffi::{OsStrExt, OsStringExt},
         fs::DirBuilderExt,
     },
-    path::PathBuf,
 };
 
 use crate::{Entry, EntryKind};
@@ -181,7 +180,7 @@ pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Move the item to the system Trash and return its new path, when supplied by macOS.
 #[cfg(target_os = "macos")]
-pub fn trash(path: &Path) -> io::Result<Option<std::path::PathBuf>> {
+pub fn trash(path: &Path) -> io::Result<Option<PathBuf>> {
     use objc2_foundation::{NSFileManager, NSURL};
     use std::{
         ffi::{CStr, CString, OsStr},
@@ -232,14 +231,18 @@ pub struct TrashBatch {
 impl TrashBatch {
     pub fn trash(&mut self, path: &Path) -> io::Result<Option<PathBuf>> {
         #[cfg(target_os = "macos")]
-        return trash(path);
+        {
+            trash(path)
+        }
         #[cfg(not(target_os = "macos"))]
-        trash_in(
-            path,
-            &home_trash_dir()?,
-            unsafe { libc::getuid() },
-            &mut self.locations,
-        )
+        {
+            trash_in(
+                path,
+                &home_trash_dir()?,
+                unsafe { libc::getuid() },
+                &mut self.locations,
+            )
+        }
     }
 }
 

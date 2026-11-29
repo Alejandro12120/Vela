@@ -202,8 +202,7 @@ impl Client {
             match result {
                 Ok((master, channel, process)) => {
                     let (send_command, commands) = async_channel::bounded(16);
-                    let terminal =
-                        Arc::new((master.spec.clone(), master.askpass.directory().to_owned()));
+                    let terminal = Arc::new((master.spec.clone(), master.control_dir.clone()));
                     let _ = send.send(Ok(Session {
                         commands: send_command,
                         terminal,
@@ -267,7 +266,7 @@ async fn connect(
     if cancel.is_closed() {
         return Err(Error::Cancelled);
     }
-    let server = askpass::Server::start(app, requests, spec.destination())?;
+    let server = askpass::Server::start(app, requests, spec.destination(), (&spec.auth).into())?;
     let mut master =
         ssh::Master::connect(spec, server, readiness_timeout, stopping, cancel).await?;
     let channel = tokio::select! {

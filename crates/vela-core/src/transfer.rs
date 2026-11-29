@@ -7,7 +7,7 @@ use std::{
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Component, Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime},
@@ -178,8 +178,72 @@ type DirectoryMetadata = (PathBuf, Option<u32>, Option<SystemTime>);
 type PlanningNode = Result<(Entry, Vec<Entry>), Error>;
 type PlannedItem = (PathBuf, PathBuf, Entry);
 type PreparedBatch<'a> = VecDeque<(Result<PreparedFile<'a>, Error>, u64)>;
+const MAX_TREE_DEPTH: usize = 128;
+const MAX_PLAN_ENTRIES: usize = 250_000;
 const SMALL_FILE_LIMIT: u64 = 256 * 1024;
 const SMALL_FILE_WIDTH: usize = 4;
+
+#[derive(Clone, Copy)]
+enum PlanLimit {
+    Depth,
+    Entries,
+    Size(u64),
+}
+
+impl From<PlanLimit> for Error {
+    fn from(limit: PlanLimit) -> Self {
+        let message = match limit {
+            PlanLimit::Depth => "The file tree exceeds the maximum depth of 128.",
+            PlanLimit::Entries => "The file tree exceeds the maximum of 250,000 entries.",
+            PlanLimit::Size(bytes) => return Error::SizeLimit(bytes),
+        };
+        io::Error::new(io::ErrorKind::InvalidData, message).into()
+    }
+}
+
+#[derive(Default)]
+struct PlanBudget {
+    entries: usize,
+    bytes: u64,
+    size_limit: Option<u64>,
+    failure: Option<PlanLimit>,
+}
+
+impl PlanBudget {
+    fn check(&self) -> Result<(), Error> {
+        self.failure.map_or(Ok(()), |limit| Err(limit.into()))
+    }
+
+    fn resolve_size(&mut self, depth: usize, listed: u64, actual: u64) -> Result<(), Error> {
+        self.check()?;
+        self.bytes = self.bytes.saturating_sub(listed);
+        self.visit(depth, false, actual)
+    }
+
+    fn visit(&mut self, depth: usize, new_entry: bool, file_size: u64) -> Result<(), Error> {
+        self.check()?;
+        self.entries += usize::from(new_entry);
+        self.bytes = self.bytes.saturating_add(file_size);
+        self.failure = if depth > MAX_TREE_DEPTH {
+            Some(PlanLimit::Depth)
+        } else if self.entries > MAX_PLAN_ENTRIES {
+            Some(PlanLimit::Entries)
+        } else if self.size_limit.is_some_and(|limit| self.bytes > limit) {
+            Some(PlanLimit::Size(self.bytes))
+        } else {
+            None
+        };
+        self.check()
+    }
+}
+
+fn file_size(entry: &Entry) -> u64 {
+    if entry.kind == EntryKind::File {
+        entry.size.unwrap_or(0)
+    } else {
+        0
+    }
+}
 
 pub(crate) struct Work {
     spec: Spec,
@@ -296,6 +360,10 @@ impl Work {
         let mut copied = 0;
         let mut totals = Totals::default();
         let mut plan = Vec::new();
+        let budget = Arc::new(Mutex::new(PlanBudget {
+            size_limit: self.staging_limit,
+            ..PlanBudget::default()
+        }));
         let mut roots = self.spec.sources.clone();
         roots.sort();
         roots.dedup();
@@ -321,15 +389,35 @@ impl Work {
                 Endpoint::Local => {
                     let path = source.clone();
                     let cancel = self.cancel.clone();
-                    match tokio::task::spawn_blocking(move || local_plan(path, &cancel)).await {
+                    let budget = budget.clone();
+                    match tokio::task::spawn_blocking(move || local_plan(path, &cancel, &budget))
+                        .await
+                    {
                         Ok(nodes) => nodes,
                         Err(error) => {
                             HashMap::from([(source.clone(), Err(io::Error::other(error).into()))])
                         }
                     }
                 }
-                Endpoint::Remote(sftp) => self.remote_plan(sftp, source.clone()).await,
+                Endpoint::Remote(sftp) => self.remote_plan(sftp, source.clone(), &budget).await,
             };
+            let failure = budget.lock().unwrap().failure;
+            if let Some(failure) = failure {
+                match failure {
+                    PlanLimit::Size(bytes) => {
+                        totals.bytes = bytes;
+                        self.emit(Event::Planned(totals));
+                        self.emit(Event::SizeLimit(bytes));
+                    }
+                    _ => self.emit(Event::Item {
+                        source,
+                        destination: None,
+                        result: ItemResult::Failed(Error::from(failure).to_string()),
+                    }),
+                }
+                self.finish(Status::Error, totals, copied, skipped, errors + 1);
+                return;
+            }
             let mut pending = vec![(source.clone(), destination, None)];
             while let Some((path, destination, listed)) = pending.pop() {
                 if self.cancel.check().is_err() {
@@ -390,13 +478,6 @@ impl Work {
         self.emit(Event::Planned(totals));
         if self.cancel.check().is_err() {
             self.finish(Status::Cancelled, totals, copied, skipped, errors);
-            return;
-        }
-        if let Some(limit) = self.staging_limit
-            && check_size(totals.bytes, limit).is_err()
-        {
-            self.emit(Event::SizeLimit(totals.bytes));
-            self.finish(Status::Error, totals, 0, skipped, errors + 1);
             return;
         }
         if !plan.is_empty()
@@ -652,38 +733,57 @@ impl Work {
         Ok(())
     }
 
-    async fn remote_plan(&self, sftp: &Sftp, root: PathBuf) -> HashMap<PathBuf, PlanningNode> {
+    async fn remote_plan(
+        &self,
+        sftp: &Sftp,
+        root: PathBuf,
+        budget: &Mutex<PlanBudget>,
+    ) -> HashMap<PathBuf, PlanningNode> {
         let mut nodes = HashMap::new();
-        let mut pending = vec![root];
+        let mut pending = vec![(root, 0, 0)];
         while !pending.is_empty() && self.cancel.check().is_ok() {
             let start = pending.len().saturating_sub(sftp::METADATA_CONCURRENCY);
-            let batch = pending.drain(start..).map(|path| async move {
-                let node = async {
-                    self.cancel.check()?;
-                    let entry = remote_source(sftp, &path).await?;
-                    let children = if entry.kind == EntryKind::Directory {
-                        // Recheck the directory with LSTAT before issuing READDIR.
-                        let mut children = sftp::read_dir(sftp, &path).await?;
-                        children.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-                        children
-                    } else {
-                        Vec::new()
-                    };
-                    Ok((entry, children))
-                }
-                .await;
-                (path, node)
-            });
-            for (path, node) in sftp::join_batch(batch).await {
+            let batch = pending
+                .drain(start..)
+                .map(|(path, depth, listed_bytes)| async move {
+                    let node = async {
+                        self.cancel.check()?;
+                        budget.lock().unwrap().visit(depth, depth == 0, 0)?;
+                        let entry = remote_source(sftp, &path).await?;
+                        budget.lock().unwrap().resolve_size(
+                            depth,
+                            listed_bytes,
+                            file_size(&entry),
+                        )?;
+                        let children = if entry.kind == EntryKind::Directory {
+                            let mut children = sftp::read_dir_with(sftp, &path, |child| {
+                                self.cancel.check()?;
+                                visit_child(budget, depth, child)
+                            })
+                            .await?;
+                            children.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+                            children
+                        } else {
+                            Vec::new()
+                        };
+                        Ok((entry, children))
+                    }
+                    .await;
+                    (path, depth, node)
+                });
+            for (path, depth, node) in sftp::join_batch(batch).await {
                 if let Ok((_, children)) = &node {
                     pending.extend(
                         children
                             .iter()
                             .filter(|entry| !complete_file(entry))
-                            .map(|entry| path.join(&entry.name)),
+                            .map(|entry| (path.join(&entry.name), depth + 1, file_size(entry))),
                     );
                 }
                 nodes.insert(path, node);
+            }
+            if budget.lock().unwrap().failure.is_some() {
+                break;
             }
         }
         nodes
@@ -1157,8 +1257,8 @@ impl Work {
             output,
             overwrite: matches!(handling, FileTarget::Overwrite(_)),
             mode: match handling {
-                FileTarget::Overwrite(mode) => mode,
-                _ => mode.map(|mode| mode & 0o777),
+                FileTarget::Overwrite(mode) if self.staging_limit.is_none() => mode,
+                _ => sanitized_download_mode(mode, self.staging_limit.is_some()),
             },
             mtime,
         })
@@ -1289,17 +1389,39 @@ fn complete_file(entry: &Entry) -> bool {
         && entry.mtime.is_some()
 }
 
-fn local_plan(root: PathBuf, cancel: &Cancel) -> HashMap<PathBuf, PlanningNode> {
+fn visit_child(
+    budget: &Mutex<PlanBudget>,
+    parent_depth: usize,
+    child: &Entry,
+) -> Result<(), Error> {
+    budget
+        .lock()
+        .unwrap()
+        .visit(parent_depth + 1, true, file_size(child))
+}
+
+fn local_plan(
+    root: PathBuf,
+    cancel: &Cancel,
+    budget: &Mutex<PlanBudget>,
+) -> HashMap<PathBuf, PlanningNode> {
     let mut nodes = HashMap::new();
-    let mut pending = vec![root];
-    while let Some(path) = pending.pop() {
-        if cancel.check().is_err() {
+    let mut pending = vec![(root, 0, 0)];
+    while let Some((path, depth, listed_bytes)) = pending.pop() {
+        if cancel.check().is_err() || budget.lock().unwrap().failure.is_some() {
             break;
         }
         let node = (|| {
+            budget.lock().unwrap().visit(depth, depth == 0, 0)?;
             let entry = local_source(&path)?;
+            budget
+                .lock()
+                .unwrap()
+                .resolve_size(depth, listed_bytes, file_size(&entry))?;
             let children = if entry.kind == EntryKind::Directory {
-                let mut children = local::transfer_entries(&path, &cancel.flag)?;
+                let mut children = local::transfer_entries(&path, &cancel.flag, |child| {
+                    visit_child(budget, depth, child)
+                })?;
                 children.sort_unstable_by(|a, b| a.name.cmp(&b.name));
                 children
             } else {
@@ -1310,7 +1432,7 @@ fn local_plan(root: PathBuf, cancel: &Cancel) -> HashMap<PathBuf, PlanningNode> 
                     .iter()
                     .rev()
                     .filter(|entry| !complete_file(entry))
-                    .map(|entry| path.join(&entry.name)),
+                    .map(|entry| (path.join(&entry.name), depth + 1, file_size(entry))),
             );
             Ok((entry, children))
         })();
@@ -1427,6 +1549,40 @@ impl Drop for LocalPartial {
     }
 }
 
+fn sanitized_download_mode(remote_mode: Option<u32>, staged: bool) -> Option<u32> {
+    if staged {
+        return Some(0o600);
+    }
+    remote_mode.map(|mode| (mode & 0o755 & !process_umask()) | 0o600)
+}
+
+fn process_umask() -> u32 {
+    static MASK: OnceLock<u32> = OnceLock::new();
+    *MASK.get_or_init(|| {
+        #[cfg(target_os = "linux")]
+        if let Ok(status) = std::fs::read_to_string("/proc/self/status")
+            && let Some(mask) = status
+                .lines()
+                .find_map(|line| u32::from_str_radix(line.strip_prefix("Umask:")?.trim(), 8).ok())
+        {
+            return mask;
+        }
+        // Let the kernel apply umask to an empty file in a private directory
+        // when /proc is unavailable. Calling umask(2) would affect other threads.
+        use std::os::unix::fs::OpenOptionsExt;
+        let probe = || -> io::Result<u32> {
+            let dir = tempfile::tempdir()?;
+            let file = std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o777)
+                .open(dir.path().join("mode"))?;
+            Ok(!file.metadata()?.mode() & 0o777)
+        };
+        probe().unwrap_or(0o077)
+    })
+}
+
 fn local_entry(path: &Path, info: &std::fs::Metadata) -> Entry {
     let kind = if info.is_file() {
         EntryKind::File
@@ -1443,7 +1599,7 @@ fn local_entry(path: &Path, info: &std::fs::Metadata) -> Entry {
         symlink_target_kind: None,
         size: Some(info.len()),
         mtime: info.modified().ok(),
-        mode: Some(info.mode() & 0o7777),
+        mode: Some(info.mode() & 0o777),
     }
 }
 
@@ -1478,6 +1634,10 @@ pub(crate) async fn remove_remote_tree(sftp: &Sftp, path: PathBuf) -> Result<(),
     }
     let normalized: PathBuf = path.components().collect();
     let mut pending = vec![(normalized, 0)];
+    let budget = &Mutex::new(PlanBudget {
+        entries: 1,
+        ..PlanBudget::default()
+    });
     let mut levels = BTreeMap::<_, Vec<_>>::new();
     let mut deletes = JoinSet::new();
     while !pending.is_empty() {
@@ -1491,7 +1651,10 @@ pub(crate) async fn remove_remote_tree(sftp: &Sftp, path: PathBuf) -> Result<(),
                 .file_type()
                 .is_some_and(|kind| kind.is_dir());
             let children = if is_dir {
-                Some(sftp::read_dir(sftp, &path).await?)
+                Some(
+                    sftp::read_dir_with(sftp, &path, |child| visit_child(budget, depth, child))
+                        .await?,
+                )
             } else {
                 None
             };
@@ -1571,6 +1734,130 @@ pub fn numbered_name(name: &OsStr, index: usize) -> OsString {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn download_permissions_strip_special_and_shared_write_bits() {
+        let expected = 0o600 | (0o155 & !process_umask());
+        assert_eq!(sanitized_download_mode(Some(0o777), false), Some(expected));
+        assert_eq!(sanitized_download_mode(Some(0o4755), false), Some(expected));
+        assert_eq!(sanitized_download_mode(Some(0), false), Some(0o600));
+        assert_eq!(sanitized_download_mode(Some(0o4777), true), Some(0o600));
+        assert_eq!(sanitized_download_mode(None, true), Some(0o600));
+    }
+
+    #[test]
+    fn local_plan_stops_at_the_entry_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("file"), []).unwrap();
+        let (_, work) = planning_work(None);
+        let budget = Mutex::new(PlanBudget {
+            entries: MAX_PLAN_ENTRIES - 1,
+            ..PlanBudget::default()
+        });
+        let nodes = local_plan(dir.path().into(), &work.cancel, &budget);
+        assert!(matches!(
+            budget.lock().unwrap().failure,
+            Some(PlanLimit::Entries)
+        ));
+        assert!(nodes[dir.path()].is_err());
+    }
+
+    fn planning_work(limit: Option<u64>) -> (Job, Work) {
+        Work::new(
+            Spec {
+                direction: Direction::Download,
+                sources: vec![PathBuf::from("/source")],
+                destination: PathBuf::from("/destination"),
+            },
+            limit,
+            None,
+        )
+    }
+
+    fn listing_entry(name: &str, mode: u32, size: u64) -> (u8, Vec<u8>) {
+        let mut payload = 1_u32.to_be_bytes().to_vec(); // one name
+        for field in [name, ""] {
+            payload.extend((field.len() as u32).to_be_bytes());
+            payload.extend(field.as_bytes());
+        }
+        payload.extend(5_u32.to_be_bytes()); // size and permissions
+        payload.extend(size.to_be_bytes());
+        payload.extend(mode.to_be_bytes());
+        (104, payload)
+    }
+
+    #[tokio::test]
+    async fn remote_plan_and_delete_refuse_an_overdeep_tree() {
+        for delete in [false, true] {
+            let mut listings = 0;
+            let mut listed = false;
+            let sftp = sftp::tests::server(move |kind, _| match kind {
+                7 => {
+                    let mut attrs = 4_u32.to_be_bytes().to_vec();
+                    attrs.extend(0o040755_u32.to_be_bytes());
+                    (105, attrs)
+                }
+                11 => {
+                    listings += 1;
+                    assert!(listings <= MAX_TREE_DEPTH + 1);
+                    listed = false;
+                    (102, vec![0, 0, 0, 1, 0])
+                }
+                12 if !listed => {
+                    listed = true;
+                    listing_entry("child", 0o040755, 0)
+                }
+                12 => (101, vec![0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]), // EOF
+                4 => (101, vec![0; 12]),
+                _ => panic!("unexpected SFTP request {kind}"),
+            })
+            .await;
+            if delete {
+                let error = remove_remote_tree(&sftp, "/source".into())
+                    .await
+                    .unwrap_err();
+                assert!(error.to_string().contains("maximum depth"));
+            } else {
+                let (job, work) = planning_work(None);
+                work.run(&sftp).await;
+                assert!(
+                    std::iter::from_fn(|| job.events.try_recv().ok()).any(|event| {
+                        matches!(event, Event::Item { result: ItemResult::Failed(reason), .. }
+                        if reason.contains("maximum depth"))
+                    })
+                );
+            }
+            sftp.close().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_staging_stops_reading_the_listing_at_the_byte_limit() {
+        let mut reads = 0;
+        let sftp = sftp::tests::server(move |kind, _| match kind {
+            7 => {
+                let mut attrs = 4_u32.to_be_bytes().to_vec();
+                attrs.extend(0o040755_u32.to_be_bytes());
+                (105, attrs)
+            }
+            11 => (102, vec![0, 0, 0, 1, 0]),
+            12 => {
+                reads += 1;
+                assert_eq!(reads, 1, "read past the staging limit");
+                listing_entry("large", 0o100644, 100)
+            }
+            4 => (101, vec![0; 12]),
+            _ => panic!("unexpected SFTP request {kind}"),
+        })
+        .await;
+        let (job, work) = planning_work(Some(99));
+        work.run(&sftp).await;
+        sftp.close().await.unwrap();
+        assert!(
+            std::iter::from_fn(|| job.events.try_recv().ok())
+                .any(|event| matches!(event, Event::SizeLimit(100)))
+        );
+    }
 
     #[tokio::test]
     async fn case_insensitive_collision_uses_sequential_copy() {

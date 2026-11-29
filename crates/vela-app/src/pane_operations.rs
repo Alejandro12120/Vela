@@ -577,7 +577,13 @@ impl Pane {
                     });
                     return;
                 }
-                let command = vela_core::run_script_command(directory, name, executable);
+                let command = match vela_core::run_script_command(directory, name, executable) {
+                    Ok(command) => command,
+                    Err(error) => {
+                        self.report_error(error.to_string(), cx);
+                        return;
+                    }
+                };
                 let args = session.terminal_command(&command);
                 let terminal = crate::external_terminal::ExternalTerminals::selected(cx).cloned();
                 executor

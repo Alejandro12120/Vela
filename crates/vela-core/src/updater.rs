@@ -19,6 +19,7 @@ use std::{
     thread,
 };
 
+use flate2::read::GzDecoder;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -39,6 +40,10 @@ const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const MAX_RELEASES_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_SIG_BYTES: u64 = 64 * 1024;
 const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_TAR_ENTRIES: usize = 4096;
+// Allow room for tar headers, alignment padding, and platform metadata.
+const MAX_TAR_BYTES: u64 = MAX_ARCHIVE_BYTES + 8 * 1024 * 1024;
+const MIN_STABLE_RETURN: semver::Version = semver::Version::new(0, 1, 4);
 
 #[derive(Debug, thiserror::Error)]
 pub enum UpdateError {
@@ -390,7 +395,16 @@ pub fn check(config: &Config) -> Result<CheckOutcome, UpdateError> {
     }
 
     let precedence = remote.cmp_precedence(&current);
-    let is_downgrade = !config.include_prereleases && !current.pre.is_empty() && precedence.is_lt();
+    if !config.include_prereleases && !remote.pre.is_empty() {
+        return Ok(CheckOutcome::UpToDate);
+    }
+    // Returning from a prerelease may install an earlier stable release of
+    // the same major version, down to the first supported stable release.
+    let is_downgrade = !config.include_prereleases
+        && !current.pre.is_empty()
+        && precedence.is_lt()
+        && remote.major == current.major
+        && remote >= MIN_STABLE_RETURN;
     if !precedence.is_gt() && !is_downgrade {
         return Ok(CheckOutcome::UpToDate);
     }
@@ -505,15 +519,10 @@ fn github_release_notes(tag: &str, dir: &Path) -> Option<String> {
         })
         .collect();
     let url = format!("https://api.github.com/repos/{REPO}/releases/tags/{tag}");
-    let mut command = Command::new("curl");
+    let mut command = curl_command(true, "3");
     command.args([
-        "-q",
-        "-fsSL",
-        "--proto",
-        "=https",
-        "--tlsv1.2",
-        "--max-time",
-        "3",
+        "--retry",
+        "0",
         "--header",
         "Accept: application/vnd.github+json",
         "--user-agent",
@@ -647,6 +656,7 @@ pub fn download_and_install(
     let strict_https = config.base_url.is_none();
     if strict_https {
         validate_download_url(&release.url)?;
+        validate_download_url(&release.sig_url)?;
     }
 
     on_progress(Progress {
@@ -710,7 +720,6 @@ pub fn download_and_install(
         fraction: 0.92,
     });
 
-    validate_tar_archive(&archive_path)?;
     let extract_dir = tmp.path().join("extract");
     fs::create_dir(&extract_dir)?;
     extract_tar_gz(&archive_path, &extract_dir)?;
@@ -805,6 +814,7 @@ fn curl_command(strict_https: bool, max_time: &str) -> Command {
     let mut cmd = Command::new("curl");
     cmd.args([
         "-q",
+        "--globoff",
         "-f",
         "-s",
         "-S",
@@ -1019,10 +1029,18 @@ fn validate_sha256(digest: &str) -> Result<(), UpdateError> {
 }
 
 fn validate_download_url(url: &str) -> Result<(), UpdateError> {
-    if ALLOWED_URL_PREFIXES
+    let valid_component = |part: &str| {
+        !matches!(part, "" | "." | "..")
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+    };
+    let allowed = ALLOWED_URL_PREFIXES
         .iter()
-        .any(|prefix| url.starts_with(prefix))
-    {
+        .find_map(|prefix| url.strip_prefix(prefix))
+        .and_then(|path| path.split_once('/'))
+        .is_some_and(|(tag, filename)| valid_component(tag) && valid_component(filename));
+    if allowed {
         Ok(())
     } else {
         Err(UpdateError::InvalidManifest(format!(
@@ -1031,59 +1049,67 @@ fn validate_download_url(url: &str) -> Result<(), UpdateError> {
     }
 }
 
-fn validate_tar_archive(archive: &Path) -> Result<(), UpdateError> {
-    let output = Command::new("tar")
-        .arg("-tzf")
-        .arg(archive)
-        .stdin(Stdio::null())
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|err| UpdateError::InvalidArchive(format!("tar: {err}")))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(UpdateError::InvalidArchive(stderr.trim().to_owned()));
-    }
-    let listing = String::from_utf8_lossy(&output.stdout);
-    validate_tar_entries(listing.lines())
+fn extract_tar_gz(archive: &Path, extract_dir: &Path) -> Result<(), UpdateError> {
+    extract_tar(GzDecoder::new(File::open(archive)?), extract_dir)
+        .map_err(|error| UpdateError::InvalidArchive(error.to_string()))
 }
 
-fn validate_tar_entries<'a>(entries: impl IntoIterator<Item = &'a str>) -> Result<(), UpdateError> {
-    for raw in entries {
-        let entry = raw.trim();
-        if entry.is_empty() {
-            continue;
+fn extract_tar(reader: impl Read, extract_dir: &Path) -> io::Result<()> {
+    let invalid = |message| io::Error::new(io::ErrorKind::InvalidData, message);
+    // The read cap includes decoded metadata and padding in addition to the
+    // limit on extracted file contents.
+    let mut archive = tar::Archive::new(reader.take(MAX_TAR_BYTES));
+    let mut bytes: u64 = 0;
+    let mut directories = Vec::new();
+    for (index, entry) in archive.entries()?.enumerate() {
+        if index >= MAX_TAR_ENTRIES {
+            return Err(invalid("too many entries in the archive"));
         }
-        let path = Path::new(entry);
-        if path.is_absolute()
-            || path.components().any(|c| {
+        let mut entry = entry?;
+        let path = entry.path()?;
+        if !path
+            .components()
+            .any(|part| matches!(part, Component::Normal(_)))
+            || path.components().any(|part| {
                 matches!(
-                    c,
+                    part,
                     Component::ParentDir | Component::RootDir | Component::Prefix(_)
                 )
             })
         {
-            return Err(UpdateError::InvalidArchive(format!(
-                "unsafe path in the archive: '{entry}'"
-            )));
+            return Err(invalid("unsafe path in the archive"));
+        }
+        let target = extract_dir.join(path);
+        let mode = fs::Permissions::from_mode(entry.header().mode()? & 0o777);
+        bytes = bytes.saturating_add(entry.size());
+        if bytes > MAX_ARCHIVE_BYTES {
+            return Err(invalid("archive exceeds the extracted size limit"));
+        }
+        match entry.header().entry_type() {
+            tar::EntryType::Directory => {
+                fs::create_dir_all(&target)?;
+                directories.push((target, mode));
+            }
+            tar::EntryType::Regular => {
+                fs::create_dir_all(target.parent().expect("entry has a parent"))?;
+                let mut output = File::create_new(target)?;
+                if io::copy(&mut entry, &mut output)? != entry.size() {
+                    return Err(invalid("incomplete file in the archive"));
+                }
+                output.set_permissions(mode)?;
+            }
+            _ => return Err(invalid("unsupported entry type in the archive")),
         }
     }
-    Ok(())
-}
-
-fn extract_tar_gz(archive: &Path, extract_dir: &Path) -> Result<(), UpdateError> {
-    let output = Command::new("tar")
-        .arg("-xzf")
-        .arg(archive)
-        .arg("-C")
-        .arg(extract_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|err| UpdateError::InvalidArchive(format!("tar: {err}")))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(UpdateError::InvalidArchive(stderr.trim().to_owned()));
+    let mut reader = archive.into_inner();
+    io::copy(&mut reader, &mut io::sink())?;
+    if reader.limit() == 0 {
+        return Err(invalid("archive exceeds the decompressed size limit"));
+    }
+    // Apply directory modes after writing children, deepest first.
+    directories.sort_unstable_by_key(|(path, _)| std::cmp::Reverse(path.components().count()));
+    for (path, mode) in directories {
+        fs::set_permissions(path, mode)?;
     }
     Ok(())
 }
@@ -1435,10 +1461,98 @@ echo hidden
     }
 
     #[test]
-    fn rejects_tar_path_traversal() {
-        assert!(validate_tar_entries(["vela-0.2.0/vela", "vela-0.2.0/LICENSE"]).is_ok());
-        assert!(validate_tar_entries(["/etc/passwd"]).is_err());
-        assert!(validate_tar_entries(["vela/../escape"]).is_err());
+    fn rejects_noncanonical_download_urls() {
+        let prefix = ALLOWED_URL_PREFIXES[0];
+        for path in [
+            "",
+            "v1",
+            "/file",
+            "v1/",
+            "./file",
+            "v1/..",
+            "../file",
+            "v1/path/file",
+            "v1/file?arg",
+            "v1/file#anchor",
+            "v1/file%2furl",
+            "v1/file\\end",
+            "v1/{a,b}",
+            "v1/[1-3]",
+            "v1/file name",
+            "v1/file\n",
+        ] {
+            assert!(
+                validate_download_url(&format!("{prefix}{path}")).is_err(),
+                "{path:?}"
+            );
+        }
+        assert!(validate_download_url(&format!("{prefix}v1.0.0+build-1/file_name.sshsig")).is_ok());
+    }
+
+    #[test]
+    fn rejects_unsafe_archive_entries_before_extracting_them() {
+        for (kind, path, size, expected) in [
+            (tar::EntryType::Symlink, "link", 0, "unsupported entry type"),
+            (tar::EntryType::Link, "link", 0, "unsupported entry type"),
+            (tar::EntryType::Regular, "../escape", 0, "unsafe path"),
+            (tar::EntryType::Regular, "/absolute", 0, "unsafe path"),
+            (
+                tar::EntryType::Regular,
+                "huge",
+                MAX_ARCHIVE_BYTES + 1,
+                "extracted size limit",
+            ),
+        ] {
+            let output = tempfile::tempdir().unwrap();
+            let archive = output.path().join("archive.tar.gz");
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(kind);
+            header.set_mode(0o4755);
+            header.set_size(size);
+            if matches!(kind, tar::EntryType::Symlink | tar::EntryType::Link) {
+                header.set_link_name("file").unwrap();
+            }
+            // Construct the raw header because tar's writer rejects traversal
+            // and checks that the payload matches the advertised length.
+            header.as_mut_bytes()[..path.len()].copy_from_slice(path.as_bytes());
+            header.set_cksum();
+            let mut gzip = flate2::write::GzEncoder::new(
+                File::create(&archive).unwrap(),
+                flate2::Compression::fast(),
+            );
+            gzip.write_all(header.as_bytes()).unwrap();
+            gzip.finish().unwrap();
+            let extract_dir = output.path().join("extract");
+            fs::create_dir(&extract_dir).unwrap();
+            let error = extract_tar_gz(&archive, &extract_dir).unwrap_err();
+            assert!(
+                matches!(error, UpdateError::InvalidArchive(message) if message.contains(expected))
+            );
+            assert_eq!(fs::read_dir(extract_dir).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn extracts_only_ordinary_permission_bits() {
+        let mut tar = tar::Builder::new(Vec::new());
+        for (kind, path, mode) in [
+            (tar::EntryType::Directory, "dir", 0o3755),
+            (tar::EntryType::Regular, "dir/file", 0o6755),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(kind);
+            header.set_mode(mode);
+            header.set_size(0);
+            tar.append_data(&mut header, path, io::empty()).unwrap();
+        }
+        let output = tempfile::tempdir().unwrap();
+        extract_tar(&tar.into_inner().unwrap()[..], output.path()).unwrap();
+        for path in ["dir", "dir/file"] {
+            assert_eq!(
+                fs::metadata(output.path().join(path)).unwrap().mode() & 0o7777,
+                0o755
+            );
+        }
     }
 
     #[test]
@@ -1683,6 +1797,32 @@ echo hidden
                     assert_eq!(release.is_downgrade, downgrade);
                 }
                 (outcome, _) => panic!("{current}: unexpected result {outcome:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn stable_channel_enforces_the_stable_rollback_floor() {
+        for (current, remote, available) in [
+            ("0.1.5-rc.1", "0.1.4", true),
+            ("0.1.5-rc.1", "0.1.3", false),
+            ("0.1.5-rc.1", "0.1.4-rc.1", false),
+            ("0.1.4", "0.1.5-rc.1", false),
+            ("1.0.0-rc.1", "0.9.9", false),
+        ] {
+            let (_tmp, pubkey, dist, platform) = create_signed_fixture(remote, None);
+            let config = Config {
+                platform: Some(platform),
+                base_url: Some(format!("file://{}", dist.display())),
+                pubkey,
+                current_version: current.into(),
+                ..Config::default()
+            };
+            let outcome = check(&config).unwrap();
+            match (outcome, available) {
+                (CheckOutcome::UpdateAvailable(release), true) => assert!(release.is_downgrade),
+                (CheckOutcome::UpToDate, false) => {}
+                (outcome, _) => panic!("{current} -> {remote}: unexpected {outcome:?}"),
             }
         }
     }

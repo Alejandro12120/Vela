@@ -1,6 +1,6 @@
 # Terminal settings
 
-**External Terminal** in Settings → Terminal chooses the application used by **Open in …** in the Terminal header and **Run in …** in the remote file menu. Each invocation starts a separate SSH channel through the current connection. Open starts in the remote pane's directory. Run executes the selected script and leaves an interactive shell open.
+**External Terminal** in Settings → Terminal chooses the application used by **Open in …** in the Terminal header and **Run in …** in the remote file menu. Each invocation starts a separate SSH channel through the current connection. Open starts in the remote pane's directory. Run executes the selected script and leaves an interactive shell open. If a remote path contains a newline, carriage return, or NUL, an ordinary terminal starts in the login directory and Run shows an error.
 
 Automatic prefers Kitty and otherwise uses the first available preset in the order shown below for the platform. Vela looks for executables in its Linux `PATH` and app bundles in the standard macOS application directories. Unknown or unavailable saved IDs also use Automatic.
 

@@ -81,7 +81,17 @@ impl ConnectionSpec {
                 identity_pub,
                 agent_socket,
             } => {
-                args.extend(["-o".into(), "IdentitiesOnly=yes".into()]);
+                args.extend(
+                    [
+                        "-o",
+                        "IdentitiesOnly=yes",
+                        "-o",
+                        "PasswordAuthentication=no",
+                        "-o",
+                        "KbdInteractiveAuthentication=no",
+                    ]
+                    .map(OsString::from),
+                );
                 args.extend(["-o".into(), option_path("IdentityFile", identity_pub)]);
                 if let Some(path) = agent_socket {
                     args.extend(["-o".into(), option_path("IdentityAgent", path)]);
@@ -147,28 +157,57 @@ impl ConnectionSpec {
     }
 }
 
-/// Wrap `value` in single quotes for a POSIX shell, writing each `'` as `'\''`.
+/// Quote one shell word. Backslash, quote and history expansion characters
+/// are escaped outside single quotes to work across OpenSSH login shells.
 pub fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
+    let mut quoted = String::from("'");
+    for ch in value.chars() {
+        if matches!(ch, '\\' | '\'' | '!') {
+            quoted.push_str("'\\");
+            quoted.push(ch);
+            quoted.push('\'');
+        } else {
+            quoted.push(ch);
+        }
+    }
+    quoted.push('\'');
+    quoted
+}
+
+fn valid_shell_path(path: &str) -> bool {
+    !path.contains(['\n', '\r', '\0'])
 }
 
 /// Start a login shell in the directory shown by the remote pane.
 pub fn terminal_start_command(directory: &str) -> String {
-    format!(
-        "export COLORTERM=truecolor; cd {} 2>/dev/null; exec \"$SHELL\" -l",
-        shell_quote(directory),
-    )
+    if valid_shell_path(directory) {
+        format!(
+            "exec /bin/sh -c 'export COLORTERM=truecolor; cd -- \"$1\" 2>/dev/null; exec \"$SHELL\" -l' sh {}",
+            shell_quote(directory),
+        )
+    } else {
+        "exec /bin/sh -c 'export COLORTERM=truecolor; exec \"$SHELL\" -l'".into()
+    }
 }
 
 /// Remote command that runs `name` from `directory`, then leaves a login shell
 /// open. A file without an execute bit goes through `sh`.
-pub fn run_script_command(directory: &str, name: &str, executable: bool) -> String {
+pub fn run_script_command(directory: &str, name: &str, executable: bool) -> io::Result<String> {
+    if !valid_shell_path(directory) || !valid_shell_path(name) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "The folder or filename contains a newline, carriage return, or NUL.",
+        ));
+    }
     let runner = if executable { "" } else { "sh " };
-    format!(
-        "cd {} && {runner}{}; exec \"$SHELL\" -l",
+    let script =
+        format!("export COLORTERM=truecolor; cd -- \"$1\" && {runner}\"$2\"; exec \"$SHELL\" -l");
+    Ok(format!(
+        "exec /bin/sh -c {} sh {} {}",
+        shell_quote(&script),
         shell_quote(directory),
         shell_quote(&format!("./{name}")),
-    )
+    ))
 }
 
 fn option_path(key: &str, path: &Path) -> OsString {
@@ -259,31 +298,36 @@ pub fn bitwarden_agent_sockets() -> Vec<PathBuf> {
         .collect()
 }
 
+const ASKPASS_ENV: &[&str] = &[
+    "SSH_ASKPASS",
+    "SSH_ASKPASS_REQUIRE",
+    "SSH_ASKPASS_PROMPT",
+    "VELA_ASKPASS_APP",
+    "VELA_ASKPASS_SOCK",
+    "VELA_ASKPASS_TOKEN",
+];
+
 pub(crate) fn command(
     spec: &ConnectionSpec,
-    askpass: &askpass::Server,
+    directory: &Path,
     mode: &[&str],
     remote: &[&str],
 ) -> Command {
-    let mut cmd = command_in(spec, askpass.directory(), mode, remote);
-    askpass.configure(&mut cmd);
-    cmd
-}
-
-fn command_in(spec: &ConnectionSpec, directory: &Path, mode: &[&str], remote: &[&str]) -> Command {
     let mut cmd = Command::new("/usr/bin/ssh");
     cmd.args(spec.argv(directory, mode, remote))
         .stdin(Stdio::null())
         .env("LC_ALL", "C")
-        .env_remove("SSH_ASKPASS_PROMPT")
         .kill_on_drop(true);
+    for key in ASKPASS_ENV {
+        cmd.env_remove(key);
+    }
     cmd
 }
 
 pub(crate) async fn identities(spec: &ConnectionSpec) -> Result<Vec<PathBuf>, Error> {
     let output = timeout(
         CONNECT_TIMEOUT,
-        command_in(spec, &control_dir()?, &["-G"], &[]).output(),
+        command(spec, &control_dir()?, &["-G"], &[]).output(),
     )
     .await
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "ssh -G timed out"))??;
@@ -388,19 +432,19 @@ fn is_orphan(parent_comm: Option<&str>) -> bool {
 
 /// Removes a socket left by a killed master. Returns the effective path even
 /// when nothing needed removing, so the session can wait for orphan cleanup.
-async fn clear_stale_socket(spec: &ConnectionSpec, askpass: &askpass::Server) -> Option<PathBuf> {
-    if control_sockets(askpass.directory(), spec.control_prefix().as_deref())
+async fn clear_stale_socket(spec: &ConnectionSpec, directory: &Path) -> Option<PathBuf> {
+    if control_sockets(directory, spec.control_prefix().as_deref())
         .is_ok_and(|paths| paths.is_empty())
     {
         return None;
     }
-    let path = effective_control_path(spec, askpass).await;
+    let path = effective_control_path(spec, directory).await;
     if socket_missing(path.as_deref()) {
         return path;
     }
     let answers = timeout(
         EXIT_TIMEOUT,
-        command(spec, askpass, &["-O", "check"], &[]).output(),
+        command(spec, directory, &["-O", "check"], &[]).output(),
     )
     .await
     .ok()
@@ -415,13 +459,10 @@ async fn clear_stale_socket(spec: &ConnectionSpec, askpass: &askpass::Server) ->
     path
 }
 
-async fn effective_control_path(
-    spec: &ConnectionSpec,
-    askpass: &askpass::Server,
-) -> Option<PathBuf> {
+async fn effective_control_path(spec: &ConnectionSpec, directory: &Path) -> Option<PathBuf> {
     timeout(
         CONNECT_TIMEOUT,
-        command(spec, askpass, &["-G"], &[]).output(),
+        command(spec, directory, &["-G"], &[]).output(),
     )
     .await
     .ok()
@@ -566,7 +607,7 @@ async fn parent_comm(pid: u32) -> Option<String> {
 
 pub(crate) struct Master {
     pub(crate) spec: ConnectionSpec,
-    pub(crate) askpass: askpass::Server,
+    pub(crate) control_dir: PathBuf,
     process: Process,
     control_path: Option<PathBuf>,
 }
@@ -580,6 +621,16 @@ const MASTER_ARGS: [&str; 6] = [
     "ControlPersist=no",
 ];
 
+fn spawn_master(
+    spec: &ConnectionSpec,
+    directory: &Path,
+    askpass: &askpass::Server,
+) -> io::Result<Process> {
+    let mut cmd = command(spec, directory, &MASTER_ARGS, &[]);
+    askpass.configure(&mut cmd);
+    Process::spawn(cmd.stdout(Stdio::null()))
+}
+
 impl Master {
     pub(crate) async fn connect(
         spec: ConnectionSpec,
@@ -588,31 +639,32 @@ impl Master {
         stopping: &async_channel::Receiver<()>,
         cancel: &async_channel::Receiver<()>,
     ) -> Result<Self, Error> {
+        let control_dir = askpass.directory().to_owned();
         let control_path = tokio::select! {
             biased;
             _ = stopping.recv() => return Err(Error::Cancelled),
             _ = cancel.recv() => return Err(Error::Cancelled),
-            path = clear_stale_socket(&spec, &askpass) => path,
+            path = clear_stale_socket(&spec, &control_dir) => path,
         };
         if cancel.is_closed() {
             return Err(Error::Cancelled);
         }
-        let process =
-            Process::spawn(command(&spec, &askpass, &MASTER_ARGS, &[]).stdout(Stdio::null()))?;
+        let process = spawn_master(&spec, &control_dir, &askpass)?;
         let mut master = Self {
             spec,
-            askpass,
+            control_dir,
             process,
             control_path,
         };
-        let timer = master.askpass.readiness_timer(readiness_timeout);
+        let timer = askpass.readiness_timer(readiness_timeout);
         let result = tokio::select! {
             biased;
             _ = stopping.recv() => Some(Err(Error::Cancelled)),
             _ = cancel.recv() => Some(Err(Error::Cancelled)),
-            result = master.wait_until_ready() => Some(result),
+            result = master.wait_until_ready(&askpass) => Some(result),
             _ = timer => None,
         };
+        drop(askpass);
         if matches!(result, Some(Ok(()))) {
             return Ok(master);
         }
@@ -629,7 +681,7 @@ impl Master {
         }
     }
 
-    async fn wait_until_ready(&mut self) -> Result<(), Error> {
+    async fn wait_until_ready(&mut self, askpass: &askpass::Server) -> Result<(), Error> {
         // Check an existing socket before trusting it. An owned master must be the
         // process listening, even if another client connected to the same host.
         let mut retried = false;
@@ -640,7 +692,7 @@ impl Master {
                 return Err(Error::ssh(status, self.process.stderr().await));
             }
             if self.control_path.is_none() {
-                match control_sockets(self.askpass.directory(), prefix.as_deref()) {
+                match control_sockets(&self.control_dir, prefix.as_deref()) {
                     Ok(paths) if paths.is_empty() => {}
                     Ok(paths) if paths.len() == 1 => {
                         let path = &paths[0];
@@ -653,10 +705,12 @@ impl Master {
                             self.control_path = Some(path.clone());
                             return Ok(());
                         }
-                        self.control_path = effective_control_path(&self.spec, &self.askpass).await;
+                        self.control_path =
+                            effective_control_path(&self.spec, &self.control_dir).await;
                     }
                     _ => {
-                        self.control_path = effective_control_path(&self.spec, &self.askpass).await;
+                        self.control_path =
+                            effective_control_path(&self.spec, &self.control_dir).await;
                     }
                 }
             }
@@ -692,9 +746,7 @@ impl Master {
                         }
                     }
                     let _ = self.process.stop().await;
-                    self.process = Process::spawn(
-                        command(&self.spec, &self.askpass, &MASTER_ARGS, &[]).stdout(Stdio::null()),
-                    )?;
+                    self.process = spawn_master(&self.spec, &self.control_dir, askpass)?;
                     retried = true;
                     delay = Duration::from_millis(2);
                     continue;
@@ -709,7 +761,7 @@ impl Master {
     }
 
     fn control(&self, operation: &str) -> Command {
-        command(&self.spec, &self.askpass, &["-O", operation], &[])
+        command(&self.spec, &self.control_dir, &["-O", operation], &[])
     }
 
     async fn check_master(&self) -> io::Result<(bool, Option<u32>)> {
@@ -856,6 +908,10 @@ mod tests {
                 "-o",
                 "IdentitiesOnly=yes",
                 "-o",
+                "PasswordAuthentication=no",
+                "-o",
+                "KbdInteractiveAuthentication=no",
+                "-o",
                 "IdentityFile=/tmp/identity.pub",
                 "-o",
                 "IdentityAgent=/tmp/agent.sock",
@@ -908,25 +964,81 @@ mod tests {
     }
 
     #[test]
-    fn terminal_start_quotes_the_remote_directory() {
-        assert_eq!(
-            terminal_start_command("/srv/it's ñ"),
-            "export COLORTERM=truecolor; cd '/srv/it'\\''s ñ' 2>/dev/null; exec \"$SHELL\" -l",
-        );
+    fn shell_words_round_trip_in_available_login_shells() {
+        for shell in ["sh", "bash", "zsh", "fish", "csh", "tcsh"] {
+            for value in [
+                "",
+                "a b",
+                "it's ñ",
+                r"\",
+                r"\'",
+                r"\\'",
+                "-flag",
+                "$!?!*; &|<> ` \" () {} [] # ~",
+            ] {
+                let output = std::process::Command::new(shell)
+                    .args(["-c", &format!("/usr/bin/printf %s {}", shell_quote(value))])
+                    .output();
+                let output = match output {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound && shell != "sh" => break,
+                    other => other.unwrap(),
+                };
+                assert!(output.status.success(), "{shell}: {:?}", output.stderr);
+                assert_eq!(output.stdout, value.as_bytes(), "{shell}");
+            }
+        }
     }
 
     #[test]
-    fn quotes_names_with_spaces_quotes_and_accents() {
-        assert_eq!(shell_quote("a b"), "'a b'");
-        assert_eq!(shell_quote("it's ñ"), "'it'\\''s ñ'");
-        assert_eq!(
-            run_script_command("/srv/mi carpeta", "it's ñ.sh", false),
-            "cd '/srv/mi carpeta' && sh './it'\\''s ñ.sh'; exec \"$SHELL\" -l"
-        );
-        assert_eq!(
-            run_script_command("/srv", "run", true),
-            "cd '/srv' && './run'; exec \"$SHELL\" -l"
-        );
+    fn shell_command_inputs_reject_control_characters() {
+        for control in ['\n', '\r', '\0'] {
+            let path = format!("a{control}b");
+            let startup = terminal_start_command(&path);
+            assert!(!startup.contains("cd"));
+            assert!(!startup.contains(control));
+            for (directory, name) in [(&*path, "script"), ("/srv", &*path)] {
+                assert_eq!(
+                    run_script_command(directory, name, false)
+                        .unwrap_err()
+                        .kind(),
+                    io::ErrorKind::InvalidInput,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_run_script_command_handles_option_like_paths_and_filenames() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = "-folder";
+        let filename = r"-it\'s & ñ";
+        fs::create_dir(dir.path().join(folder)).unwrap();
+        let file = dir.path().join(folder).join(filename);
+        fs::write(&file, "#!/bin/sh\nprintf 'ran script'").unwrap();
+        fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
+        for executable in [false, true] {
+            let command = run_script_command(folder, filename, executable).unwrap();
+            let output = std::process::Command::new("sh")
+                .current_dir(dir.path())
+                .env("SHELL", "/bin/true")
+                .args(["-c", &command])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{:?}", output.stderr);
+            assert_eq!(output.stdout, b"ran script");
+        }
+    }
+
+    #[test]
+    fn control_and_subsystem_commands_clear_inherited_askpass() {
+        let spec = ConnectionSpec::new("host".into(), 22, "user".into(), Auth::Password);
+        for mode in [&["-O", "check"][..], &["-O", "exit"], &["-s"]] {
+            let ssh = command(&spec, Path::new("/tmp"), mode, &[]);
+            let changes: std::collections::HashMap<_, _> = ssh.as_std().get_envs().collect();
+            for key in ASKPASS_ENV {
+                assert_eq!(changes.get(std::ffi::OsStr::new(key)), Some(&None));
+            }
+        }
     }
 
     #[test]

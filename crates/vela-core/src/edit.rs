@@ -719,31 +719,55 @@ impl OpenRemote {
     ) -> Result<(NamedTempFile, String), Error> {
         let staged = NamedTempFile::new_in(directory)?;
         let path = self.canonical.clone();
+        let expected_size = self.stamp.size;
         let local = staged.as_file().try_clone()?;
         let cancel = Arc::new(AtomicBool::new(false));
         let sha256 = session
             .run_cancellable(Some(cancel.clone()), move |sftp| async move {
-                let mut hash = Sha256::new();
-                crate::sftp::check_cancel(&cancel)?;
-                let source = sftp.open(path).await?;
-                let mut local = tokio::fs::File::from_std(local);
-                crate::sftp::read_file(source, &mut local, &|_| {}, &cancel, None, Some(&mut hash))
-                    .await?;
-                Ok(format!("{:x}", hash.finalize()))
+                Self::download_hashed(&sftp, &path, local, &cancel, expected_size).await
             })
             .await?;
         let written = version(&staged.as_file().metadata()?)?;
         if Stamp::remote(&session.stat(self.canonical.clone()).await?) != Some(self.stamp)
             || written.stamp.size != self.stamp.size
         {
-            return Err(Error::Sftp(
-                "The remote file changed during download".into(),
-            ));
+            return Err(Self::changed_during_download());
         }
         if written != version(&fs::symlink_metadata(staged.path())?)? {
             return Err(io::Error::from(io::ErrorKind::WouldBlock).into());
         }
         Ok((staged, sha256))
+    }
+
+    async fn download_hashed(
+        sftp: &openssh_sftp_client::Sftp,
+        path: &Path,
+        local: File,
+        cancel: &AtomicBool,
+        expected_size: u64,
+    ) -> Result<String, Error> {
+        let mut hash = Sha256::new();
+        crate::sftp::check_cancel(cancel)?;
+        let source = sftp.open(path).await?;
+        let mut local = tokio::fs::File::from_std(local);
+        crate::sftp::read_file(
+            source,
+            &mut local,
+            &|_| {},
+            cancel,
+            Some((0, expected_size)),
+            Some(&mut hash),
+        )
+        .await
+        .map_err(|error| match error {
+            Error::SizeLimit(_) => Self::changed_during_download(),
+            other => other,
+        })?;
+        Ok(format!("{:x}", hash.finalize()))
+    }
+
+    fn changed_during_download() -> Error {
+        Error::Sftp("The remote file changed during download".into())
     }
 
     pub async fn open(
@@ -935,6 +959,39 @@ pub(crate) async fn upload(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn edit_download_refuses_bytes_beyond_the_remote_stamp() {
+        let mut reads = 0;
+        let sftp = crate::sftp::tests::server(move |kind, _| match kind {
+            3 => (102, vec![0, 0, 0, 1, 0]),
+            5 => {
+                reads += 1;
+                assert_eq!(reads, 1, "read past the reported edit size");
+                let mut data = 4_u32.to_be_bytes().to_vec();
+                data.extend(b"abcd");
+                (103, data)
+            }
+            4 => (101, vec![0; 12]),
+            _ => panic!("unexpected SFTP request {kind}"),
+        })
+        .await;
+        let output = tempfile::tempfile().unwrap();
+        let error = OpenRemote::download_hashed(
+            &sftp,
+            Path::new("/document"),
+            output.try_clone().unwrap(),
+            &AtomicBool::new(false),
+            3,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(error, Error::Sftp(message) if message == "The remote file changed during download")
+        );
+        assert!(output.metadata().unwrap().len() <= 3);
+        sftp.close().await.unwrap();
+    }
 
     #[test]
     fn debounces_and_separates_saves() {

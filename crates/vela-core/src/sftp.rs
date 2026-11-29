@@ -113,8 +113,8 @@ pub(crate) async fn open(master: &Master) -> Result<(Sftp, Process), Error> {
     let mut process = Process::spawn(
         ssh::command(
             &master.spec,
-            &master.askpass,
-            &["-o", "ControlMaster=no", "-s"],
+            &master.control_dir,
+            &["-o", "ControlMaster=no", "-o", "BatchMode=yes", "-s"],
             &["sftp"],
         )
         .stdin(Stdio::piped())
@@ -161,6 +161,14 @@ fn listing_error(error: openssh_sftp_client::Error) -> Error {
 }
 
 pub(crate) async fn read_dir(sftp: &Sftp, path: &Path) -> Result<Vec<Entry>, Error> {
+    read_dir_with(sftp, path, |_| Ok(())).await
+}
+
+pub(crate) async fn read_dir_with(
+    sftp: &Sftp,
+    path: &Path,
+    mut visit: impl FnMut(&Entry) -> Result<(), Error>,
+) -> Result<Vec<Entry>, Error> {
     let dir = sftp.fs().open_dir(path).await.map_err(listing_error)?;
     let mut reader = std::pin::pin!(dir.read_dir());
     let mut entries = Vec::new();
@@ -173,7 +181,9 @@ pub(crate) async fn read_dir(sftp: &Sftp, path: &Path) -> Result<Vec<Entry>, Err
             {
                 return Err(Error::Sftp("Invalid filename in the remote listing".into()));
             }
-            entries.push(entry(name.as_os_str().to_owned(), item.metadata()));
+            let entry = entry(name.as_os_str().to_owned(), item.metadata());
+            visit(&entry)?;
+            entries.push(entry);
         }
     }
     Ok(entries)

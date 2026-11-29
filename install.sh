@@ -58,7 +58,7 @@ parse_args() {
     while [ "$#" -gt 0 ]; do
         case "$1" in
             -v|--version)
-                [ "$#" -ge 2 ] || die "Option $1 requires a version argument."
+                [ "$#" -ge 2 ] && [ -n "$2" ] || die "Option $1 requires a version argument."
                 VELA_VERSION="$2"
                 shift 2
                 ;;
@@ -79,7 +79,7 @@ parse_args() {
 
 latest_release_tag() {
     need_cmd python3
-    curl -q -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-delay 1 \
+    curl -q --globoff -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3 --retry-delay 1 \
         --max-time 60 --max-filesize 4194304 \
         --header 'Accept: application/vnd.github+json' --user-agent 'Vela installer' \
         -o "$1" "https://api.github.com/repos/${VELA_REPO}/releases?per_page=20" \
@@ -168,10 +168,11 @@ download() {
     url="$1"
     dest="$2"
     if [ -n "${VELA_RELEASE_BASE_URL:-}" ]; then
-        curl -fsSL --retry 3 --retry-delay 1 -o "$dest" "$url" \
+        curl -q --globoff -fsSL --retry 3 --retry-delay 1 -o "$dest" -- "$url" \
             || die "Failed to download $url"
     else
-        curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-delay 1 -o "$dest" "$url" \
+        curl -q --globoff -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 \
+            --retry 3 --retry-delay 1 -o "$dest" -- "$url" \
             || die "Failed to download $url"
     fi
 }
@@ -251,6 +252,14 @@ parse_manifest_platform() {
         }
     ' "$manifest"
 }
+
+valid_release_component() (
+    export LC_ALL=C
+    case "$1" in
+        ""|.|*..*|*[!A-Za-z0-9._+-]*) return 1 ;;
+        *) return 0 ;;
+    esac
+)
 
 validate_asset_name() {
     case "$1" in
@@ -494,14 +503,17 @@ main() {
     trap 'rm -rf -- "$tmp_dir"' EXIT INT TERM
 
     selected_tag=""
+    if [ -n "${VELA_VERSION:-}" ]; then
+        valid_release_component "$VELA_VERSION" || die "Invalid release version: '$VELA_VERSION'"
+        case "$VELA_VERSION" in
+            v*) selected_tag="$VELA_VERSION" ;;
+            *) selected_tag="v${VELA_VERSION}" ;;
+        esac
+    fi
     if [ -n "${VELA_RELEASE_BASE_URL:-}" ]; then
         base_url="${VELA_RELEASE_BASE_URL%/}"
-    elif [ -n "${VELA_VERSION:-}" ]; then
-        case "$VELA_VERSION" in
-            v*) tag="$VELA_VERSION" ;;
-            *) tag="v${VELA_VERSION}" ;;
-        esac
-        base_url="https://github.com/${VELA_REPO}/releases/download/${tag}"
+    elif [ -n "$selected_tag" ]; then
+        base_url="https://github.com/${VELA_REPO}/releases/download/${selected_tag}"
     elif [ "${VELA_PRERELEASE:-}" = "1" ]; then
         selected_tag="$(latest_release_tag "${tmp_dir}/releases.json")" \
             || die "Could not select a published Vela release."
@@ -542,10 +554,14 @@ main() {
         archive_url="${base_url}/${asset}"
         archive_sig_url="${base_url}/${asset}.sshsig"
     else
+        prefix="https://github.com/${VELA_REPO}/releases/download/"
         case "$asset_url" in
-            "https://github.com/${VELA_REPO}/releases/download/"*) ;;
+            "$prefix"*/*) release_path="${asset_url#"$prefix"}" ;;
             *) die "Unexpected download URL in manifest.json: ${asset_url}" ;;
         esac
+        valid_release_component "${release_path%%/*}" &&
+            valid_release_component "${release_path#*/}" \
+            || die "Unexpected download URL in manifest.json: ${asset_url}"
         archive_url="$asset_url"
         archive_sig_url="${asset_url}.sshsig"
     fi

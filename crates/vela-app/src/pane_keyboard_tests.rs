@@ -64,6 +64,39 @@ async fn scrolling_the_file_list_dismisses_its_menu(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_scroll_without_movement_keeps_the_file_menu_open(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    for index in 0..100 {
+        fs::write(dir.path().join(format!("{index:03}.txt")), "").unwrap();
+    }
+    let (pane, cx) = open_pane(dir.path(), cx);
+
+    pane.update_in(cx, |pane, window, cx| {
+        pane.open_menu(
+            Some(0),
+            gpui::point(gpui::px(200.), gpui::px(130.)),
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+
+    // macOS sends these as fingers land on and lift off the trackpad around a
+    // physical two-finger click.
+    for touch_phase in [gpui::TouchPhase::Started, gpui::TouchPhase::Moved] {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(gpui::px(20.), gpui::px(130.)),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(0.))),
+            touch_phase,
+            ..Default::default()
+        });
+    }
+    cx.run_until_parked();
+
+    assert!(pane.read_with(cx, |pane, _| pane.menu.is_some()));
+}
+
+#[gpui::test]
 async fn enter_commits_inline_rename(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("a.txt"), "contenido").unwrap();

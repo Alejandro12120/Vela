@@ -1613,7 +1613,7 @@ impl Workspace {
         let mode = std::env::var("VELA_DEV_MCP_LIVE").unwrap_or_default();
         if !matches!(
             mode.as_str(),
-            "patch" | "exec" | "upload" | "guard" | "conflict" | "activity"
+            "patch" | "exec" | "upload" | "guard" | "delete" | "conflict" | "activity"
         ) || crate::dev::uses_default_config()
         {
             return false;
@@ -1681,6 +1681,24 @@ impl Workspace {
                     paths,
                     agent_reason: Some("Upload the Home Assistant configuration archive.".into()),
                     warnings,
+                    ..Default::default()
+                },
+                deadline: Instant::now() + Duration::from_secs(180),
+                rollback: false,
+            });
+            pending.push(receive);
+        }
+        if mode == "delete" {
+            let (_, receive) = live.broker.preview_approval(Approval {
+                id: 0,
+                agent: "Claude Code".into(),
+                server: name.clone(),
+                preview: ApprovalPreview {
+                    operation: "fs_delete".into(),
+                    server_id: id.clone(),
+                    paths: vec!["/home/dev/projects/api/build".into()],
+                    scope_parameter: Some("recursivo".into()),
+                    agent_reason: Some("Remove the stale build output before rebuilding.".into()),
                     ..Default::default()
                 },
                 deadline: Instant::now() + Duration::from_secs(180),

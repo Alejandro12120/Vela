@@ -14,13 +14,14 @@ use vela_mcp::{
 };
 
 pub struct ApprovalText<'a> {
-    pub summary: String,
+    /// Destination of the operation (paths, or the working directory for a
+    /// command), escaped and capped. Empty when the operation has no path.
+    pub target: String,
     pub tooltip_lines: Vec<String>,
     pub command: Option<Cow<'a, str>>,
 }
 
 pub fn approval_text<'a>(preview: &'a ApprovalPreview, server: &str) -> ApprovalText<'a> {
-    let operation = escape_approval_value(&preview.operation);
     let paths: Vec<_> = preview
         .paths
         .iter()
@@ -57,21 +58,125 @@ pub fn approval_text<'a>(preview: &'a ApprovalPreview, server: &str) -> Approval
     if let Some(parameter) = &parameter {
         tooltip_lines.push(parameter.to_string());
     }
-    let summary = std::iter::once(operation.as_ref())
-        .chain(paths.iter().map(AsRef::as_ref))
-        .chain(command.as_deref())
-        .chain(parameter.as_deref())
-        .collect::<Vec<_>>()
-        .join(" · ");
-    let summary = match summary.char_indices().nth(240) {
-        Some((end, _)) => format!("{}…", &summary[..end]),
-        None => summary,
+    let target = match (paths.as_slice(), preview.operation.as_str()) {
+        ([from, to], "transfer_upload" | "transfer_download" | "fs_move") if command.is_none() => {
+            format!("{from} → {to}")
+        }
+        _ => paths.join(" · "),
+    };
+    let target = match target.char_indices().nth(240) {
+        Some((end, _)) => format!("{}…", &target[..end]),
+        None => target,
     };
     ApprovalText {
-        summary,
+        target,
         tooltip_lines,
         command,
     }
+}
+
+/// What an operation does, to pick its icon.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OperationKind {
+    List,
+    Stat,
+    Read,
+    Write,
+    Edit,
+    CreateFolder,
+    Move,
+    Delete,
+    Permissions,
+    Upload,
+    Download,
+    Command,
+    Connect,
+    Other,
+}
+
+/// An operation explained in plain language.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OperationLine {
+    pub kind: OperationKind,
+    pub text: String,
+    /// Destructive operations use the danger tone.
+    pub danger: bool,
+}
+
+/// Explains an MCP operation name (`fs_write`, `exec_command`…) in a sentence.
+/// `scope_parameter` refines `fs_delete` (recursive or empty folder only).
+pub fn operation_line(operation: &str, scope_parameter: Option<&str>) -> OperationLine {
+    use OperationKind::*;
+    let (kind, text, danger) = match operation {
+        "fs_list" => (List, "List the contents of a folder".into(), false),
+        "fs_stat" => (Stat, "View file attributes".into(), false),
+        "fs_read" => (Read, "Read a file".into(), false),
+        "fs_write" => (Write, "Write a file".into(), false),
+        "fs_patch" => (Edit, "Edit a file".into(), false),
+        "fs_mkdir" => (CreateFolder, "Create a folder".into(), false),
+        "fs_move" => (Move, "Move or rename a file or folder".into(), false),
+        "fs_delete" => (
+            Delete,
+            match scope_parameter {
+                Some("recursivo") => "Delete a folder and everything in it",
+                Some("Empty directory only") => "Delete an empty folder",
+                _ => "Delete a file",
+            }
+            .into(),
+            true,
+        ),
+        "fs_chmod" => (Permissions, "Change permissions".into(), false),
+        "transfer_upload" => (Upload, "Upload to the server".into(), false),
+        "transfer_download" => (Download, "Download from the server".into(), false),
+        "exec_command" => (Command, "Run a command".into(), false),
+        other if other.starts_with("Connect via SSH") => {
+            (Connect, "Open an SSH connection".into(), false)
+        }
+        other => (Other, escape_approval_value(other).into_owned(), false),
+    };
+    OperationLine { kind, text, danger }
+}
+
+/// A saved or temporary approval scope, decoded for display.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ScopeParts {
+    pub paths: Vec<String>,
+    pub command: Option<String>,
+    pub parameter: Option<String>,
+}
+
+/// Decodes `exact:[paths, command, parameter]` (see `ApprovalPreview::scoped_rule`).
+/// Other scopes are kept as a single path.
+pub fn decode_scope(scope: &str) -> ScopeParts {
+    scope
+        .strip_prefix("exact:")
+        .and_then(|json| {
+            serde_json::from_str::<(Vec<String>, Option<String>, Option<String>)>(json).ok()
+        })
+        .map_or_else(
+            || ScopeParts {
+                paths: vec![scope.to_owned()],
+                ..ScopeParts::default()
+            },
+            |(paths, command, parameter)| ScopeParts {
+                paths,
+                command,
+                parameter,
+            },
+        )
+}
+
+/// One readable line for a scope: the command, or the paths and parameter.
+pub fn scope_label(scope: &str) -> String {
+    let parts = decode_scope(scope);
+    parts.command.unwrap_or_else(|| {
+        parts
+            .paths
+            .into_iter()
+            .chain(parts.parameter)
+            .collect::<Vec<_>>()
+            .join(" · ")
+    })
 }
 
 fn escape_approval_value(value: &str) -> Cow<'_, str> {
@@ -555,7 +660,7 @@ mod tests {
     fn approval_upload_labels_local_source_and_remote_destination() {
         let request = preview("transfer_upload", &["/home/local/a", "/srv/a"]);
         let text = approval_text(&request, "HomeAssistant");
-        assert_eq!(text.summary, "transfer_upload · /home/local/a · /srv/a");
+        assert_eq!(text.target, "/home/local/a → /srv/a");
         assert_eq!(
             text.tooltip_lines,
             ["From (local): /home/local/a", "To (HomeAssistant): /srv/a"]
@@ -566,7 +671,7 @@ mod tests {
     fn approval_download_labels_remote_source_and_local_destination() {
         let request = preview("transfer_download", &["/srv/a", "/home/local/a"]);
         let text = approval_text(&request, "HomeAssistant");
-        assert_eq!(text.summary, "transfer_download · /srv/a · /home/local/a");
+        assert_eq!(text.target, "/srv/a → /home/local/a");
         assert_eq!(
             text.tooltip_lines,
             ["From (HomeAssistant): /srv/a", "To (local): /home/local/a"]
@@ -577,7 +682,7 @@ mod tests {
     fn approval_move_labels_both_paths() {
         let request = preview("fs_move", &["/srv/old", "/srv/new"]);
         let text = approval_text(&request, "HomeAssistant");
-        assert_eq!(text.summary, "fs_move · /srv/old · /srv/new");
+        assert_eq!(text.target, "/srv/old → /srv/new");
         assert_eq!(text.tooltip_lines, ["From: /srv/old", "To: /srv/new"]);
     }
 
@@ -585,7 +690,7 @@ mod tests {
     fn approval_with_one_path_displays_that_path() {
         let request = preview("fs_read", &["/srv/data.toml"]);
         let text = approval_text(&request, "HomeAssistant");
-        assert_eq!(text.summary, "fs_read · /srv/data.toml");
+        assert_eq!(text.target, "/srv/data.toml");
         assert_eq!(text.tooltip_lines, ["/srv/data.toml"]);
     }
 
@@ -595,10 +700,7 @@ mod tests {
         let mut request = preview("exec_command", &["/srv/config"]);
         request.command = Some(command.into());
         let text = approval_text(&request, "HomeAssistant");
-        assert_eq!(
-            text.summary,
-            format!("exec_command · /srv/config · {command}")
-        );
+        assert_eq!(text.target, "/srv/config");
         assert_eq!(
             text.tooltip_lines,
             [command, "Working directory: /srv/config"]
@@ -616,14 +718,14 @@ mod tests {
         let escaped = r"/srv/\u{61c}\u{200e}\u{200f}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}\u{a}\u{d}\u{9}\u{9b}\u{2028}\u{2029}\\name";
         let request = preview("fs_write", &[path]);
         let text = approval_text(&request, "HomeAssistant");
-        assert_eq!(text.summary, format!("fs_write · {escaped}"));
+        assert_eq!(text.target, escaped);
         assert_eq!(text.tooltip_lines, [escaped]);
 
         let mut request = preview("exec_command", &[]);
         request.command = Some("echo ok\n\u{202e}echo second\x1b".into());
         let escaped = r"echo ok\u{a}\u{202e}echo second\u{1b}";
         let text = approval_text(&request, "HomeAssistant");
-        assert_eq!(text.summary, format!("exec_command · {escaped}"));
+        assert_eq!(text.target, "");
         assert_eq!(text.tooltip_lines, [escaped]);
         assert_eq!(text.command.as_deref(), Some(escaped));
     }
@@ -634,7 +736,7 @@ mod tests {
         let remote = format!("/srv/{}last.tar", "backups/".repeat(400));
         let request = preview("transfer_upload", &[&local, &remote]);
         let text = approval_text(&request, "HomeAssistant");
-        assert!(text.summary.ends_with('…'));
+        assert!(text.target.ends_with('…'));
         assert_eq!(
             text.tooltip_lines,
             [
@@ -642,6 +744,72 @@ mod tests {
                 format!("To (HomeAssistant): {remote}")
             ]
         );
+    }
+
+    #[test]
+    fn operations_are_explained_in_plain_language() {
+        let line = |operation, parameter| operation_line(operation, parameter);
+        assert_eq!(line("fs_write", None).text, "Write a file");
+        assert_eq!(line("fs_write", None).kind, OperationKind::Write);
+        assert_eq!(line("fs_patch", None).kind, OperationKind::Edit);
+        assert_eq!(line("exec_command", None).kind, OperationKind::Command);
+        assert_eq!(line("transfer_upload", None).kind, OperationKind::Upload);
+        assert_eq!(
+            line("transfer_download", None).kind,
+            OperationKind::Download
+        );
+        assert_eq!(line("fs_move", None).kind, OperationKind::Move);
+        assert_eq!(
+            line("Connect via SSH · fs_list", None).kind,
+            OperationKind::Connect
+        );
+        assert!(!line("fs_read", None).danger);
+        let delete = line("fs_delete", None);
+        assert!(delete.danger);
+        assert_eq!(delete.text, "Delete a file");
+        assert_eq!(
+            line("fs_delete", Some("recursivo")).text,
+            "Delete a folder and everything in it"
+        );
+        assert_eq!(
+            line("fs_delete", Some("Empty directory only")).text,
+            "Delete an empty folder"
+        );
+        let unknown = line("future\ntool", None);
+        assert_eq!(unknown.kind, OperationKind::Other);
+        assert_eq!(unknown.text, "future\\u{a}tool");
+    }
+
+    #[test]
+    fn exact_scopes_decode_into_readable_parts() {
+        let upload = format!(
+            "exact:{}",
+            serde_json::json!([["/home/a", "/srv/a"], null, null])
+        );
+        assert_eq!(
+            decode_scope(&upload),
+            ScopeParts {
+                paths: vec!["/home/a".into(), "/srv/a".into()],
+                ..Default::default()
+            }
+        );
+        assert_eq!(scope_label(&upload), "/home/a · /srv/a");
+        let command = format!(
+            "exact:{}",
+            serde_json::json!([["/srv"], "nginx -t && ls", null])
+        );
+        assert_eq!(scope_label(&command), "nginx -t && ls");
+        let delete = format!(
+            "exact:{}",
+            serde_json::json!([["/srv/old"], null, "recursivo"])
+        );
+        assert_eq!(
+            decode_scope(&delete).parameter.as_deref(),
+            Some("recursivo")
+        );
+        assert_eq!(scope_label(&delete), "/srv/old · recursivo");
+        assert_eq!(scope_label("/srv/legacy"), "/srv/legacy");
+        assert_eq!(scope_label("exact:not json"), "exact:not json");
     }
 
     #[test]

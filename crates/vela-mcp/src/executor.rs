@@ -102,8 +102,8 @@ impl ApprovalPreview {
         }
         Some(ScopedRule {
             operation: self.operation.clone(),
-            // Tagged and structured to keep paths, commands and legacy JIT
-            // scopes distinct, even when they contain punctuation.
+            // Tagged and structured to keep paths, commands and legacy
+            // temporary scopes distinct, even when they contain punctuation.
             scope: format!(
                 "exact:{}",
                 serde_json::json!([self.paths, self.command, self.scope_parameter])
@@ -421,12 +421,11 @@ impl<B: McpBackend> Executor<B> {
         if let Some(outcome) = self.gate(&McpAction::ListServers, &ctx, mode, preview)? {
             return Ok(outcome);
         }
-        let now = self.backend.now();
         let mut servers = Vec::new();
         let policy = self.policy();
         for (id, identity) in self.backend.list_servers() {
             let connected = self.backend.session(&id).is_some();
-            if let Some(info) = policy.describe_server_for_agent(&id, &identity, connected, now) {
+            if let Some(info) = policy.describe_server_for_agent(&id, &identity, connected) {
                 servers.push(info.into());
             }
         }
@@ -470,13 +469,11 @@ impl<B: McpBackend> Executor<B> {
                 port: 0,
                 user: String::new(),
             });
-        let now = self.backend.now();
         let info = engine
             .describe_server_for_agent(
                 &input.server_id,
                 &identity,
                 self.backend.session(&input.server_id).is_some(),
-                now,
             )
             .ok_or_else(|| ExecutorError::UnknownServer(input.server_id.clone()))?;
         let profile = crate::presets::resolve_profile(config, &info.effective_profile)
@@ -595,9 +592,7 @@ impl<B: McpBackend> Executor<B> {
         }
         let depth = input.depth.unwrap_or(1).clamp(1, MAX_DEPTH);
         let root = PathBuf::from(&canonical);
-        let (allowed, denied) = self
-            .policy()
-            .effective_remote_path_scopes(&input.server_id, ctx.now);
+        let (allowed, denied) = self.policy().effective_remote_path_scopes(&input.server_id);
         let mut entries = Vec::new();
         collect_entries(
             session,

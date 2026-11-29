@@ -2,7 +2,7 @@
 //!
 //! Este crate no depende de GPUI ni de la interfaz: contiene el esquema de
 //! `mcp.toml`, los perfiles de permisos, el ámbito de rutas locales y remotas,
-//! el validador estructurado de comandos, las elevaciones temporales (JIT), el
+//! el validador estructurado de comandos, las autorizaciones temporales por operación, el
 //! [`PolicyEngine`] que decide con explicación en español, el almacén de
 //! copias de seguridad, el parcheador de texto y el ejecutor de las 15
 //! herramientas v1 sobre `vela_core::Session`. El transporte stdio puede
@@ -42,7 +42,7 @@ pub use executor::{
     McpBackend, MoveOutput, PathOutput, PermissionsInfo, ToolOutcome, TransferDownloadInput,
     TransferOutput, TransferUploadInput, UiContext,
 };
-pub use jit::JitGrants;
+pub use jit::{JitGrants, ScopedGrant};
 pub use patch::{PatchError, PatchResult, TextEdit, apply_edits, unified_diff};
 pub use path::{PathAccess, PathError};
 pub use policy::{

@@ -826,29 +826,7 @@ impl Workspace {
                     .iter()
                     .enumerate()
                     .map(|(index, rule)| {
-                        let label = rule
-                            .scope
-                            .strip_prefix("exact:")
-                            .and_then(|scope| {
-                                serde_json::from_str::<(
-                                        Vec<String>,
-                                        Option<String>,
-                                        Option<String>,
-                                    )>(scope)
-                                    .ok()
-                            })
-                            .map_or_else(
-                                || rule.scope.clone(),
-                                |(paths, command, parameter)| {
-                                    command.unwrap_or_else(|| {
-                                        paths
-                                            .into_iter()
-                                            .chain(parameter)
-                                            .collect::<Vec<_>>()
-                                            .join(" · ")
-                                    })
-                                },
-                            );
+                        let label = crate::mcp_model::scope_label(&rule.scope);
                         permission_row(
                             rule.operation.clone(),
                             Some(technical(label, theme)),

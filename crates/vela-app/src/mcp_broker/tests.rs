@@ -267,7 +267,16 @@ async fn stdio_ipc_approval_progress_rollback_rules_and_kill_switch() {
     stdio.write(5, &target, false).await;
     assert_eq!(stdio.receive().await["result"]["isError"], false);
     assert!(broker.state().pending().is_empty());
-    broker.revoke("srv");
+    let grants = broker
+        .state()
+        .jit
+        .active(SystemTime::now())
+        .iter()
+        .map(|grant| grant.id)
+        .collect::<Vec<_>>();
+    assert_eq!(grants.len(), 1);
+    broker.revoke_grant(grants[0]);
+    assert_eq!(broker.state().jit.active_count(SystemTime::now()), 0);
 
     stdio.write(6, &target, false).await;
     broker.answer(queued(&broker).await.id, Answer::Save);
@@ -382,7 +391,13 @@ async fn stdio_ipc_approval_progress_rollback_rules_and_kill_switch() {
     broker.configure(config);
     stdio.write(11, &target, false).await;
     queued(&broker).await;
-    broker.grant_profile("srv", SESSION_DURATION);
+    broker.state().jit.grant_scoped_allow(
+        "srv",
+        "fs_write",
+        "/srv/api/a.conf",
+        SystemTime::now() + SESSION_DURATION,
+    );
+    assert_eq!(broker.state().jit.active_count(SystemTime::now()), 1);
     broker.kill();
     until(|| broker.state().agents.is_empty().then_some(())).await;
     let response = client

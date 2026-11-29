@@ -220,25 +220,9 @@ impl Broker {
         self.changed();
     }
 
-    pub fn grant_profile(&self, id: &str, duration: Duration) {
-        let mut state = self.state();
-        if state.config.enabled
-            && state
-                .config
-                .servers
-                .get(id)
-                .is_some_and(|server| server.availability != ServerAvailability::Disabled)
-        {
-            state
-                .jit
-                .grant_profile(id, "development", SystemTime::now() + duration);
-        }
-        drop(state);
-        self.changed();
-    }
-
-    pub fn revoke(&self, id: &str) {
-        self.state().jit.revoke_server(id);
+    /// Revokes one temporary approval.
+    pub fn revoke_grant(&self, id: u64) {
+        self.state().jit.revoke(id);
         self.changed();
     }
 
@@ -254,7 +238,7 @@ impl Broker {
         self.system_event(
             "Disconnect Agents",
             Status::Cancelled,
-            "Disconnected agents and revoked temporary access.",
+            "Disconnected agents and revoked temporary approvals.",
         );
     }
 

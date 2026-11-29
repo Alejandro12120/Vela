@@ -1,27 +1,24 @@
-//! Elevaciones temporales y concesiones efímeras, solo en memoria.
+//! Autorizaciones temporales por operación, solo en memoria.
 
-use std::{collections::HashMap, time::SystemTime};
+use std::time::SystemTime;
 
-/// Concesiones JIT de una sesión. Nunca se escriben en disco y el tiempo se
-/// pasa explícitamente a cada método para poder probarlas sin esperas.
+/// Autorizaciones temporales de una sesión. Nunca se escriben en disco y el
+/// tiempo se pasa explícitamente a cada método para poder probarlas sin esperas.
 #[derive(Clone, Debug, Default)]
 pub struct JitGrants {
-    profiles: HashMap<String, ProfileGrant>,
     scoped: Vec<ScopedGrant>,
+    next_id: u64,
 }
 
-#[derive(Clone, Debug)]
-struct ProfileGrant {
-    profile_id: String,
-    expires_at: SystemTime,
-}
-
-#[derive(Clone, Debug)]
-struct ScopedGrant {
-    server_id: String,
-    action: String,
-    scope: String,
-    expires_at: SystemTime,
+/// Una autorización temporal para una acción y un ámbito exactos.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ScopedGrant {
+    /// Identificador estable dentro de la sesión, para revocarla individualmente.
+    pub id: u64,
+    pub server_id: String,
+    pub action: String,
+    pub scope: String,
+    pub expires_at: SystemTime,
 }
 
 impl JitGrants {
@@ -29,69 +26,59 @@ impl JitGrants {
         Self::default()
     }
 
-    /// Eleva temporalmente el perfil de un servidor.
-    pub fn grant_profile(
-        &mut self,
-        server_id: impl Into<String>,
-        profile_id: impl Into<String>,
-        expires_at: SystemTime,
-    ) {
-        self.profiles.insert(
-            server_id.into(),
-            ProfileGrant {
-                profile_id: profile_id.into(),
-                expires_at,
-            },
-        );
-    }
-
-    /// Concede una acción concreta sobre un ámbito (por ejemplo una ruta) hasta `expires_at`.
+    /// Concede una acción concreta sobre un ámbito (por ejemplo una ruta) hasta
+    /// `expires_at` y devuelve el identificador de la concesión.
     pub fn grant_scoped_allow(
         &mut self,
         server_id: impl Into<String>,
         action: impl Into<String>,
         scope: impl Into<String>,
         expires_at: SystemTime,
-    ) {
+    ) -> u64 {
+        self.next_id += 1;
+        let id = self.next_id;
         self.scoped.push(ScopedGrant {
+            id,
             server_id: server_id.into(),
             action: action.into(),
             scope: scope.into(),
             expires_at,
         });
+        id
     }
 
     /// Elimina todas las concesiones de un servidor.
     pub fn revoke_server(&mut self, server_id: &str) {
-        self.profiles.remove(server_id);
         self.scoped.retain(|grant| grant.server_id != server_id);
+    }
+
+    /// Elimina una concesión. Devuelve `false` si ya no existía.
+    pub fn revoke(&mut self, id: u64) -> bool {
+        let before = self.scoped.len();
+        self.scoped.retain(|grant| grant.id != id);
+        self.scoped.len() != before
     }
 
     /// Elimina todas las concesiones, incluidas las de todos los servidores.
     pub fn revoke_all(&mut self) {
-        self.profiles.clear();
         self.scoped.clear();
     }
 
     /// Descarta las concesiones cuyo vencimiento ya se alcanzó.
     pub fn prune_expired(&mut self, now: SystemTime) {
-        self.profiles.retain(|_, grant| grant.expires_at > now);
         self.scoped.retain(|grant| grant.expires_at > now);
     }
 
-    /// Perfil efectivo de un servidor en el instante indicado.
-    pub fn active_profile_override(&self, server_id: &str, now: SystemTime) -> Option<&str> {
-        self.profiles
-            .get(server_id)
+    /// Concesiones vivas en el instante indicado, de la que vence antes a la
+    /// que vence después.
+    pub fn active(&self, now: SystemTime) -> Vec<&ScopedGrant> {
+        let mut grants: Vec<_> = self
+            .scoped
+            .iter()
             .filter(|grant| grant.expires_at > now)
-            .map(|grant| grant.profile_id.as_str())
-    }
-
-    pub fn profile_expiry(&self, server_id: &str, now: SystemTime) -> Option<SystemTime> {
-        self.profiles
-            .get(server_id)
-            .filter(|grant| grant.expires_at > now)
-            .map(|grant| grant.expires_at)
+            .collect();
+        grants.sort_by_key(|grant| (grant.expires_at, grant.id));
+        grants
     }
 
     /// Comprueba una concesión efímera para una acción y un ámbito exactos.
@@ -129,15 +116,10 @@ impl JitGrants {
 
     /// Número de concesiones vivas en el instante indicado, para introspección.
     pub fn active_count(&self, now: SystemTime) -> usize {
-        self.profiles
-            .values()
+        self.scoped
+            .iter()
             .filter(|grant| grant.expires_at > now)
             .count()
-            + self
-                .scoped
-                .iter()
-                .filter(|grant| grant.expires_at > now)
-                .count()
     }
 }
 
@@ -151,41 +133,11 @@ mod tests {
     }
 
     #[test]
-    fn profile_override_is_active_until_expiry() {
+    fn revoke_server_removes_only_that_servers_grants() {
         let mut grants = JitGrants::new();
-        grants.grant_profile("prod", "development", at(200));
-        assert_eq!(
-            grants.active_profile_override("prod", at(100)),
-            Some("development")
-        );
-        assert_eq!(grants.active_profile_override("otro", at(100)), None);
-    }
-
-    #[test]
-    fn profile_override_expires_at_the_exact_instant() {
-        let mut grants = JitGrants::new();
-        grants.grant_profile("prod", "development", at(200));
-        assert_eq!(
-            grants.active_profile_override("prod", at(199)),
-            Some("development")
-        );
-        assert_eq!(grants.active_profile_override("prod", at(200)), None);
-        assert_eq!(grants.active_profile_override("prod", at(201)), None);
-    }
-
-    #[test]
-    fn revoke_server_removes_profile_and_scoped_grants() {
-        let mut grants = JitGrants::new();
-        grants.grant_profile("prod", "development", at(500));
-        grants.grant_profile("dev", "development", at(500));
         grants.grant_scoped_allow("prod", "fs_read", "/srv/api", at(500));
         grants.grant_scoped_allow("dev", "fs_read", "/srv/api", at(500));
         grants.revoke_server("prod");
-        assert_eq!(grants.active_profile_override("prod", at(100)), None);
-        assert_eq!(
-            grants.active_profile_override("dev", at(100)),
-            Some("development")
-        );
         assert!(!grants.has_scoped_allow("prod", "fs_read", "/srv/api", at(100)));
         assert!(grants.has_scoped_allow("dev", "fs_read", "/srv/api", at(100)));
     }
@@ -193,9 +145,8 @@ mod tests {
     #[test]
     fn revoke_all_clears_everything() {
         let mut grants = JitGrants::new();
-        grants.grant_profile("a", "development", at(500));
-        grants.grant_profile("b", "development", at(500));
         grants.grant_scoped_allow("a", "exec", "ls", at(500));
+        grants.grant_scoped_allow("b", "exec", "ls", at(500));
         grants.revoke_all();
         assert_eq!(grants.active_count(at(100)), 0);
     }
@@ -229,15 +180,42 @@ mod tests {
     #[test]
     fn prune_expired_removes_only_expired_grants() {
         let mut grants = JitGrants::new();
-        grants.grant_profile("a", "development", at(100));
-        grants.grant_profile("b", "diagnostics", at(300));
         grants.grant_scoped_allow("a", "exec", "ls", at(50));
+        grants.grant_scoped_allow("b", "exec", "ls", at(300));
         grants.prune_expired(at(200));
-        assert_eq!(grants.active_profile_override("a", at(200)), None);
-        assert_eq!(
-            grants.active_profile_override("b", at(200)),
-            Some("diagnostics")
-        );
         assert_eq!(grants.active_count(at(200)), 1);
+        assert!(grants.has_scoped_allow("b", "exec", "ls", at(200)));
+    }
+
+    #[test]
+    fn active_lists_live_grants_by_expiry_and_skips_expired_ones() {
+        let mut grants = JitGrants::new();
+        let late = grants.grant_scoped_allow("a", "fs_write", "/late", at(900));
+        let expired = grants.grant_scoped_allow("a", "fs_write", "/old", at(50));
+        let soon = grants.grant_scoped_allow("b", "exec_command", "ls", at(300));
+        let listed = grants.active(at(100));
+        assert_eq!(
+            listed.iter().map(|grant| grant.id).collect::<Vec<_>>(),
+            [soon, late]
+        );
+        assert!(listed.iter().all(|grant| grant.id != expired));
+        assert_eq!(listed[0].server_id, "b");
+        assert_eq!(listed[0].action, "exec_command");
+        assert_eq!(listed[0].scope, "ls");
+        assert_eq!(listed[0].expires_at, at(300));
+    }
+
+    #[test]
+    fn revoke_removes_one_grant_by_id() {
+        let mut grants = JitGrants::new();
+        let first = grants.grant_scoped_allow("a", "fs_write", "/one", at(500));
+        let second = grants.grant_scoped_allow("a", "fs_write", "/two", at(500));
+        assert_ne!(first, second);
+        assert!(grants.revoke(first));
+        assert!(!grants.revoke(first));
+        assert!(!grants.has_scoped_allow("a", "fs_write", "/one", at(100)));
+        assert!(grants.has_scoped_allow("a", "fs_write", "/two", at(100)));
+        let third = grants.grant_scoped_allow("a", "fs_write", "/one", at(500));
+        assert_ne!(third, first, "ids are not reused");
     }
 }

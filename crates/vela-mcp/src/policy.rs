@@ -118,7 +118,7 @@ impl McpAction {
         }
     }
 
-    /// Nombre estable de la operación, usado también en las concesiones JIT.
+    /// Nombre estable de la operación, usado también en las autorizaciones temporales.
     pub fn operation_name(&self) -> &'static str {
         match self {
             Self::ListServers => "list_servers",
@@ -396,7 +396,7 @@ pub struct AgentServerInfo {
     pub user: Option<String>,
 }
 
-/// Motor de políticas: combina configuración, perfiles, ámbitos de rutas y JIT.
+/// Motor de políticas: combina configuración, perfiles, ámbitos de rutas y autorizaciones temporales.
 #[derive(Clone, Debug)]
 pub struct PolicyEngine {
     config: McpConfig,
@@ -427,26 +427,18 @@ impl PolicyEngine {
         &mut self.jit
     }
 
-    /// Ámbitos remotos efectivos de un servidor: perfil activo (incluida una
-    /// elevación JIT), reglas del servidor y denylist crítica. Se usan también
-    /// al recorrer el árbol para no listar ni atravesar rutas denegadas.
-    pub fn effective_remote_path_scopes(
-        &self,
-        server_id: &str,
-        now: SystemTime,
-    ) -> (Vec<String>, Vec<String>) {
+    /// Ámbitos remotos efectivos de un servidor: perfil configurado, reglas del
+    /// servidor y denylist crítica. Se usan también al recorrer el árbol para
+    /// no listar ni atravesar rutas denegadas.
+    pub fn effective_remote_path_scopes(&self, server_id: &str) -> (Vec<String>, Vec<String>) {
         let policy = self
             .config
             .servers
             .get(server_id)
             .cloned()
             .unwrap_or_default();
-        let profile_id = self
-            .jit
-            .active_profile_override(server_id, now)
-            .unwrap_or(&policy.profile_id)
-            .to_owned();
-        let profile = presets::resolve_profile(&self.config, &profile_id).unwrap_or_default();
+        let profile =
+            presets::resolve_profile(&self.config, &policy.profile_id).unwrap_or_default();
         let denied = path_scopes(&profile, &policy, true);
         let allowed = path_scopes(&profile, &policy, false);
         (allowed.remote, denied.remote)
@@ -548,12 +540,8 @@ impl PolicyEngine {
         let mut reason: String;
         let mut warnings = Vec::new();
 
-        let profile_id = self
-            .jit
-            .active_profile_override(server_id.unwrap_or(""), ctx.now)
-            .unwrap_or(&policy.profile_id)
-            .to_owned();
-        let profile = match presets::resolve_profile(&self.config, &profile_id) {
+        let profile_id = &policy.profile_id;
+        let profile = match presets::resolve_profile(&self.config, profile_id) {
             Some(profile) => profile,
             None => {
                 return PolicyDecision::new(
@@ -754,17 +742,11 @@ impl PolicyEngine {
         server_id: &str,
         identity: &ServerIdentity,
         connected: bool,
-        now: SystemTime,
     ) -> Option<AgentServerInfo> {
         let policy = self.config.servers.get(server_id)?;
         if !self.config.enabled || policy.availability == ServerAvailability::Disabled {
             return None;
         }
-        let effective_profile = self
-            .jit
-            .active_profile_override(server_id, now)
-            .unwrap_or(&policy.profile_id)
-            .to_owned();
         let hide = policy.hides_identity(&self.config);
         Some(AgentServerInfo {
             id: server_id.to_owned(),
@@ -772,7 +754,7 @@ impl PolicyEngine {
             notes: policy.notes.clone(),
             availability: policy.availability,
             connected,
-            effective_profile,
+            effective_profile: policy.profile_id.clone(),
             host: (!hide).then(|| identity.host.clone()),
             port: (!hide).then_some(identity.port),
             user: (!hide).then(|| identity.user.clone()),
@@ -1214,7 +1196,7 @@ mod tests {
             user: "root".to_owned(),
         };
         let info = policy_engine
-            .describe_server_for_agent("srv", &identity, true, at(100))
+            .describe_server_for_agent("srv", &identity, true)
             .unwrap();
         assert_eq!(info.id, "srv");
         assert_eq!(info.alias.as_deref(), Some("Producción"));
@@ -1232,41 +1214,16 @@ mod tests {
             .unwrap()
             .hide_server_identity = Some(false);
         let info = policy_engine
-            .describe_server_for_agent("srv", &identity, false, at(100))
+            .describe_server_for_agent("srv", &identity, false)
             .unwrap();
         assert_eq!(info.host.as_deref(), Some("ejemplo.com"));
         assert_eq!(info.port, Some(22));
         assert_eq!(info.user.as_deref(), Some("root"));
         assert!(
             policy_engine
-                .describe_server_for_agent("otro", &identity, false, at(100))
+                .describe_server_for_agent("otro", &identity, false)
                 .is_none()
         );
-    }
-
-    #[test]
-    fn jit_profile_override_changes_effective_profile_and_description() {
-        let mut policy_engine = engine(ServerAvailability::ConnectedOnly, "readonly");
-        policy_engine
-            .jit_mut()
-            .grant_profile("srv", "development", at(300));
-        let decision = policy_engine.evaluate(&read_action(), &ctx());
-        assert_eq!(decision.outcome, Decision::Allow);
-        let identity = ServerIdentity {
-            host: "h".to_owned(),
-            port: 22,
-            user: "u".to_owned(),
-        };
-        let info = policy_engine
-            .describe_server_for_agent("srv", &identity, true, at(100))
-            .unwrap();
-        assert_eq!(info.effective_profile, "development");
-        let mut later = ctx();
-        later.now = at(300);
-        let info = policy_engine
-            .describe_server_for_agent("srv", &identity, true, later.now)
-            .unwrap();
-        assert_eq!(info.effective_profile, "readonly");
     }
 
     #[test]
@@ -1742,7 +1699,7 @@ mod tests {
         let mut policy_engine = engine(ServerAvailability::ConnectedOnly, "readonly");
         assert!(
             policy_engine
-                .describe_server_for_agent("srv", &identity, true, at(100))
+                .describe_server_for_agent("srv", &identity, true)
                 .is_some()
         );
         policy_engine
@@ -1753,7 +1710,7 @@ mod tests {
             .availability = ServerAvailability::Disabled;
         assert!(
             policy_engine
-                .describe_server_for_agent("srv", &identity, true, at(100))
+                .describe_server_for_agent("srv", &identity, true)
                 .is_none()
         );
 
@@ -1761,7 +1718,7 @@ mod tests {
         disabled_globally.config_mut().enabled = false;
         assert!(
             disabled_globally
-                .describe_server_for_agent("srv", &identity, true, at(100))
+                .describe_server_for_agent("srv", &identity, true)
                 .is_none()
         );
     }

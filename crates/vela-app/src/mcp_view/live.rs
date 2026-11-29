@@ -17,7 +17,10 @@ use crate::{
     components::button::{icon_text_button, small_icon_text_button},
     file_workspace::{HEADER_BUTTON_CHROME, header_text_width},
     mcp_broker::{Activity, Answer, Approval, Backend, Broker, Reply, Status, UiRequest, Worker},
-    mcp_model::{DiffLine, approval_text, classify_diff_line},
+    mcp_model::{
+        DiffLine, OperationKind, approval_text, classify_diff_line, decode_scope, operation_line,
+        scope_label,
+    },
     workspace::Connection,
 };
 
@@ -381,19 +384,20 @@ impl Workspace {
             return None;
         }
         let count = state.pending().len();
-        let jit = state.jit.active_count(SystemTime::now()) > 0;
-        if count == 0 && !jit && state.agents.is_empty() && state.history.is_empty() {
+        let temporary = state.jit.active_count(SystemTime::now());
+        if count == 0 && temporary == 0 && state.agents.is_empty() && state.history.is_empty() {
             return None;
         }
         let count = (count > 0).then(|| count.to_string());
-        let pills = [count.as_deref(), jit.then_some("JIT")];
-        let width = HEADER_BUTTON_CHROME
-            + header_text_width(window, "Agents", 13.)
-            + pills
-                .into_iter()
-                .flatten()
-                .map(|label| px(12. + 6.) + header_text_width(window, label, 12.))
-                .sum::<Pixels>();
+        let mut width = HEADER_BUTTON_CHROME + header_text_width(window, "Agents", 13.);
+        if let Some(count) = &count {
+            width += px(12. + 6.) + header_text_width(window, count, 12.);
+        }
+        if temporary > 0 {
+            // Padding, clock icon and its gap, plus the button gap.
+            width +=
+                px(12. + 12. + 3. + 6.) + header_text_width(window, &temporary.to_string(), 12.);
+        }
         Some((
             icon_text_button(
                 "mcp-agents",
@@ -414,12 +418,8 @@ impl Workspace {
             )
             .h(px(26.))
             .px_1()
-            .children(
-                pills
-                    .into_iter()
-                    .flatten()
-                    .map(|label| pill(label.to_owned(), theme.warning, theme.warning_bg)),
-            ),
+            .children(count.map(|count| pill(count, theme.warning, theme.warning_bg)))
+            .children((temporary > 0).then(|| temporary_pill(temporary, theme))),
             width,
         ))
     }
@@ -646,7 +646,11 @@ impl Workspace {
                     .when(!full_text.is_empty(), |row| {
                         with_approval_tooltip(row, full_text.clone())
                     })
-                    .child(text.summary),
+                    .child(if text.target.is_empty() {
+                        preview.operation.clone()
+                    } else {
+                        format!("{} · {}", preview.operation, text.target)
+                    }),
             )
             .when(!preview.warnings.is_empty(), |panel| {
                 panel.child(div().flex().flex_wrap().gap_1().children(
@@ -712,11 +716,11 @@ impl Workspace {
                     .when(can_grant, |actions| {
                         actions
                             .child(decision(
-                                "Allow for 15 Min",
+                                "Allow This for 15 Min",
                                 "mcp-session",
                                 Variant::Secondary,
                             ))
-                            .child(decision("Save Rule", "mcp-save", Variant::Secondary))
+                            .child(decision("Always Allow", "mcp-save", Variant::Secondary))
                     })
                     .child(danger_button("mcp-deny", "Deny", theme, deny_open).ml_auto()),
             )
@@ -879,7 +883,7 @@ impl Workspace {
             .right(px(12.))
             .top(px(68.))
             .child(heading)
-            .children(self.jit_bar(state, theme, cx))
+            .children(self.temporary_approvals(state, theme, cx))
             .child(filters)
             .child(list);
         div()
@@ -897,111 +901,102 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn jit_bar(
+    fn temporary_approvals(
         &self,
         state: &crate::mcp_broker::State,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let id = self.selected.as_deref()?;
-        let policy = state.config.servers.get(id)?;
-        if policy.availability == ServerAvailability::Disabled {
+        let now = SystemTime::now();
+        let grants = state.jit.active(now);
+        if grants.is_empty() {
             return None;
         }
-        let server = self.servers.iter().find(|server| server.id == id)?;
-        let now = SystemTime::now();
-        let expiry = state.jit.profile_expiry(id, now);
-        let profile = vela_mcp::presets::resolve_profile(&state.config, &policy.profile_id)
-            .map(|profile| profile.name)
-            .unwrap_or_else(|| policy.profile_id.clone());
-        let (title, detail) = match expiry {
-            Some(_) => (
-                "Temporary Access · Development",
-                format!("{} will return to “{profile}”", server.display_name()),
-            ),
-            None => (
-                "Temporary Access",
-                format!(
-                    "Temporarily apply the Development profile to {}",
-                    server.display_name()
-                ),
-            ),
-        };
-        let id = id.to_owned();
-        Some(
+        let rows = grants.into_iter().map(|grant| {
+            let id = grant.id;
+            let parts = decode_scope(&grant.scope);
+            let line = operation_line(&grant.action, parts.parameter.as_deref());
+            let target = short(&scope_label(&grant.scope), 300);
+            let server = self
+                .servers
+                .iter()
+                .find(|server| server.id == grant.server_id)
+                .map_or(grant.server_id.as_str(), |server| server.display_name());
+            let server = short(server, 60);
+            let remaining = grant.expires_at.duration_since(now).unwrap_or_default();
+            let tooltip: SharedString = format!("{server} · {}\n{target}", line.text).into();
             div()
-                .mx_3()
-                .px_2()
-                .py_2()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(theme.border)
+                .id(("mcp-grant", id))
                 .flex()
                 .items_center()
                 .gap_2()
-                .when(expiry.is_some(), |bar| bar.bg(theme.warning_bg))
-                .child(icon(IconName::Clock).text_color(theme.warning))
+                .py_1()
+                .min_h(px(40.))
+                .child(
+                    icon(operation_icon(line.kind))
+                        .flex_none()
+                        .text_color(theme.secondary_text),
+                )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(div().font_weight(FontWeight::MEDIUM).child(title))
+                        .child(div().truncate().child(format!("{} · {server}", line.text)))
                         .child(
                             div()
+                                .font_family(crate::theme::monospace())
                                 .text_size(px(12.))
-                                .text_color(if expiry.is_some() {
-                                    theme.warning
-                                } else {
-                                    theme.secondary_text
-                                })
+                                .text_color(theme.secondary_text)
                                 .truncate()
-                                .child(detail),
+                                .child(target),
                         ),
                 )
-                .when_some(expiry, |bar, expiry| {
-                    let id = id.clone();
-                    bar.child(
-                        div()
-                            .flex_none()
-                            .font_family(crate::theme::monospace())
-                            .text_size(px(12.))
-                            .text_color(theme.warning)
-                            .child(countdown(expiry.duration_since(now).unwrap_or_default())),
+                .child(
+                    div()
+                        .id(("mcp-grant-remaining", id))
+                        .role(gpui::Role::Label)
+                        .aria_label(format!("Expires in {}", countdown(remaining)))
+                        .flex_none()
+                        .font_family(crate::theme::monospace())
+                        .text_size(px(12.))
+                        .text_color(theme.secondary_text)
+                        .child(countdown(remaining)),
+                )
+                .child(
+                    small_button(
+                        ("mcp-grant-revoke", id),
+                        "Revoke",
+                        Variant::Secondary,
+                        theme,
+                        cx.listener(move |this, _, _, cx| {
+                            this.mcp_live.broker.revoke_grant(id);
+                            cx.notify();
+                        }),
                     )
-                    .child(
-                        small_button(
-                            "mcp-jit-revoke",
-                            "Revoke Now",
-                            Variant::Secondary,
-                            theme,
-                            cx.listener(move |this, _, _, cx| {
-                                this.mcp_live.broker.revoke(&id);
-                                cx.notify();
-                            }),
-                        )
-                        .debug_selector(|| "mcp-jit-revoke".into()),
-                    )
-                })
-                .when(expiry.is_none(), |bar| {
-                    bar.children([(15, "15 min"), (30, "30 min"), (60, "1 h")].map(
-                        |(minutes, label)| {
-                            let id = id.clone();
-                            small_button(
-                                label,
-                                label,
-                                Variant::Secondary,
-                                theme,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.mcp_live
-                                        .broker
-                                        .grant_profile(&id, Duration::from_secs(minutes * 60));
-                                    cx.notify();
-                                }),
-                            )
-                            .debug_selector(move || label.into())
-                        },
-                    ))
-                })
+                    .debug_selector(move || format!("mcp-grant-revoke-{id}"))
+                    .aria_label(format!("Revoke {}", line.text)),
+                )
+                .tooltip(move |_, cx| cx.new(|_| Tooltip(tooltip.clone())).into())
+        });
+        Some(
+            div()
+                .debug_selector(|| "mcp-temporary-approvals".into())
+                .px_3()
+                .py_2()
+                .border_t_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child("Temporary Approvals"),
+                )
+                .child(
+                    div()
+                        .id("mcp-temporary-approvals-list")
+                        .max_h(px(160.))
+                        .overflow_y_scroll()
+                        .children(rows),
+                )
                 .into_any_element(),
         )
     }
@@ -1146,6 +1141,53 @@ fn pill(label: String, color: gpui::Rgba, background: gpui::Rgba) -> Div {
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
         .child(label)
+}
+
+fn temporary_pill(count: usize, theme: Theme) -> Stateful<Div> {
+    let label: SharedString = format!(
+        "{count} temporary approval{} active",
+        if count == 1 { "" } else { "s" }
+    )
+    .into();
+    div()
+        .id("mcp-temporary-count")
+        .debug_selector(|| "mcp-temporary-count".into())
+        .role(gpui::Role::Label)
+        .aria_label(label.clone())
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(3.))
+        .px(px(6.))
+        .rounded(px(999.))
+        .bg(theme.warning_bg)
+        .text_color(theme.warning)
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .child(
+            icon(IconName::Clock)
+                .size(px(12.))
+                .text_color(theme.warning),
+        )
+        .child(count.to_string())
+        .tooltip(move |_, cx| cx.new(|_| Tooltip(label.clone())).into())
+}
+
+fn operation_icon(kind: OperationKind) -> IconName {
+    match kind {
+        OperationKind::List => IconName::FolderOpen,
+        OperationKind::Stat | OperationKind::Read => IconName::FileText,
+        OperationKind::Write | OperationKind::Edit => IconName::Pencil,
+        OperationKind::CreateFolder => IconName::FolderPlus,
+        OperationKind::Move => IconName::ArrowRight,
+        OperationKind::Delete => IconName::Trash,
+        OperationKind::Permissions => IconName::Lock,
+        OperationKind::Upload => IconName::Upload,
+        OperationKind::Download => IconName::Download,
+        OperationKind::Command => IconName::SquareTerminal,
+        OperationKind::Connect => IconName::Plug,
+        OperationKind::Other => IconName::Activity,
+    }
 }
 
 fn danger_button(
@@ -1442,7 +1484,30 @@ impl Workspace {
             }
         }
         if matches!(mode.as_str(), "exec" | "activity") {
-            live.broker.grant_profile(&id, Duration::from_secs(15 * 60));
+            let mut state = live.broker.state();
+            for (action, scope, minutes) in [
+                (
+                    "fs_write",
+                    serde_json::json!([["/srv/api/config.toml"], null, null]),
+                    14,
+                ),
+                (
+                    "exec_command",
+                    serde_json::json!([
+                        ["/etc/nginx"],
+                        "sudo nginx -t && sudo systemctl reload nginx",
+                        null
+                    ]),
+                    4,
+                ),
+            ] {
+                state.jit.grant_scoped_allow(
+                    &id,
+                    action,
+                    format!("exact:{scope}"),
+                    now + Duration::from_secs(minutes * 60 + 35),
+                );
+            }
         }
         if mode == "activity" {
             live.popover = true;
@@ -1558,6 +1623,11 @@ mod tests {
             .into(),
             ..Default::default()
         }
+    }
+
+    /// Selectors are `&'static str`; leaking a few bytes in a test is harmless.
+    fn leak(selector: String) -> &'static str {
+        Box::leak(selector.into_boxed_str())
     }
 
     fn click(selector: &'static str, cx: &mut VisualTestContext) {
@@ -1807,7 +1877,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn activity_controls_filter_rows_and_revoke_jit_when_cutting_agents(cx: &mut TestAppContext) {
+    fn activity_controls_filter_rows_and_list_and_revoke_temporary_approvals(
+        cx: &mut TestAppContext,
+    ) {
         let dir = tempfile::tempdir().unwrap();
         server(dir.path());
         let (workspace, cx) =
@@ -1847,17 +1919,68 @@ mod tests {
         assert!(!Filter::Rollback.matches(&row));
         assert!(broker.state().conflict.is_some());
 
-        click("15 min", cx);
+        // Without temporary approvals neither the group nor the button badge exist.
+        assert!(cx.debug_bounds("mcp-temporary-approvals").is_none());
+        assert!(cx.debug_bounds("mcp-temporary-count").is_none());
+        assert!(cx.debug_bounds("mcp-jit-revoke").is_none());
+
+        let grant = |action: &str, scope: serde_json::Value, minutes: u64| {
+            broker.state().jit.grant_scoped_allow(
+                "srv",
+                action,
+                format!("exact:{scope}"),
+                SystemTime::now() + Duration::from_secs(minutes * 60),
+            )
+        };
+        let write = grant(
+            "fs_write",
+            serde_json::json!([["/srv/api/a.toml"], null, null]),
+            14,
+        );
+        let command = grant(
+            "exec_command",
+            serde_json::json!([["/srv"], "systemctl reload nginx", null]),
+            5,
+        );
+        workspace.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("mcp-temporary-approvals").is_some());
+        assert!(cx.debug_bounds("mcp-temporary-count").is_some());
+        assert!(
+            cx.debug_bounds(leak(format!("mcp-grant-revoke-{write}")))
+                .is_some()
+        );
+
+        click(
+            Box::leak(format!("mcp-grant-revoke-{command}").into_boxed_str()),
+            cx,
+        );
+        let now = SystemTime::now();
         assert_eq!(
             broker
                 .state()
                 .jit
-                .active_profile_override("srv", SystemTime::now()),
-            Some("development")
+                .active(now)
+                .iter()
+                .map(|grant| grant.id)
+                .collect::<Vec<_>>(),
+            [write]
         );
-        click("mcp-jit-revoke", cx);
+        click(
+            Box::leak(format!("mcp-grant-revoke-{write}").into_boxed_str()),
+            cx,
+        );
         assert_eq!(broker.state().jit.active_count(SystemTime::now()), 0);
-        click("15 min", cx);
+        assert!(cx.debug_bounds("mcp-temporary-approvals").is_none());
+        assert!(cx.debug_bounds("mcp-temporary-count").is_none());
+
+        grant(
+            "fs_write",
+            serde_json::json!([["/srv/api/b.toml"], null, null]),
+            14,
+        );
+        workspace.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
         click("mcp-kill", cx);
         assert!(matches!(
             pending.try_recv(),

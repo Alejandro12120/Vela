@@ -136,12 +136,21 @@ El proceso `vela mcp` en marcha relee `mcp.toml` al comienzo de cada llamada de 
 
 Al pasar el cursor sobre la operación, el panel muestra la ruta o el comando completo. En traslados y transferencias, **From** y **To** identifican el origen y el destino. Las transferencias también indican qué ruta es local y cuál corresponde al servidor. Los caracteres de control y las marcas de dirección aparecen como secuencias visibles, por ejemplo `\u{202e}`. El texto completo también está disponible para lectores de pantalla.
 
-El panel de aprobación aparece en la esquina inferior derecha sin cambiar el foco. Muestra la operación, el destino, el motivo del agente, los avisos, la vista previa y el tiempo restante. Cuando Vela está en segundo plano, el aviso nativo incluye solo el nombre del agente, la operación y el servidor. Los clientes que solicitan progreso reciben actualizaciones mientras esperan. Al cancelar la llamada, desconectarse o vencer el plazo, la aprobación se retira y se registra. El panel conserva la solicitud visible y su borrador aunque se retire otra solicitud de la cola. Si se retira la solicitud visible, el panel pasa a la primera disponible y descarta el borrador.
+El panel de aprobación aparece en la esquina inferior derecha sin cambiar el foco. De arriba abajo muestra el agente y el servidor, la operación explicada en una frase con un icono (escritura, borrado, comando, subida, descarga, conexión…), el destino en tipografía monoespaciada, el motivo del agente, los avisos, la vista previa del diff o del comando, la nota sobre la copia de seguridad y el tiempo restante. El borrado y los avisos de peligro, como el uso de `sudo`, usan el tono de peligro. Cuando Vela está en segundo plano, el aviso nativo incluye solo el nombre del agente, la operación y el servidor. Los clientes que solicitan progreso reciben actualizaciones mientras esperan. Al cancelar la llamada, desconectarse o vencer el plazo, la aprobación se retira y se registra. El panel conserva la solicitud visible y su borrador aunque se retire otra solicitud de la cola. Si se retira la solicitud visible, el panel pasa a la primera disponible y descarta el borrador.
 
-- **Allow Once** vuelve a evaluar la solicitud y aplica la decisión a esa llamada. Si el destino, el diff, el comando o el riesgo cambian, Vela vuelve a solicitar aprobación.
+Los botones están pensados para que no se apruebe por error:
+
+- **Deny** está en el lado inicial y deniega con un solo clic. Va con el icono de cerrar y en tono de peligro, sin relleno. Las tres concesiones van agrupadas en el lado final, separadas de **Deny**. Si no caben en una fila, el grupo pasa entero a una segunda fila alineada al final, sin mezclarse con **Deny**.
+- Ningún botón es el predeterminado: Intro no aprueba nada, salvo dentro del campo del motivo, donde deniega.
+- Durante 700 ms desde que aparece una solicitud, o desde que se cambia de solicitud con **Previous** o **Next**, los botones de concesión están atenuados y no responden. **Deny** funciona desde el primer momento.
+
+Las concesiones, de dentro hacia fuera, son:
+
+- **Always Allow** guarda una regla para esa operación exacta en los ajustes MCP del servidor, tras completar la operación. Se puede quitar desde **MCP Access… → Advanced Settings → Saved Approval Rules**. La regla se limita a la operación y el destino canónico, incluido el directorio de trabajo de un comando si se especificó. También se aplica con Vela cerrada en servidores con disponibilidad **Unattended**, antes de decidir si queda alguna aprobación pendiente. Los bloqueos de política y de Ediciones prevalecen.
 - **Allow This for 15 Min** además concede una autorización temporal para la misma operación y el mismo destino. Se puede revocar antes desde **Agents → Temporary Approvals**.
-- **Always Allow** guarda una regla para esa operación exacta en los ajustes MCP del servidor. Guarda la excepción tras completar la operación. Se puede quitar desde **MCP Access… → Advanced Settings → Saved Approval Rules**. La regla se limita a la operación y el destino canónico, incluido el directorio de trabajo de un comando si se especificó. También se aplica con Vela cerrada en servidores con disponibilidad **Unattended**, antes de decidir si queda alguna aprobación pendiente. Los bloqueos de política y de Ediciones prevalecen.
-- **Deny** admite un motivo opcional que se devuelve al agente. Escape cierra el campo, recupera el foco anterior y deja la solicitud pendiente.
+- **Allow Once** vuelve a evaluar la solicitud y aplica la decisión a esa llamada. Si el destino, el diff, el comando o el riesgo cambian, Vela vuelve a solicitar aprobación.
+
+**Add Reason…** despliega un campo con un motivo opcional que se devuelve al agente. Si el campo está visible, **Deny** envía ese texto, igual que Intro dentro del campo. Escape cierra el campo, recupera el foco anterior y deja la solicitud pendiente.
 
 ### Actividad, autorizaciones temporales y rollback
 

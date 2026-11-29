@@ -744,6 +744,11 @@ pub(in crate::workspace) fn bind(cx: &mut App) {
     use gpui::KeyBinding;
     cx.bind_keys([
         KeyBinding::new("enter", Simulate, Some("McpSimulator > TextInput")),
+        KeyBinding::new(
+            "enter",
+            super::live::DenyRequest,
+            Some("McpDenial > TextInput"),
+        ),
         KeyBinding::new("enter", modal::Confirm, Some("McpDialog > TextInput")),
         KeyBinding::new("tab", modal::Next, Some("McpDialog")),
         KeyBinding::new("shift-tab", modal::Previous, Some("McpDialog")),

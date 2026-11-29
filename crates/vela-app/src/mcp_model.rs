@@ -13,10 +13,17 @@ use vela_mcp::{
     presets,
 };
 
+/// One path of an approval: a lone path, or the two ends of a move or transfer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TargetLine {
+    pub label: Option<&'static str>,
+    pub value: String,
+}
+
 pub struct ApprovalText<'a> {
     /// Destination of the operation (paths, or the working directory for a
     /// command), escaped and capped. Empty when the operation has no path.
-    pub target: String,
+    pub targets: Vec<TargetLine>,
     pub tooltip_lines: Vec<String>,
     pub command: Option<Cow<'a, str>>,
 }
@@ -58,18 +65,33 @@ pub fn approval_text<'a>(preview: &'a ApprovalPreview, server: &str) -> Approval
     if let Some(parameter) = &parameter {
         tooltip_lines.push(parameter.to_string());
     }
-    let target = match (paths.as_slice(), preview.operation.as_str()) {
-        ([from, to], "transfer_upload" | "transfer_download" | "fs_move") if command.is_none() => {
-            format!("{from} → {to}")
-        }
-        _ => paths.join(" · "),
+    let cap = |value: &str| match value.char_indices().nth(240) {
+        Some((end, _)) => format!("{}…", &value[..end]),
+        None => value.to_owned(),
     };
-    let target = match target.char_indices().nth(240) {
-        Some((end, _)) => format!("{}…", &target[..end]),
-        None => target,
+    let targets = match (paths.as_slice(), preview.operation.as_str()) {
+        ([from, to], "transfer_upload" | "transfer_download" | "fs_move") if command.is_none() => {
+            vec![
+                TargetLine {
+                    label: Some("From"),
+                    value: cap(from),
+                },
+                TargetLine {
+                    label: Some("To"),
+                    value: cap(to),
+                },
+            ]
+        }
+        (paths, _) => paths
+            .iter()
+            .map(|path| TargetLine {
+                label: command.is_some().then_some("In"),
+                value: cap(path),
+            })
+            .collect(),
     };
     ApprovalText {
-        target,
+        targets,
         tooltip_lines,
         command,
     }
@@ -648,6 +670,13 @@ mod tests {
     use super::*;
     use vela_mcp::{EvalContext, PolicyEngine, path::valid_scope_pattern};
 
+    fn target(label: Option<&'static str>, value: &str) -> TargetLine {
+        TargetLine {
+            label,
+            value: value.into(),
+        }
+    }
+
     fn preview(operation: &str, paths: &[&str]) -> ApprovalPreview {
         ApprovalPreview {
             operation: operation.into(),
@@ -660,7 +689,13 @@ mod tests {
     fn approval_upload_labels_local_source_and_remote_destination() {
         let request = preview("transfer_upload", &["/home/local/a", "/srv/a"]);
         let text = approval_text(&request, "HomeAssistant");
-        assert_eq!(text.target, "/home/local/a → /srv/a");
+        assert_eq!(
+            text.targets,
+            [
+                target(Some("From"), "/home/local/a"),
+                target(Some("To"), "/srv/a")
+            ]
+        );
         assert_eq!(
             text.tooltip_lines,
             ["From (local): /home/local/a", "To (HomeAssistant): /srv/a"]
@@ -671,7 +706,13 @@ mod tests {
     fn approval_download_labels_remote_source_and_local_destination() {
         let request = preview("transfer_download", &["/srv/a", "/home/local/a"]);
         let text = approval_text(&request, "HomeAssistant");
-        assert_eq!(text.target, "/srv/a → /home/local/a");
+        assert_eq!(
+            text.targets,
+            [
+                target(Some("From"), "/srv/a"),
+                target(Some("To"), "/home/local/a")
+            ]
+        );
         assert_eq!(
             text.tooltip_lines,
             ["From (HomeAssistant): /srv/a", "To (local): /home/local/a"]
@@ -682,7 +723,13 @@ mod tests {
     fn approval_move_labels_both_paths() {
         let request = preview("fs_move", &["/srv/old", "/srv/new"]);
         let text = approval_text(&request, "HomeAssistant");
-        assert_eq!(text.target, "/srv/old → /srv/new");
+        assert_eq!(
+            text.targets,
+            [
+                target(Some("From"), "/srv/old"),
+                target(Some("To"), "/srv/new")
+            ]
+        );
         assert_eq!(text.tooltip_lines, ["From: /srv/old", "To: /srv/new"]);
     }
 
@@ -690,7 +737,7 @@ mod tests {
     fn approval_with_one_path_displays_that_path() {
         let request = preview("fs_read", &["/srv/data.toml"]);
         let text = approval_text(&request, "HomeAssistant");
-        assert_eq!(text.target, "/srv/data.toml");
+        assert_eq!(text.targets, [target(None, "/srv/data.toml")]);
         assert_eq!(text.tooltip_lines, ["/srv/data.toml"]);
     }
 
@@ -700,7 +747,7 @@ mod tests {
         let mut request = preview("exec_command", &["/srv/config"]);
         request.command = Some(command.into());
         let text = approval_text(&request, "HomeAssistant");
-        assert_eq!(text.target, "/srv/config");
+        assert_eq!(text.targets, [target(Some("In"), "/srv/config")]);
         assert_eq!(
             text.tooltip_lines,
             [command, "Working directory: /srv/config"]
@@ -718,14 +765,14 @@ mod tests {
         let escaped = r"/srv/\u{61c}\u{200e}\u{200f}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}\u{a}\u{d}\u{9}\u{9b}\u{2028}\u{2029}\\name";
         let request = preview("fs_write", &[path]);
         let text = approval_text(&request, "HomeAssistant");
-        assert_eq!(text.target, escaped);
+        assert_eq!(text.targets, [target(None, escaped)]);
         assert_eq!(text.tooltip_lines, [escaped]);
 
         let mut request = preview("exec_command", &[]);
         request.command = Some("echo ok\n\u{202e}echo second\x1b".into());
         let escaped = r"echo ok\u{a}\u{202e}echo second\u{1b}";
         let text = approval_text(&request, "HomeAssistant");
-        assert_eq!(text.target, "");
+        assert!(text.targets.is_empty());
         assert_eq!(text.tooltip_lines, [escaped]);
         assert_eq!(text.command.as_deref(), Some(escaped));
     }
@@ -736,7 +783,7 @@ mod tests {
         let remote = format!("/srv/{}last.tar", "backups/".repeat(400));
         let request = preview("transfer_upload", &[&local, &remote]);
         let text = approval_text(&request, "HomeAssistant");
-        assert!(text.target.ends_with('…'));
+        assert!(text.targets.iter().all(|line| line.value.ends_with('…')));
         assert_eq!(
             text.tooltip_lines,
             [

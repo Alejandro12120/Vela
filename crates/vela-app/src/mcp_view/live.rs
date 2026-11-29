@@ -33,9 +33,23 @@ pub(in crate::workspace) struct Live {
     filter: Filter,
     selected: Option<u64>,
     denial: Option<(u64, Entity<TextInput>, Option<FocusHandle>)>,
+    /// The request whose approval panel is on screen, for the click guard.
+    shown: Option<u64>,
+    /// Whether the grant buttons of `shown` respond yet.
+    armed: bool,
+    guard: Option<Task<()>>,
+    #[cfg(feature = "dev")]
+    hold_guard: bool,
     #[cfg(feature = "dev")]
     preview: Option<Vec<oneshot::Receiver<Answer>>>,
 }
+
+/// After a request appears or the shown request changes, the grant buttons
+/// ignore clicks for this long so a click aimed at something else, or at Deny,
+/// can’t approve by accident.
+const APPROVAL_GUARD: Duration = Duration::from_millis(700);
+
+gpui::actions!(mcp_approval, [DenyRequest]);
 
 impl Live {
     pub(in crate::workspace) fn stop(&mut self) -> impl Future<Output = ()> + use<> {
@@ -450,8 +464,16 @@ impl Workspace {
         {
             self.close_mcp_denial(window, cx);
         }
+        let hidden = !self.mcp_live.broker.state().config.enabled
+            || self.dialog.is_some()
+            || self.mcp.is_open();
+        self.sync_approval_guard(
+            (!hidden).then_some(self.mcp_live.selected).flatten(),
+            window,
+            cx,
+        );
         let state = self.mcp_live.broker.state();
-        if !state.config.enabled || self.dialog.is_some() || self.mcp.is_open() {
+        if hidden {
             return None;
         }
         let activity = self
@@ -498,6 +520,52 @@ impl Workspace {
         )
     }
 
+    /// Starts the click guard when a request becomes the visible one and
+    /// re-arms it when the shown request changes.
+    fn sync_approval_guard(
+        &mut self,
+        visible: Option<u64>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let live = &mut self.mcp_live;
+        if live.shown == visible {
+            return;
+        }
+        live.shown = visible;
+        live.armed = false;
+        live.guard = None;
+        let Some(id) = visible else {
+            return;
+        };
+        #[cfg(feature = "dev")]
+        if live.hold_guard {
+            return;
+        }
+        let executor = cx.background_executor().clone();
+        live.guard = Some(cx.spawn_in(window, async move |this, cx| {
+            executor.timer(APPROVAL_GUARD).await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                if this.mcp_live.shown == Some(id) {
+                    this.mcp_live.armed = true;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn deny_approval(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let reason = match &self.mcp_live.denial {
+            Some((current, input, _)) if *current == id => {
+                input.read(cx).value().chars().take(500).collect()
+            }
+            _ => String::new(),
+        };
+        self.mcp_live.broker.answer(id, Answer::Deny(reason));
+        self.close_mcp_denial(window, cx);
+        cx.notify();
+    }
+
     fn approval_popup(
         &self,
         queue: &[Arc<Approval>],
@@ -512,27 +580,90 @@ impl Workspace {
         let preview = &item.preview;
         let text = approval_text(preview, &item.server);
         let full_text: SharedString = text.tooltip_lines.join("\n").into();
-        let width = window.viewport_size().width.min(px(500.)) - px(24.);
+        let operation = operation_line(&preview.operation, preview.scope_parameter.as_deref());
+        let tone = if operation.danger {
+            theme.danger
+        } else {
+            theme.text
+        };
+        let width = window.viewport_size().width.min(px(600.)) - px(24.);
         let can_grant = (!preview.paths.is_empty() || preview.command.is_some())
             && !preview.operation.starts_with("Connect via SSH");
-        let decision = |label, action, variant| {
+        let armed = self.mcp_live.armed && self.mcp_live.shown == Some(id);
+        // Neutral buttons with an icon and a label: none is the default action.
+        let grant = |label: &'static str,
+                     action: &'static str,
+                     name: IconName,
+                     answer: fn() -> Answer,
+                     tooltip: &'static str| {
             let confirm = cx.listener(move |this, _, window, cx| {
-                this.mcp_live.broker.answer(
-                    id,
-                    match action {
-                        "mcp-session" => Answer::Session,
-                        "mcp-save" => Answer::Save,
-                        _ => Answer::Once,
-                    },
-                );
+                if !this.mcp_live.armed || this.mcp_live.shown != Some(id) {
+                    return;
+                }
+                this.mcp_live.broker.answer(id, answer());
                 this.close_mcp_denial(window, cx);
                 cx.notify();
             });
-            small_button(action, label, variant, theme, confirm)
+            let button = if armed {
+                icon_text_button(
+                    action,
+                    name,
+                    label,
+                    Variant::Secondary,
+                    None,
+                    theme,
+                    confirm,
+                )
+            } else {
+                // Dimmed and inert until the guard expires: no hover, no click.
+                div()
+                    .id(action)
+                    .role(gpui::Role::Button)
+                    .aria_description("Available in a moment")
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(6.))
+                    .px_2()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(theme.control_border)
+                    .bg(theme.panel)
+                    .text_color(theme.text)
+                    .font_weight(FontWeight::MEDIUM)
+                    .opacity(0.5)
+                    .child(icon(name).text_color(theme.text))
+                    .child(label)
+            };
+            button
+                .h(px(28.))
+                .text_size(px(12.))
                 .debug_selector(move || action.into())
+                .tooltip(move |_, cx| cx.new(|_| Tooltip(tooltip.into())).into())
         };
-        let deny_open = cx.listener(move |this, _, window, cx| {
+        let deny = icon_text_button(
+            "mcp-deny",
+            IconName::Close,
+            "Deny",
+            Variant::Secondary,
+            Some(theme.danger),
+            theme,
+            cx.listener(move |this, _, window, cx| this.deny_approval(id, window, cx)),
+        )
+        .h(px(28.))
+        .text_size(px(12.))
+        .debug_selector(|| "mcp-deny".into());
+        let toggle_reason = cx.listener(move |this, _, window, cx| {
+            let open = this
+                .mcp_live
+                .denial
+                .as_ref()
+                .is_some_and(|(current, _, _)| *current == id);
             this.close_mcp_denial(window, cx);
+            if open {
+                return;
+            }
             let previous = window.focused(cx);
             let input = cx.new(|cx| {
                 TextInput::new(
@@ -640,22 +771,60 @@ impl Workspace {
                 div()
                     .id(("mcp-approval-operation", id))
                     .debug_selector(|| "mcp-approval-operation".into())
-                    .font_family(crate::theme::monospace())
-                    .text_size(px(12.))
-                    .truncate()
-                    .when(!full_text.is_empty(), |row| {
-                        with_approval_tooltip(row, full_text.clone())
-                    })
-                    .child(if text.target.is_empty() {
-                        preview.operation.clone()
-                    } else {
-                        format!("{} · {}", preview.operation, text.target)
-                    }),
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .text_color(tone)
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(icon(operation_icon(operation.kind)).flex_none().text_color(tone))
+                    .child(div().min_w_0().flex_1().truncate().child(operation.text)),
             )
+            .when(!text.targets.is_empty(), |panel| {
+                panel.child(
+                    div()
+                        .id(("mcp-approval-target", id))
+                        .debug_selector(|| "mcp-approval-target".into())
+                        .flex()
+                        .flex_col()
+                        .when(!full_text.is_empty(), |row| {
+                            with_approval_tooltip(row, full_text.clone())
+                        })
+                        .children(text.targets.iter().map(|line| {
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .gap_2()
+                                .min_w_0()
+                                .text_size(px(12.))
+                                .when_some(line.label, |row, label| {
+                                    row.child(
+                                        div()
+                                            .flex_none()
+                                            .w(px(32.))
+                                            .text_color(theme.secondary_text)
+                                            .child(label),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .truncate()
+                                        .font_family(crate::theme::monospace())
+                                        .child(middle(&line.value, 64)),
+                                )
+                        })),
+                )
+            })
             .when(!preview.warnings.is_empty(), |panel| {
                 panel.child(div().flex().flex_wrap().gap_1().children(
                     preview.warnings.iter().take(8).map(|warning| {
-                        pill(warning_label(warning), theme.warning, theme.warning_bg)
+                        if warning.contains("ContainsSudo") {
+                            pill(warning_label(warning), theme.danger, theme.danger_bg)
+                        } else {
+                            pill(warning_label(warning), theme.warning, theme.warning_bg)
+                        }
                     }),
                 ))
             })
@@ -706,57 +875,68 @@ impl Workspace {
                             )),
                     ),
             )
+            .child(match self.mcp_live.denial.as_ref() {
+                Some((current, input, _)) if *current == id => div()
+                    .key_context("McpDenial")
+                    .on_action(cx.listener(move |this, _: &DenyRequest, window, cx| {
+                        this.deny_approval(id, window, cx)
+                    }))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(input.clone()))
+                    .child(reason_toggle("Remove Reason", theme, toggle_reason))
+                    .into_any_element(),
+                _ => reason_toggle("Add Reason…", theme, toggle_reason)
+                    .self_start()
+                    .ml(px(-6.))
+                    .into_any_element(),
+            })
             .child(
+                // Deny on the leading edge; the grants, which differ in
+                // lifetime, are grouped on the trailing edge. When they don't
+                // fit one row, the group wraps whole to a second row.
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap_1()
-                    .child(decision("Allow Once", "mcp-once", Variant::Primary))
-                    .when(can_grant, |actions| {
-                        actions
-                            .child(decision(
-                                "Allow This for 15 Min",
-                                "mcp-session",
-                                Variant::Secondary,
-                            ))
-                            .child(decision("Always Allow", "mcp-save", Variant::Secondary))
-                    })
-                    .child(danger_button("mcp-deny", "Deny", theme, deny_open).ml_auto()),
-            )
-            .when_some(
-                self.mcp_live
-                    .denial
-                    .as_ref()
-                    .filter(|(current, _, _)| *current == id),
-                |panel, (_, input, _)| {
-                    panel.child(
+                    .gap_x(px(12.))
+                    .gap_y(px(8.))
+                    .child(deny)
+                    .child(
                         div()
+                            .debug_selector(|| "mcp-approval-grants".into())
+                            .ml_auto()
                             .flex()
+                            .flex_wrap()
+                            .justify_end()
                             .items_center()
-                            .gap_2()
-                            .child(div().flex_1().min_w_0().child(input.clone()))
-                            .child(danger_button(
-                                "mcp-deny-send",
-                                "Send",
-                                theme,
-                                cx.listener(move |this, _, window, cx| {
-                                    let Some((current, input, _)) = &this.mcp_live.denial else {
-                                        return;
-                                    };
-                                    if *current == id {
-                                        this.mcp_live.broker.answer(
-                                            id,
-                                            Answer::Deny(
-                                                input.read(cx).value().chars().take(500).collect(),
-                                            ),
-                                        );
-                                        this.close_mcp_denial(window, cx);
-                                    }
-                                }),
+                            .gap(px(6.))
+                            .when(can_grant, |group| {
+                                group
+                                    .child(grant(
+                                        "Always Allow",
+                                        "mcp-save",
+                                        IconName::Pin,
+                                        || Answer::Save,
+                                        "Saves a rule for this exact operation in the server’s MCP settings.",
+                                    ))
+                                    .child(grant(
+                                        "Allow This for 15 Min",
+                                        "mcp-session",
+                                        IconName::Clock,
+                                        || Answer::Session,
+                                        "Allows this exact operation for 15 minutes.",
+                                    ))
+                            })
+                            .child(grant(
+                                "Allow Once",
+                                "mcp-once",
+                                IconName::Check,
+                                || Answer::Once,
+                                "Allows this call only.",
                             )),
-                    )
-                },
+                    ),
             )
             .into_any_element()
     }
@@ -1143,6 +1323,35 @@ fn pill(label: String, color: gpui::Rgba, background: gpui::Rgba) -> Div {
         .child(label)
 }
 
+/// A quiet text button for the optional denial reason.
+fn reason_toggle(
+    label: &'static str,
+    theme: Theme,
+    action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id("mcp-add-reason")
+        .debug_selector(|| "mcp-add-reason".into())
+        .role(gpui::Role::Button)
+        .aria_label(label)
+        .tab_index(0)
+        .flex_none()
+        .flex()
+        .items_center()
+        .h(px(24.))
+        .px(px(6.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .text_size(px(12.))
+        .text_color(theme.secondary_text)
+        .cursor_pointer()
+        .hover(move |style| style.text_color(theme.text).bg(theme.hover))
+        .focus_visible(move |style| style.border_color(theme.accent))
+        .on_click(action)
+        .child(label)
+}
+
 fn temporary_pill(count: usize, theme: Theme) -> Stateful<Div> {
     let label: SharedString = format!(
         "{count} temporary approval{} active",
@@ -1276,6 +1485,17 @@ fn warning_label(warning: &str) -> String {
 }
 
 #[test]
+fn long_paths_keep_their_start_and_end() {
+    assert_eq!(middle("/srv/short", 64), "/srv/short");
+    let path = format!("/home/{}final-name.tar.gz", "directory/".repeat(30));
+    let shown = middle(&path, 64);
+    assert_eq!(shown.chars().count(), 64);
+    assert!(shown.starts_with("/home/directory/"));
+    assert!(shown.ends_with("final-name.tar.gz"));
+    assert!(shown.contains('…'));
+}
+
+#[test]
 fn out_of_scope_warning_explains_an_empty_folder_scope() {
     use vela_mcp::path::{PathAccess, check_local_path, check_remote_path};
 
@@ -1332,6 +1552,20 @@ fn local_time(time: SystemTime) -> String {
     }
 }
 
+/// Keeps the start and the end of a long path, where the destination and the
+/// file name are, and elides the middle.
+fn middle(value: &str, max: usize) -> String {
+    let count = value.chars().count();
+    if count <= max {
+        return value.to_owned();
+    }
+    let tail = max * 11 / 20;
+    let head = max - tail - 1;
+    let start: String = value.chars().take(head).collect();
+    let end: String = value.chars().skip(count - tail).collect();
+    format!("{start}…{end}")
+}
+
 fn short(value: &str, max: usize) -> String {
     let mut chars = value.chars();
     let mut output: String = chars
@@ -1379,7 +1613,7 @@ impl Workspace {
         let mode = std::env::var("VELA_DEV_MCP_LIVE").unwrap_or_default();
         if !matches!(
             mode.as_str(),
-            "patch" | "exec" | "upload" | "conflict" | "activity"
+            "patch" | "exec" | "upload" | "guard" | "conflict" | "activity"
         ) || crate::dev::uses_default_config()
         {
             return false;
@@ -1413,7 +1647,10 @@ impl Workspace {
         }
         let mut pending = Vec::new();
         let now = SystemTime::now();
-        if mode == "upload" {
+        if mode == "guard" {
+            live.hold_guard = true;
+        }
+        if matches!(mode.as_str(), "upload" | "guard") {
             let paths: Vec<String> = vec![
                 "/home/alejandro/Documents/HomeAssistant/backups/2026-11-28/attachments/9e47c3a2d90e4e42a4639df1047ec8f7/nightly-backup/home-assistant-configuration.tar.gz".into(),
                 "/srv/homeassistant/imports/maintenance/2026-11-28/configuration/archive/awaiting-validation/nightly-backup/home-assistant-configuration.tar.gz".into(),
@@ -1625,6 +1862,12 @@ mod tests {
         }
     }
 
+    /// Lets the click guard of a freshly shown request expire.
+    fn arm(cx: &mut VisualTestContext) {
+        cx.executor().advance_clock(APPROVAL_GUARD);
+        cx.run_until_parked();
+    }
+
     /// Selectors are `&'static str`; leaking a few bytes in a test is harmless.
     fn leak(selector: String) -> &'static str {
         Box::leak(selector.into_boxed_str())
@@ -1735,7 +1978,7 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("mcp-approval").is_some());
         cx.update(|window, _| assert!(focus.is_focused(window)));
-        let operation = cx.debug_bounds("mcp-approval-operation").unwrap();
+        let operation = cx.debug_bounds("mcp-approval-target").unwrap();
         cx.simulate_mouse_move(operation.center(), None, Modifiers::none());
         cx.run_until_parked();
         cx.executor().advance_clock(Duration::from_secs(1));
@@ -1760,8 +2003,10 @@ mod tests {
         workspace.read_with(cx, |this, _| {
             assert_eq!(this.mcp_live.selected, Some(second_id))
         });
+        arm(cx);
         click("mcp-session", cx);
         assert!(matches!(second.try_recv(), Ok(Answer::Session)));
+        arm(cx);
         click("mcp-once", cx);
         assert!(matches!(first.try_recv(), Ok(Answer::Once)));
 
@@ -1770,9 +2015,10 @@ mod tests {
         workspace.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
         click("Next", cx);
+        arm(cx);
         click("mcp-save", cx);
         assert!(matches!(saved.try_recv(), Ok(Answer::Save)));
-        click("mcp-deny", cx);
+        click("mcp-add-reason", cx);
         workspace.update_in(cx, |this, window, cx| {
             this.mcp_live
                 .denial
@@ -1783,7 +2029,7 @@ mod tests {
                     input.set_value("Wait for maintenance", window, cx);
                 });
         });
-        click("mcp-deny-send", cx);
+        click("mcp-deny", cx);
         assert!(
             matches!(denied.try_recv(), Ok(Answer::Deny(reason)) if reason == "Wait for maintenance")
         );
@@ -1804,7 +2050,7 @@ mod tests {
         let mut request = preview(&broker, "/tmp/deny");
         workspace.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
-        let button = cx.debug_bounds("mcp-deny").unwrap().center();
+        let button = cx.debug_bounds("mcp-add-reason").unwrap().center();
         cx.simulate_mouse_down(button, gpui::MouseButton::Left, Modifiers::none());
         let previous = cx.update(|window, cx| window.focused(cx).unwrap());
         cx.simulate_mouse_up(button, gpui::MouseButton::Left, Modifiers::none());
@@ -1823,7 +2069,7 @@ mod tests {
         cx.run_until_parked();
         workspace.read_with(cx, |this, _| assert!(this.mcp_live.denial.is_none()));
         cx.update(|window, _| assert!(previous.is_focused(window)));
-        assert!(cx.debug_bounds("mcp-deny-send").is_none());
+        assert!(cx.debug_bounds("mcp-add-reason").is_some());
         assert!(cx.debug_bounds("mcp-approval").is_some());
         assert!(matches!(
             request.try_recv(),
@@ -1850,7 +2096,7 @@ mod tests {
         let queue = broker.state().pending();
         cx.run_until_parked();
         click("Next", cx);
-        click("mcp-deny", cx);
+        click("mcp-add-reason", cx);
         let input = workspace.update_in(cx, |this, window, cx| {
             let (id, input, _) = this.mcp_live.denial.as_ref().unwrap();
             assert_eq!(*id, queue[1].id);
@@ -1864,7 +2110,7 @@ mod tests {
             assert_eq!(this.mcp_live.selected, Some(queue[1].id));
             assert_eq!(input.read(cx).value(), "Wait");
         });
-        click("mcp-deny-send", cx);
+        click("mcp-deny", cx);
         assert!(matches!(second.try_recv(), Ok(Answer::Deny(reason)) if reason == "Wait"));
         assert!(matches!(
             third.try_recv(),
@@ -1874,6 +2120,156 @@ mod tests {
             assert_eq!(this.mcp_live.selected, Some(queue[2].id));
             assert!(this.mcp_live.denial.is_none());
         });
+    }
+
+    #[gpui::test]
+    fn grant_buttons_ignore_clicks_until_the_guard_expires_but_deny_does_not(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        server(dir.path());
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::new(None, None, None, window, cx));
+        cx.run_until_parked();
+        let broker = workspace.read_with(cx, |this, _| this.mcp_live.broker.clone());
+        broker.configure(fixture_config());
+        let mut first = preview(&broker, "/tmp/first");
+        let mut second = preview(&broker, "/tmp/second");
+        let mut third = preview(&broker, "/tmp/third");
+        workspace.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+
+        // A click on any grant right after the request appears does nothing.
+        for selector in ["mcp-once", "mcp-session", "mcp-save"] {
+            click(selector, cx);
+        }
+        assert!(matches!(
+            first.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        cx.executor()
+            .advance_clock(APPROVAL_GUARD - Duration::from_millis(1));
+        cx.run_until_parked();
+        click("mcp-once", cx);
+        assert!(matches!(
+            first.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        // Right at the deadline the same click approves.
+        cx.executor().advance_clock(Duration::from_millis(1));
+        cx.run_until_parked();
+        click("mcp-once", cx);
+        assert!(matches!(first.try_recv(), Ok(Answer::Once)));
+
+        // The next request starts guarded again.
+        click("mcp-once", cx);
+        assert!(matches!(
+            second.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        arm(cx);
+        // Switching with Next re-arms the guard for the request that comes into view.
+        click("Next", cx);
+        click("mcp-once", cx);
+        assert!(matches!(
+            third.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        arm(cx);
+        click("mcp-once", cx);
+        assert!(matches!(third.try_recv(), Ok(Answer::Once)));
+
+        // Deny answers at once, with no reason, while the guard is running.
+        click("mcp-deny", cx);
+        assert!(matches!(second.try_recv(), Ok(Answer::Deny(reason)) if reason.is_empty()));
+        assert!(broker.state().pending().is_empty());
+    }
+
+    #[gpui::test]
+    fn enter_outside_the_reason_field_approves_nothing_and_inside_it_denies(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        server(dir.path());
+        cx.update(crate::workspace::bind_keys);
+        cx.update(crate::components::text_input::bind_keys);
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::new(None, None, None, window, cx));
+        cx.run_until_parked();
+        let broker = workspace.read_with(cx, |this, _| this.mcp_live.broker.clone());
+        broker.configure(fixture_config());
+        let mut request = preview(&broker, "/tmp/enter");
+        workspace.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        arm(cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(matches!(
+            request.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+
+        click("mcp-add-reason", cx);
+        workspace.update_in(cx, |this, window, cx| {
+            this.mcp_live
+                .denial
+                .as_ref()
+                .unwrap()
+                .1
+                .update(cx, |input, cx| input.set_value("Not now", window, cx));
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(matches!(request.try_recv(), Ok(Answer::Deny(reason)) if reason == "Not now"));
+    }
+
+    #[gpui::test]
+    fn deny_sits_apart_on_the_leading_edge_and_grants_stay_grouped_when_wrapping(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        server(dir.path());
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::new(None, None, None, window, cx));
+        cx.run_until_parked();
+        let broker = workspace.read_with(cx, |this, _| this.mcp_live.broker.clone());
+        broker.configure(fixture_config());
+        let _request = preview(&broker, "/tmp/layout");
+        workspace.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let bounds = |selector, cx: &mut VisualTestContext| cx.debug_bounds(selector).unwrap();
+        let deny = bounds("mcp-deny", cx);
+        let group = bounds("mcp-approval-grants", cx);
+        let (save, session, once) = (
+            bounds("mcp-save", cx),
+            bounds("mcp-session", cx),
+            bounds("mcp-once", cx),
+        );
+        assert_eq!(deny.size.height, px(28.));
+        assert_eq!(once.size.height, px(28.));
+        assert!(group.left() - deny.right() >= px(12.), "{deny:?} {group:?}");
+        assert_eq!(deny.top(), save.top());
+        // Always Allow, Allow This for 15 Min and Allow Once, with Allow Once last.
+        assert!(save.right() + px(6.) <= session.left() + px(0.5));
+        assert!(session.right() + px(6.) <= once.left() + px(0.5));
+        let panel = bounds("mcp-approval", cx);
+        assert!(once.right() <= panel.right());
+
+        // In a narrow window the whole group moves to a second row, aligned to
+        // the trailing edge, and never shares a row with Deny.
+        cx.simulate_resize(gpui::size(px(420.), px(700.)));
+        workspace.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let (deny, group, once, panel) = (
+            bounds("mcp-deny", cx),
+            bounds("mcp-approval-grants", cx),
+            bounds("mcp-once", cx),
+            bounds("mcp-approval", cx),
+        );
+        assert!(group.top() >= deny.bottom(), "{deny:?} {group:?}");
+        assert!(once.right() <= panel.right());
+        assert!(panel.right() - once.right() < px(16.));
+        assert!(group.left() >= panel.left());
     }
 
     #[gpui::test]
@@ -1951,10 +2347,7 @@ mod tests {
                 .is_some()
         );
 
-        click(
-            Box::leak(format!("mcp-grant-revoke-{command}").into_boxed_str()),
-            cx,
-        );
+        click(leak(format!("mcp-grant-revoke-{command}")), cx);
         let now = SystemTime::now();
         assert_eq!(
             broker
@@ -1966,10 +2359,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [write]
         );
-        click(
-            Box::leak(format!("mcp-grant-revoke-{write}").into_boxed_str()),
-            cx,
-        );
+        click(leak(format!("mcp-grant-revoke-{write}")), cx);
         assert_eq!(broker.state().jit.active_count(SystemTime::now()), 0);
         assert!(cx.debug_bounds("mcp-temporary-approvals").is_none());
         assert!(cx.debug_bounds("mcp-temporary-count").is_none());

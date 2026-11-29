@@ -938,7 +938,7 @@ pub(crate) async fn upload(
         }
         SnapshotBody::File(file) => {
             let mut source = tokio::fs::File::from_std(file);
-            crate::sftp::write_file(&mut source, &mut destination, &|_| {}, cancel, false).await
+            crate::sftp::write_file(&mut source, &mut destination, &|_| {}, cancel).await
         }
     };
     let written = destination.metadata().await;

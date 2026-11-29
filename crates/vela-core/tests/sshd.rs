@@ -2016,3 +2016,357 @@ async fn remote_edit_watches_saves_and_preserves_the_remote_inode() {
     assert_eq!(index.get(&target).unwrap().state, State::Synced);
     disconnect(&session).await;
 }
+
+/// A userspace TCP proxy that adds one-way latency and an optional byte-rate
+/// cap per direction, to emulate a LAN or WAN without privileges.
+struct DelayProxy {
+    port: u16,
+}
+
+impl DelayProxy {
+    fn start(target: u16, one_way: Duration, bytes_per_second: Option<u64>) -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for client in listener.incoming().flatten() {
+                let Ok(server) = TcpStream::connect(("127.0.0.1", target)) else {
+                    continue;
+                };
+                for socket in [&client, &server] {
+                    let _ = socket.set_nodelay(true);
+                }
+                for (from, to) in [
+                    (client.try_clone().unwrap(), server.try_clone().unwrap()),
+                    (server, client),
+                ] {
+                    Self::pipe(from, to, one_way, bytes_per_second);
+                }
+            }
+        });
+        Self { port }
+    }
+
+    fn pipe(
+        mut from: TcpStream,
+        mut to: TcpStream,
+        one_way: Duration,
+        bytes_per_second: Option<u64>,
+    ) {
+        let (send, receive) = std::sync::mpsc::channel::<(Instant, Vec<u8>)>();
+        thread::spawn(move || {
+            let mut buffer = vec![0; 64 * 1024];
+            while let Ok(count) = io::Read::read(&mut from, &mut buffer) {
+                if count == 0
+                    || send
+                        .send((Instant::now() + one_way, buffer[..count].to_vec()))
+                        .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        thread::spawn(move || {
+            let mut budget = Instant::now();
+            while let Ok((due, bytes)) = receive.recv() {
+                if let Some(rate) = bytes_per_second {
+                    // Serialize the bytes at the capped rate. Deadlines accumulate,
+                    // so a late wake-up does not lower the rate.
+                    if budget + Duration::from_millis(2) < Instant::now() {
+                        budget = Instant::now();
+                    }
+                    budget += Duration::from_secs_f64(bytes.len() as f64 / rate as f64);
+                    thread::sleep(budget.saturating_duration_since(Instant::now()));
+                }
+                thread::sleep(due.saturating_duration_since(Instant::now()));
+                if io::Write::write_all(&mut to, &bytes).is_err() {
+                    break;
+                }
+            }
+            let _ = to.shutdown(std::net::Shutdown::Both);
+        });
+    }
+}
+
+fn bench_env<T: std::str::FromStr>(name: &str, default: T) -> T {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(default)
+}
+
+fn report_throughput(scenario: &str, operation: &str, bytes: u64, start: Instant) {
+    let seconds = start.elapsed().as_secs_f64();
+    eprintln!(
+        "bench {scenario} {operation} {:.2} MB/s ({bytes} bytes in {seconds:.2} s)",
+        bytes as f64 / seconds / 1e6
+    );
+}
+
+/// Run one queued transfer and verify that it completed.
+async fn timed_transfer(
+    scenario: &str,
+    operation: &str,
+    job: Job,
+    answers: &[Answer],
+    start: Instant,
+) {
+    let (summary, results) = collect(&job, answers).await;
+    assert_eq!(summary.status, Status::Completed, "{results:?}");
+    report_throughput(scenario, operation, summary.totals.bytes, start);
+}
+
+/// Throughput of the large-file transfer paths against the loopback fixture,
+/// optionally behind a latency and rate emulating proxy. Parameters:
+/// `VELA_BENCH_MIB` (file size, default 512), `VELA_BENCH_DIR` (a task-owned
+/// directory for the generated files, default inside the fixture) and
+/// `VELA_BENCH_SCENARIOS` (comma separated `name:rtt_us:mb_per_s`, with `0` for
+/// no rate cap; default `loopback:0:0,lan:300:117,wan:10000:117`).
+#[tokio::test]
+#[ignore = "throughput benchmark; see docs/PERFORMANCE.md"]
+async fn benchmark_large_file_throughput() {
+    let fixture = Fixture::start();
+    let client = client();
+    let mib: usize = bench_env("VELA_BENCH_MIB", 512);
+    let base = std::env::var_os("VELA_BENCH_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| fixture.path("bench"));
+    fs::create_dir_all(&base).unwrap();
+    let source = base.join("source.bin");
+    let mut block = vec![0; 1024 * 1024];
+    getrandom::fill(&mut block).unwrap();
+    let mut file = File::create(&source).unwrap();
+    for index in 0..mib {
+        // Vary the pattern per block while staying cheap to generate.
+        block[..8].copy_from_slice(&(index as u64).to_le_bytes());
+        io::Write::write_all(&mut file, &block).unwrap();
+    }
+    // A size that is not a multiple of any request size.
+    io::Write::write_all(&mut file, &block[..12_345]).unwrap();
+    drop((file, block));
+    let expected = sha256(&source);
+    let scenarios = std::env::var("VELA_BENCH_SCENARIOS")
+        .unwrap_or_else(|_| "loopback:0:0,lan:300:117,wan:10000:117".into());
+    for scenario in scenarios.split(',') {
+        let mut fields = scenario.split(':');
+        let name = fields.next().unwrap();
+        let rtt: u64 = fields.next().unwrap().parse().unwrap();
+        let rate: u64 = fields.next().unwrap().parse().unwrap();
+        let mut spec = fixture.spec("b.pub");
+        let _proxy = (rtt != 0 || rate != 0).then(|| {
+            let proxy = DelayProxy::start(
+                fixture.port,
+                Duration::from_micros(rtt / 2),
+                (rate != 0).then_some(rate * 1_000_000),
+            );
+            spec.port = proxy.port;
+            proxy
+        });
+        spec.server_id = Some("from".into());
+        let from = trust_first(&client, spec.clone()).await;
+        spec.server_id = Some("to".into());
+        let to = connect(&client, spec, unexpected).await.unwrap();
+        let remote = base.join(format!("{name}-remote"));
+        let local = base.join(format!("{name}-local"));
+        let relayed = base.join(format!("{name}-relay"));
+        for dir in [&remote, &local, &relayed] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let overwrite = [Answer {
+            choice: Choice::Overwrite,
+            apply_to_all: false,
+        }];
+
+        let start = Instant::now();
+        let job = enqueue(
+            &from,
+            Direction::Upload,
+            vec![source.clone()],
+            remote.clone(),
+        )
+        .await;
+        timed_transfer(name, "upload", job, &[], start).await;
+        assert_eq!(sha256(&remote.join("source.bin")), expected);
+
+        let start = Instant::now();
+        let job = enqueue(
+            &from,
+            Direction::Download,
+            vec![remote.join("source.bin")],
+            local.clone(),
+        )
+        .await;
+        timed_transfer(name, "download", job, &[], start).await;
+        assert_eq!(sha256(&local.join("source.bin")), expected);
+        fs::remove_file(local.join("source.bin")).unwrap();
+
+        let start = Instant::now();
+        let job = within(to.enqueue_relay(
+            from.clone(),
+            vec![remote.join("source.bin")],
+            relayed.clone(),
+        ))
+        .await;
+        timed_transfer(name, "relay", job, &[], start).await;
+        assert_eq!(sha256(&relayed.join("source.bin")), expected);
+
+        let start = Instant::now();
+        let job = enqueue(
+            &from,
+            Direction::Upload,
+            vec![source.clone()],
+            remote.clone(),
+        )
+        .await;
+        timed_transfer(name, "overwrite", job, &overwrite, start).await;
+        assert_eq!(sha256(&remote.join("source.bin")), expected);
+
+        for dir in [&remote, &local, &relayed] {
+            fs::remove_dir_all(dir).unwrap();
+        }
+        disconnect(&from).await;
+        disconnect(&to).await;
+    }
+    fs::remove_file(&source).unwrap();
+}
+
+/// Read-only download of an existing file from a real server, using the
+/// user's agent and known hosts. Set `VELA_BENCH_HOST`, `VELA_BENCH_USER`,
+/// `VELA_BENCH_IDENTITY` (public key file), `VELA_BENCH_REMOTE_FILE`,
+/// `VELA_BENCH_KNOWN_HOSTS` and `VELA_BENCH_DIR`; optionally
+/// `VELA_BENCH_PORT` and `VELA_BENCH_AGENT`. Nothing is written to the server.
+#[tokio::test]
+#[ignore = "downloads from a real server; see docs/PERFORMANCE.md"]
+async fn benchmark_external_download() {
+    let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is required"));
+    let mut spec = ConnectionSpec::new(
+        var("VELA_BENCH_HOST"),
+        bench_env("VELA_BENCH_PORT", 22),
+        var("VELA_BENCH_USER"),
+        Auth::Agent {
+            identity_pub: var("VELA_BENCH_IDENTITY").into(),
+            agent_socket: std::env::var_os("VELA_BENCH_AGENT").map(PathBuf::from),
+        },
+    );
+    spec.known_hosts = Some(var("VELA_BENCH_KNOWN_HOSTS").into());
+    let client = client();
+    let session = connect(&client, spec, |request| {
+        panic!("unexpected prompt: {:?}", request.kind)
+    })
+    .await
+    .unwrap();
+    let local = PathBuf::from(var("VELA_BENCH_DIR"));
+    fs::create_dir_all(&local).unwrap();
+    let start = Instant::now();
+    let job = enqueue(
+        &session,
+        Direction::Download,
+        vec![var("VELA_BENCH_REMOTE_FILE").into()],
+        local.clone(),
+    )
+    .await;
+    let (summary, results) = collect(&job, &[]).await;
+    assert_eq!(summary.status, Status::Completed, "{results:?}");
+    report_throughput("external", "download", summary.totals.bytes, start);
+    disconnect(&session).await;
+}
+
+fn patterned_file(path: &Path, size: usize, seed: usize) {
+    let bytes: Vec<u8> = (0..size)
+        .map(|offset| ((offset / 7 + offset / 4099 + seed) % 253) as u8)
+        .collect();
+    fs::write(path, bytes).unwrap();
+}
+
+/// Every large-file path against sizes around the 255 KiB request size of
+/// OpenSSH, the pipeline threshold and several windows.
+#[tokio::test]
+async fn large_file_paths_round_trip_at_request_boundaries() {
+    const REQUEST: usize = 255 * 1024;
+    let fixture = Fixture::start();
+    let client = client();
+    let (from, to) = relay_sessions(&fixture, &client).await;
+    let source = fixture.path("source");
+    fs::create_dir(&source).unwrap();
+    let sizes = [
+        0,
+        1,
+        100,
+        REQUEST - 1,
+        REQUEST,
+        REQUEST + 1,
+        256 * 1024,
+        512 * 1024 + 1,
+        3 * REQUEST + 12_345,
+        40 * REQUEST + 7,
+    ];
+    for (seed, size) in sizes.into_iter().enumerate() {
+        patterned_file(&source.join(format!("f{size}")), size, seed);
+    }
+    let same = |left: &Path, right: &Path| {
+        for size in sizes {
+            let name = format!("f{size}");
+            assert_eq!(
+                fs::metadata(left.join(&name)).unwrap().len(),
+                size as u64,
+                "{name}"
+            );
+            assert_eq!(
+                sha256(&left.join(&name)),
+                sha256(&right.join(&name)),
+                "{name}"
+            );
+        }
+    };
+    let remote = fixture.path("remote");
+    let local = fixture.path("local");
+    let relayed = fixture.path("relayed");
+    for dir in [&remote, &local, &relayed] {
+        fs::create_dir(dir).unwrap();
+    }
+
+    let job = enqueue(
+        &from,
+        Direction::Upload,
+        vec![source.clone()],
+        remote.clone(),
+    )
+    .await;
+    assert_eq!(collect(&job, &[]).await.0.status, Status::Completed);
+    same(&remote.join("source"), &source);
+
+    let job = enqueue(
+        &from,
+        Direction::Download,
+        vec![remote.join("source")],
+        local.clone(),
+    )
+    .await;
+    assert_eq!(collect(&job, &[]).await.0.status, Status::Completed);
+    same(&local.join("source"), &source);
+
+    let job =
+        within(to.enqueue_relay(from.clone(), vec![remote.join("source")], relayed.clone())).await;
+    assert_eq!(collect(&job, &[]).await.0.status, Status::Completed);
+    same(&relayed.join("source"), &source);
+
+    // In-place overwrite of every file with different content of other sizes.
+    for (seed, size) in sizes.into_iter().enumerate() {
+        patterned_file(&source.join(format!("f{size}")), size, seed + 100);
+    }
+    let job = enqueue(
+        &from,
+        Direction::Upload,
+        vec![source.clone()],
+        remote.clone(),
+    )
+    .await;
+    let overwrite = Answer {
+        choice: Choice::Overwrite,
+        apply_to_all: true,
+    };
+    let (summary, results) = collect(&job, &[overwrite]).await;
+    assert_eq!(summary.status, Status::Completed, "{results:?}");
+    same(&remote.join("source"), &source);
+    disconnect(&from).await;
+    disconnect(&to).await;
+}

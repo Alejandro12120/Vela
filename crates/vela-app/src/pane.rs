@@ -302,6 +302,7 @@ pub struct Pane {
     location: Option<LocationRequest>,
     operations: Option<Operations>,
     drop_target: Option<DropTarget>,
+    drop_decoration_state: Option<(bool, u64, u64)>,
     spring: Option<(Arc<Path>, Task<()>)>,
     dev_file_drag: Option<(PathBuf, PathBuf)>,
     finder: finder::PaneFinder,
@@ -362,6 +363,7 @@ impl Pane {
             location: None,
             operations: None,
             drop_target: None,
+            drop_decoration_state: None,
             spring: None,
             dev_file_drag,
             finder: finder::PaneFinder::default(),
@@ -378,6 +380,7 @@ impl Pane {
     pub fn set_left_picker(&mut self, picker: Entity<crate::left_pane::LeftPicker>) {
         self.left_picker = Some(picker);
         self.dev_file_drag = dev::file_drag(Side::Local);
+        self.drop_decoration_state = None;
     }
 
     pub fn set_left_waiting(&mut self, waiting: bool, cx: &mut Context<Self>) {
@@ -871,7 +874,6 @@ impl Pane {
             columns,
             active,
             now,
-            ref selected_paths,
         } = *style;
         let row = &self.tree.rows[index];
         let offset = px(row.depth.min(9) as f32 * 14.);
@@ -902,7 +904,7 @@ impl Pane {
             }
             _ => (None, false),
         };
-        let Some(entry) = row.entry() else {
+        let RowState::Entry(child) = &row.state else {
             let (text, color) = match &row.state {
                 RowState::Loading(_) => ("Loading…".into(), theme.secondary_text),
                 RowState::Error(_, error) => (format!("Couldn't read: {error}"), theme.danger),
@@ -923,16 +925,17 @@ impl Pane {
                 );
         };
 
+        let entry = &child.entry;
         let expanded = row.expanded;
         let expandable = entry.is_directory();
         let selected = self.tree.selected.contains(row.path());
         let path = row.path().clone();
-        let name = entry.name.to_string_lossy().into_owned();
+        let name = child.display_name.clone();
         let file_icon = match entry.kind {
             EntryKind::Directory if expanded || target_folder => IconName::FolderOpen,
             EntryKind::Directory => IconName::Folder,
             EntryKind::Symlink => IconName::Symlink,
-            _ if local::has_text_extension(Path::new(&entry.name)) => IconName::FileText,
+            _ if child.is_text => IconName::FileText,
             _ => IconName::File,
         };
         let disclosure = div().w(px(18.)).h_full().flex_none().flex().items_center();
@@ -971,13 +974,7 @@ impl Pane {
             .as_ref()
             .filter(|rename| rename.path == row.path().as_ref());
         let drag = if editing.is_none() {
-            self.drag(
-                row.path(),
-                selected_paths.clone(),
-                &name,
-                file_icon,
-                cx.entity_id(),
-            )
+            self.drag(row.path(), &name, file_icon, cx.entity_id())
         } else {
             None
         };
@@ -1034,7 +1031,7 @@ impl Pane {
                     ),
             )
             .when(editing.is_none(), |element| {
-                element.children(columns.metadata(entry, now, theme))
+                element.children(columns.metadata(child, now, theme))
             })
             .when_some(editing.and_then(|edit| edit.error), |element, error| {
                 element.child(
@@ -1099,6 +1096,10 @@ impl Pane {
     }
 
     fn update_drop_decoration(&mut self, active_drag: bool) {
+        let state = (active_drag, self.tree_revision, self.tree.version);
+        if self.drop_decoration_state.replace(state) == Some(state) {
+            return;
+        }
         if !active_drag {
             self.drop_target = None;
             self.spring = None;
@@ -1129,8 +1130,13 @@ impl Pane {
                 };
                 Some(index)
             };
-            self.drop_target =
-                drop_target::resolve(&self.tree.rows, root, hovered, &[source], true);
+            self.drop_target = drop_target::resolve(
+                &self.tree.rows,
+                root,
+                hovered,
+                std::iter::once(source.as_path()),
+                true,
+            );
         } else if let Some(drop) = &self.drop_target {
             // An asynchronous listing or spring expansion can change the visible block
             // while the pointer is stationary.
@@ -1229,7 +1235,6 @@ impl Render for Pane {
             columns,
             active,
             now: SystemTime::now().into(),
-            selected_paths: self.selected_paths(),
         };
         let list = uniform_list("rows", self.tree.rows.len(), move |range, _, cx| {
             entity.update(cx, |this, cx| {
@@ -1516,7 +1521,6 @@ struct RowStyle {
     columns: Columns,
     active: bool,
     now: file_metadata::CalendarDay,
-    selected_paths: Arc<[PathBuf]>,
 }
 
 impl Columns {
@@ -1554,20 +1558,25 @@ impl Columns {
 
     fn metadata(
         self,
-        entry: &vela_core::Entry,
+        child: &tree::ChildNode,
         now: file_metadata::CalendarDay,
         theme: Theme,
     ) -> impl Iterator<Item = Div> {
         static TABULAR: LazyLock<FontFeatures> =
             LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
         [
-            self.size.then(|| {
-                Self::size_cell(file_metadata::size(entry)).font_features(TABULAR.clone())
+            self.size
+                .then(|| Self::size_cell(child.size_text.clone()).font_features(TABULAR.clone())),
+            self.modified.then(|| {
+                Self::date_cell(
+                    child
+                        .mtime_parts
+                        .as_ref()
+                        .map_or_else(|| "—".into(), |date| date.text(now)),
+                )
             }),
-            self.modified
-                .then(|| Self::date_cell(file_metadata::modified(entry.mtime, now))),
             self.permissions.then(|| {
-                Self::mode_cell(file_metadata::permissions(entry))
+                Self::mode_cell(child.permissions_text.clone())
                     .font_family(crate::theme::monospace())
             }),
         ]

@@ -303,6 +303,42 @@ async fn trust_first(client: &Client, spec: ConnectionSpec) -> Session {
     session
 }
 
+#[tokio::test]
+async fn login_removes_askpass_socket_and_launcher_before_sftp_is_ready() {
+    let fixture = Fixture::start();
+    let record = fixture.path("askpass.paths");
+    let wrapper = fixture.path("askpass-wrapper");
+    let quote = vela_core::shell_quote;
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$VELA_ASKPASS_SOCK\" \"$SSH_ASKPASS\" > {}\nexec {} \"$@\"\n",
+            quote(record.to_str().unwrap()),
+            quote(env!("CARGO_BIN_EXE_vela-askpass")),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    let client = Client::new(wrapper).unwrap();
+    let mut askpass_paths = Vec::new();
+    let session = connect(&client, fixture.spec("b.pub"), |request| {
+        assert!(matches!(request.kind, askpass::Kind::HostKeyConfirm { .. }));
+        askpass_paths = fs::read_to_string(&record)
+            .unwrap()
+            .lines()
+            .map(PathBuf::from)
+            .collect();
+        assert_eq!(askpass_paths.len(), 2);
+        assert!(askpass_paths.iter().all(|path| path.exists()));
+        request.respond(Some("yes".into()));
+    })
+    .await
+    .unwrap();
+    assert_eq!(askpass_paths.len(), 2);
+    assert!(askpass_paths.iter().all(|path| !path.exists()));
+    disconnect(&session).await;
+}
+
 async fn disconnect(session: &Session) {
     timeout(SHORT_WAIT, session.disconnect())
         .await
@@ -1046,7 +1082,9 @@ async fn finder_staging_preserves_nested_files_mtimes_and_exact_names() {
         ),
     ] {
         assert_eq!(sha256(&staged), sha256(original));
-        assert_eq!(fs::metadata(staged).unwrap().modified().unwrap(), mtime);
+        let info = fs::metadata(staged).unwrap();
+        assert_eq!(info.modified().unwrap(), mtime);
+        assert_eq!(info.mode() & 0o777, 0o600);
     }
     for (directory, children) in [(&staging, 2), (&staged_root, 1), (&staged_nested, 1)] {
         assert_eq!(fs::read_dir(directory).unwrap().count(), children);
@@ -1127,6 +1165,9 @@ async fn recursive_queue_round_trip_preserves_content_modes_and_mtimes() {
     let (summary, results) = collect(&job, &[]).await;
     assert_eq!(summary.status, Status::Completed, "{results:?}");
     assert_eq!((summary.copied, summary.skipped), (5, 2));
+    let probe = fixture.path("umask-probe");
+    fs::write(&probe, b"").unwrap();
+    let umask = 0o666 & !(fs::metadata(&probe).unwrap().mode() & 0o777);
     let download = download.join("origen");
     for path in [&remote, &download] {
         assert!(path.join("anidada/vacía").is_dir());
@@ -1135,7 +1176,13 @@ async fn recursive_queue_round_trip_preserves_content_modes_and_mtimes() {
             assert_eq!(sha256(&file), sha256(&source.join(name)));
             let meta = fs::metadata(&file).unwrap();
             assert_eq!(meta.modified().unwrap(), mtime);
-            assert_eq!(meta.mode() & 0o777, 0o640 + index as u32);
+            let source_mode = 0o640 + index as u32;
+            let expected_mode = if path == &download {
+                ((source_mode & 0o755) & !umask) | 0o600
+            } else {
+                source_mode
+            };
+            assert_eq!(meta.mode() & 0o777, expected_mode);
         }
         let copy = path.join("archivo enlace");
         assert!(fs::symlink_metadata(&copy).unwrap().is_file());
@@ -1153,6 +1200,69 @@ async fn recursive_queue_round_trip_preserves_content_modes_and_mtimes() {
         sha256(&download.join("enlace remoto")),
         sha256(&source.join(FILES[0]))
     );
+    disconnect(&session).await;
+}
+
+#[tokio::test]
+async fn queued_pipelines_preserve_file_order_and_payload() {
+    let fixture = Fixture::start();
+    let client = client();
+    let session = trust_first(&client, fixture.spec("b.pub")).await;
+    let source = fixture.path("source");
+    let remote = fixture.path("remote");
+    let local = fixture.path("local");
+    fs::create_dir(&source).unwrap();
+    let names = ["a", "b", "large", "z"];
+    for (i, name) in names.iter().enumerate() {
+        let size = if *name == "large" { 1_003_123 } else { 8193 };
+        let bytes: Vec<_> = (0..size)
+            .map(|offset| ((offset / 113 + i) % 251) as u8)
+            .collect();
+        fs::write(source.join(name), bytes).unwrap();
+    }
+    for (direction, from, to) in [
+        (Direction::Upload, source.clone(), remote.clone()),
+        (Direction::Download, remote.join("source"), local.clone()),
+    ] {
+        let job = enqueue(&session, direction, vec![from], to.clone()).await;
+        let mut index = 0;
+        let mut active = None;
+        let mut bytes = 0;
+        loop {
+            match event(&job).await {
+                Event::File { index: next, path } => {
+                    assert!(active.is_none());
+                    assert_eq!(next, index + 1);
+                    assert_eq!(path.file_name().unwrap(), names[index]);
+                    active = Some(path);
+                    index = next;
+                }
+                Event::Progress { bytes: done } => {
+                    assert!(done >= bytes);
+                    bytes = done;
+                }
+                Event::Item {
+                    source,
+                    result: ItemResult::Copied,
+                    ..
+                } => {
+                    assert_eq!(active.take().unwrap(), source);
+                }
+                Event::Finished(summary) => {
+                    assert_eq!(summary.status, Status::Completed);
+                    assert_eq!(summary.copied, names.len());
+                    assert_eq!(bytes, summary.totals.bytes);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let copied = to.join("source");
+        assert_eq!(fs::read_dir(&copied).unwrap().count(), names.len());
+        for name in names {
+            assert_eq!(sha256(&copied.join(name)), sha256(&source.join(name)));
+        }
+    }
     disconnect(&session).await;
 }
 
@@ -1214,7 +1324,7 @@ async fn queued_conflicts_overwrite_skip_rename_apply_to_all_and_cancel() {
     );
 
     fs::write(&sources[0], b"old local file").unwrap();
-    fs::set_permissions(&sources[0], fs::Permissions::from_mode(0o604)).unwrap();
+    fs::set_permissions(&sources[0], fs::Permissions::from_mode(0o4604)).unwrap();
     let job = enqueue(&session, Direction::Download, vec![a], source).await;
     loop {
         if let Event::Conflict(request) = event(&job).await {
@@ -1233,7 +1343,7 @@ async fn queued_conflicts_overwrite_skip_rename_apply_to_all_and_cancel() {
     let (summary, results) = collect(&job, &[]).await;
     assert_eq!(summary.status, Status::Completed, "{results:?}");
     assert_eq!(fs::read(&sources[0]).unwrap(), b"new");
-    assert_eq!(fs::metadata(&sources[0]).unwrap().mode() & 0o777, 0o604);
+    assert_eq!(fs::metadata(&sources[0]).unwrap().mode() & 0o7777, 0o604);
     disconnect(&session).await;
 }
 

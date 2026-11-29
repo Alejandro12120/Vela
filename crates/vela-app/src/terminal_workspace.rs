@@ -99,12 +99,20 @@ impl Workspace {
         let Some(Connection::Connected { panes, session }) = self.connections.get_mut(id) else {
             return;
         };
+        let command = match run_script_command(&run.directory, &run.name, run.executable) {
+            Ok(command) => command,
+            Err(error) => {
+                panes
+                    .remote()
+                    .update(cx, |pane, cx| pane.report_error(error.to_string(), cx));
+                return;
+            }
+        };
         let terminal = Self::terminal_for(panes, id, window, cx);
         let runner = if run.executable { "" } else { "sh " };
         let view = terminal.read(cx);
         if view.idle() {
-            let command = run_script_command(&run.directory, &run.name, run.executable);
-            let args = session.terminal_command(&format!("export COLORTERM=truecolor; {command}"));
+            let args = session.terminal_command(&command);
             terminal.update(cx, |terminal, cx| terminal.start(args, window, cx));
         } else {
             let error = if view.alternate_screen() {
@@ -129,7 +137,7 @@ impl Workspace {
                 return;
             }
             let command = format!(
-                "cd {} && {runner}{}\r",
+                "cd -- {} && {runner}{}\r",
                 shell_quote(&run.directory),
                 shell_quote(&format!("./{}", run.name)),
             );

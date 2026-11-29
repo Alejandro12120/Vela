@@ -178,6 +178,8 @@ pub(super) struct SettingsPage {
     editor: Option<theme_editor::ThemeEditor>,
     glass_drag: Option<glass_settings::GlassDrag>,
     agent_probe: Option<AgentProbe>,
+    agent_probe_generation: u64,
+    is_bitwarden_agent: bool,
     agent_editing: bool,
     agent_input: Option<Entity<TextInput>>,
     picker_triggers: [FocusHandle; 3],
@@ -185,7 +187,9 @@ pub(super) struct SettingsPage {
     settings_viewport: Rc<Cell<Option<Bounds<Pixels>>>>,
     settings_menu: Option<SettingsMenu>,
     menu_generation: u64,
-    edit_copies: Option<(usize, u64)>,
+    edit_copies: Option<(usize, u64, bool)>,
+    editors: Option<Vec<(&'static str, PathBuf)>>,
+    editor_menu_pending: bool,
     pending_settings: Option<Settings>,
 }
 
@@ -205,6 +209,8 @@ impl SettingsPage {
             editor: None,
             glass_drag: None,
             agent_probe: None,
+            agent_probe_generation: 0,
+            is_bitwarden_agent: false,
             agent_editing: false,
             agent_input: None,
             picker_triggers: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
@@ -213,6 +219,8 @@ impl SettingsPage {
             settings_menu: None,
             menu_generation: 0,
             edit_copies: None,
+            editors: None,
+            editor_menu_pending: false,
             pending_settings: None,
         }
     }
@@ -261,10 +269,10 @@ impl Workspace {
         self.settings_page.previous_focus =
             Some(window.focused(cx).unwrap_or_else(|| self.focus.clone()));
         self.settings_page.focus.focus(window, cx);
-        crate::terminal::view::font_names(cx);
         self.settings_page.scroll = ScrollHandle::new();
         self.probe_agent(window, cx);
         self.scan_edit_copies(window, cx);
+        self.scan_editors(window, cx);
         if cx.reduce_motion() {
             self.settings_page.opening = false;
         } else {
@@ -286,10 +294,7 @@ impl Workspace {
     }
 
     fn scan_edit_copies(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Ok(root) = crate::dev::edit_root() else {
-            self.settings_page.edit_copies = Some((0, 0));
-            return;
-        };
+        let root = crate::dev::edit_root();
         let scan = cx.background_executor().spawn(async move {
             fn walk(dir: &std::path::Path, count: &mut usize, bytes: &mut u64) {
                 let Ok(entries) = std::fs::read_dir(dir) else {
@@ -313,8 +318,14 @@ impl Workspace {
                 }
             }
             let (mut count, mut bytes) = (0, 0);
-            walk(&root, &mut count, &mut bytes);
-            (count, bytes)
+            let root_exists = root.is_ok_and(|root| {
+                if !root.is_dir() {
+                    return false;
+                }
+                walk(&root, &mut count, &mut bytes);
+                true
+            });
+            (count, bytes, root_exists)
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = scan.await;
@@ -326,25 +337,57 @@ impl Workspace {
         .detach();
     }
 
+    fn scan_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_page.editors = None;
+        let generation = self.settings_page.transition_generation;
+        let roots = crate::dev::editor_roots();
+        let scan = cx
+            .background_executor()
+            .spawn(async move { installed_editors(&roots) });
+        cx.spawn_in(window, async move |this, cx| {
+            let editors = scan.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.settings_page.transition_generation == generation {
+                    this.settings_page.editors = Some(editors);
+                    if std::mem::take(&mut this.settings_page.editor_menu_pending) {
+                        this.open_settings_menu(Picker::Editor, window, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn empty_edit_copies(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_dialog(window, cx);
-        let Some(mut index) = self.edits.index.take() else {
-            return;
-        };
-        let targets: Vec<_> = index
-            .edits()
+        let rows: Vec<_> = self
+            .edits
+            .rows()
             .iter()
             .filter(|edit| {
                 edit.state == vela_core::edit::State::Synced
                     && !self.edits.has_active_session(&edit.target)
+                    && !self.edits.removing.contains(&edit.target)
             })
-            .map(|edit| edit.target.clone())
+            .cloned()
             .collect();
-        for target in targets {
-            let _ = index.remove(&target, false);
-        }
-        self.edits.index = Some(index);
-        self.scan_edit_copies(window, cx);
+        let targets = rows.iter().map(|row| row.target.clone()).collect();
+        let Some(clear) = self.edits.write(move |index| index.clear_synced(&targets)) else {
+            return;
+        };
+        self.edits
+            .removing
+            .extend(rows.iter().map(|row| row.target.clone()));
+        cx.spawn_in(window, async move |this, cx| {
+            let result = clear.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let _ = this.edits.apply_write(result);
+                this.finish_clear_edits(rows, window, cx);
+                this.scan_edit_copies(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn reveal_edit_copies(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -366,20 +409,36 @@ impl Workspace {
     }
 
     pub(super) fn probe_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_page.agent_probe_generation += 1;
+        let generation = self.settings_page.agent_probe_generation;
         let Some(path) = self.effective_socket().map(Path::to_owned) else {
             self.settings_page.agent_probe = Some(Err(AgentError::Unavailable));
+            self.settings_page.is_bitwarden_agent = false;
             return;
         };
         self.settings_page.agent_probe = None;
         let client = self.client.clone();
+        let socket = path.clone();
+        let check = cx
+            .background_executor()
+            .spawn(async move { vela_core::bitwarden_agent_sockets().contains(&socket) });
         cx.spawn_in(window, async move |this, cx| {
+            let is_bitwarden = check.await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                if this.settings_page.agent_probe_generation == generation {
+                    this.settings_page.is_bitwarden_agent = is_bitwarden;
+                    cx.notify();
+                }
+            });
             let result = match client {
                 Some(client) => client.list_agent_keys(path).await.map(|keys| keys.len()),
                 None => Err(AgentError::Unavailable),
             };
             let _ = this.update_in(cx, |this, _, cx| {
-                this.settings_page.agent_probe = Some(result);
-                cx.notify();
+                if this.settings_page.agent_probe_generation == generation {
+                    this.settings_page.agent_probe = Some(result);
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -439,11 +498,7 @@ impl Workspace {
     }
 
     fn agent_name(&self) -> &'static str {
-        let socket = self.effective_socket().unwrap_or(Path::new(""));
-        if vela_core::bitwarden_agent_sockets()
-            .iter()
-            .any(|path| path == socket)
-        {
+        if self.settings_page.is_bitwarden_agent {
             "Bitwarden"
         } else {
             "SSH Agent"
@@ -451,6 +506,7 @@ impl Workspace {
     }
 
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_page.editor_menu_pending = false;
         self.finish_glass_drag(window, cx);
         self.close_theme_editor(window, cx);
         self.close_settings_menu(false, window, cx);
@@ -576,6 +632,7 @@ impl Workspace {
                         view.update(cx, |view, cx| view.reload(settings.clone(), window, cx));
                     }
                 }
+                crate::terminal::view::cache_resolved_family(&settings, cx);
                 cx.set_global(settings);
                 cx.notify();
             });
@@ -656,22 +713,24 @@ impl Workspace {
             let result = save.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.settings_page.busy = false;
-                let glass_changed = cx.global_mut::<Appearance>().glass_preview.take().is_some();
-                if glass_changed {
-                    cx.refresh_windows();
-                }
+                let mut refresh = cx.global_mut::<Appearance>().glass_preview.take().is_some();
                 match result {
                     Ok(settings) => {
-                        if this.settings.appearance == settings.appearance {
+                        if this.settings.appearance == settings.appearance
+                            && cx.global::<Appearance>().settings != settings.appearance
+                        {
                             cx.global_mut::<Appearance>()
                                 .set_settings(settings.appearance.clone());
                             Appearance::update_native_appearance(cx);
+                            refresh = true;
                         }
-                        cx.refresh_windows();
                     }
                     Err(error) => {
                         this.settings_error = Some(format!("Couldn't save settings.toml: {error}"))
                     }
+                }
+                if refresh {
+                    cx.refresh_windows();
                 }
                 cx.notify();
                 if let Some(pending) = this.settings_page.pending_settings.take() {
@@ -849,14 +908,17 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let appearance = cx.global::<Appearance>();
-        self.settings_page
-            .themes
-            .retain(|id, _| appearance.themes.iter().any(|theme| &theme.id == id));
         for theme in &appearance.themes {
+            if !self.settings_page.themes.contains_key(&theme.id) {
+                self.settings_page
+                    .themes
+                    .insert(theme.id.clone(), ThemeCardFocus::new(cx));
+            }
+        }
+        if self.settings_page.themes.len() != appearance.themes.len() {
             self.settings_page
                 .themes
-                .entry(theme.id.clone())
-                .or_insert_with(|| ThemeCardFocus::new(cx));
+                .retain(|id, _| appearance.themes.iter().any(|theme| &theme.id == id));
         }
         let available = window.viewport_size().width.as_f32()
             - if self.sidebar_visible() {
@@ -1025,9 +1087,30 @@ impl Workspace {
                     .min_h_0()
                     .child({
                         let viewport = self.settings_page.settings_viewport.clone();
-                        canvas(move |rect, _, _| viewport.set(Some(rect)), |_, _, _, _| {})
-                            .absolute()
-                            .inset_0()
+                        let picker = self
+                            .settings_page
+                            .settings_menu
+                            .as_ref()
+                            .filter(|menu| !menu.closing)
+                            .map(|menu| menu.picker);
+                        let weak = cx.weak_entity();
+                        canvas(
+                            move |rect, _, cx| {
+                                if viewport.replace(Some(rect)) != Some(rect)
+                                    && let Some(picker) = picker
+                                {
+                                    let weak = weak.clone();
+                                    cx.defer(move |cx| {
+                                        let _ = weak.update(cx, |this, cx| {
+                                            this.update_settings_menu_placement(picker, cx);
+                                        });
+                                    });
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0()
                     })
                     .child(
                         div()
@@ -1447,9 +1530,11 @@ impl Workspace {
             Picker::Editor => {
                 let mut entries = vec![("System Default", PickerValue::Editor(None))];
                 entries.extend(
-                    installed_editors(&crate::dev::editor_roots())
-                        .into_iter()
-                        .map(|(name, path)| (name, PickerValue::Editor(Some(path)))),
+                    self.settings_page
+                        .editors
+                        .iter()
+                        .flatten()
+                        .map(|(name, path)| (*name, PickerValue::Editor(Some(path.clone())))),
                 );
                 if cfg!(target_os = "macos") {
                     entries.push(("Other Application…", PickerValue::OtherEditor));
@@ -1506,6 +1591,11 @@ impl Workspace {
     }
 
     fn open_settings_menu(&mut self, picker: Picker, window: &mut Window, cx: &mut Context<Self>) {
+        if picker == Picker::Editor && self.settings_page.editors.is_none() {
+            self.settings_page.editor_menu_pending = !self.settings_page.editor_menu_pending;
+            return;
+        }
+        self.settings_page.editor_menu_pending = false;
         if self
             .settings_page
             .settings_menu
@@ -1676,6 +1766,11 @@ impl Workspace {
             _ => "Automatic".into(),
         };
         let bounds = picker.bounds(&self.settings_page).clone();
+        let menu_open = self
+            .settings_page
+            .settings_menu
+            .as_ref()
+            .is_some_and(|menu| menu.picker == picker && !menu.closing);
         let weak = cx.weak_entity();
         let trigger = div()
             .id(picker.id())
@@ -1719,7 +1814,9 @@ impl Workspace {
             .child(
                 canvas(
                     move |rect, _, cx| {
-                        bounds.set(Some(rect));
+                        if bounds.replace(Some(rect)) == Some(rect) || !menu_open {
+                            return;
+                        }
                         let weak = weak.clone();
                         cx.defer(move |cx| {
                             let _ = weak.update(cx, |this, cx| {
@@ -1898,15 +1995,15 @@ impl Workspace {
         let copies = self.settings_page.edit_copies;
         let caption = match copies {
             None => "Calculating…".to_owned(),
-            Some((0, _)) => "No copies.".to_owned(),
-            Some((count, bytes)) => format!(
+            Some((0, _, _)) => "No copies.".to_owned(),
+            Some((count, bytes, _)) => format!(
                 "{} {} · {}. Copies with unuploaded changes are kept.",
                 count,
                 if count == 1 { "file" } else { "files" },
                 format_copies_size(bytes)
             ),
         };
-        let folder = crate::dev::edit_root().is_ok_and(|path| path.is_dir());
+        let folder = copies.is_some_and(|(_, _, folder)| folder);
         let copies_control = div()
             .flex()
             .items_center()
@@ -1951,10 +2048,9 @@ impl Workspace {
     }
 
     fn terminal_section(&self, theme: Theme, window: &Window, cx: &Context<Self>) -> Div {
-        let imported = cx
-            .try_global::<ImportedConfig>()
-            .cloned()
-            .unwrap_or_default();
+        static DEFAULT: std::sync::LazyLock<ImportedConfig> =
+            std::sync::LazyLock::new(ImportedConfig::default);
+        let imported = cx.try_global::<ImportedConfig>().unwrap_or(&DEFAULT);
         let has_palette = imported.has_palette();
         let source = self.settings.terminal_colors;
         let palette = terminal_palette(source, has_palette, imported.palette, theme.terminal);
@@ -2226,7 +2322,7 @@ impl Workspace {
                     "No supported configuration file found.".into()
                 }
             });
-        let family = imported.resolved_family(crate::terminal::view::cached_font_names(cx));
+        let family = crate::terminal::view::resolved_family(imported, cx);
 
         section("Terminal")
             .child(preview)

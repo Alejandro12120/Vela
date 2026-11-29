@@ -52,7 +52,7 @@ fn benchmark_perf_suite(cx: &mut gpui::TestAppContext) {
                         pane.drop_rows().as_ref(),
                         root,
                         Some(index),
-                        &dragged,
+                        dragged.iter().map(PathBuf::as_path),
                         false,
                     ));
                 }
@@ -62,7 +62,9 @@ fn benchmark_perf_suite(cx: &mut gpui::TestAppContext) {
                 #[allow(clippy::useless_conversion)]
                 let today = now.into();
                 for row in &pane.tree.rows {
-                    black_box(file_metadata::modified(row.entry().unwrap().mtime, today));
+                    if let RowState::Entry(child) = &row.state {
+                        black_box(child.mtime_parts.as_ref().map(|time| time.text(today)));
+                    }
                 }
                 report("modified_10000", start);
             }

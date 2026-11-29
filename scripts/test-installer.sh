@@ -348,6 +348,31 @@ EOF
     if key="$WRONG_PUBKEY" mock_install --prerelease >/dev/null 2>&1; then
         fail "Prerelease mode accepted a manifest signed by a different key."
     fi
+    for version in '../v0.9.9' 'v0.9.9?query' 'v0.9.9#fragment' 'v0.9.9{a,b}' 'v0.9.9 [1]'; do
+        if result="$(mock_install --version "$version" 2>&1)"; then
+            fail "Installer accepted an unsafe version."
+        fi
+        printf '%s\n' "$result" | grep -Fq "Invalid release version" \
+            || fail "Installer attempted to download an unsafe version."
+    done
+    if result="$(tag=v0.9.9 payload="$RC_DIST" key="$RC_PUB" mock_install --version 0.9.9 2>&1)"; then
+        fail "Installer accepted a signed manifest for a different explicit version."
+    fi
+    printf '%s\n' "$result" | grep -Fq "do not match the selected release" \
+        || fail "Installer did not verify the explicit release against the manifest."
+
+    BAD_URL_DIST="${TMP}/dist-bad-url"
+    mkdir "$BAD_URL_DIST"
+    sed '/"url":/s/\.tar\.gz"/.tar.gz#fragment"/g' "${RC_DIST}/manifest.json" \
+        > "${BAD_URL_DIST}/manifest.json"
+    ssh-keygen -Y sign -f "$RC_KEY" -n vela-release \
+        < "${BAD_URL_DIST}/manifest.json" > "${BAD_URL_DIST}/manifest.json.sshsig"
+    if result="$(tag="$RC_TAG" payload="$BAD_URL_DIST" key="$RC_PUB" mock_install --version "$RC_TAG" 2>&1)"; then
+        fail "Installer accepted an unsafe signed asset URL."
+    fi
+    printf '%s\n' "$result" | grep -Fq "Unexpected download URL in manifest.json" \
+        || fail "Installer attempted to download an unsafe asset URL."
+
     tag=v0.9.9 payload="$MOCK_DIST" key="$PUBKEY"
     result="$(mock_install --prerelease --version 0.9.9)"
     printf '%s\n' "$result" | grep -Fq "Vela 0.9.9 installed" \

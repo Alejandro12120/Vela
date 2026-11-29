@@ -8,7 +8,8 @@ use std::{
 use gpui::prelude::*;
 use gpui::{AnyElement, Div, ElementId, FontWeight, MouseButton, Task, anchored, deferred, point};
 use vela_core::edit::{
-    self, DirectoryWatch, Edit, Index, OpenRemote, Schedule, Snapshot, Stamp, State, Target, Upload,
+    self, DirectoryWatch, Edit, Index, IndexWriter, OpenRemote, Schedule, Snapshot, Stamp, State,
+    Target, Upload,
 };
 use vela_core::{Session, config::Server};
 
@@ -22,7 +23,12 @@ use crate::{
 
 #[derive(Default)]
 pub(super) struct Edits {
-    pub index: Option<Index>,
+    index: Option<IndexWriter>,
+    index_worker: Option<Task<Index>>,
+    rows: Vec<Edit>,
+    next_write: u64,
+    applied_write: u64,
+    pub(super) removing: HashSet<Target>,
     watch: Option<DirectoryWatch>,
     watch_task: Option<Task<()>>,
     activity: HashMap<Target, Activity>,
@@ -54,15 +60,17 @@ pub(super) enum EditDialog {
 }
 
 impl Edits {
-    pub fn shutdown(&mut self) -> Option<Index> {
+    pub fn shutdown(&mut self) -> Option<Task<Index>> {
         self.watch_task.take();
         self.watch.take();
         self.activity.clear();
-        self.index.take()
+        self.removing.clear();
+        self.index.take();
+        self.index_worker.take()
     }
 
     pub(super) fn rows(&self) -> &[Edit] {
-        self.index.as_ref().map_or(&[], Index::edits)
+        &self.rows
     }
 
     pub(super) fn has_active_session(&self, target: &Target) -> bool {
@@ -80,9 +88,34 @@ impl Edits {
     }
 
     fn row(&self, target: &Target) -> Option<&Edit> {
-        self.index.as_ref()?.get(target)
+        self.rows.iter().find(|edit| &edit.target == target)
+    }
+
+    pub(super) fn write<T, F>(
+        &mut self,
+        operation: F,
+    ) -> Option<impl Future<Output = IndexResult<T>> + use<T, F>>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Index) -> io::Result<T> + Send + 'static,
+    {
+        let index = self.index.as_ref()?;
+        self.next_write += 1;
+        let revision = self.next_write;
+        Some(index.submit(move |index| (revision, operation(index), index.edits().to_vec())))
+    }
+
+    pub(super) fn apply_write<T>(&mut self, result: IndexResult<T>) -> io::Result<T> {
+        let (revision, result, rows) = result?;
+        if revision > self.applied_write {
+            self.applied_write = revision;
+            self.rows = rows;
+        }
+        result
     }
 }
+
+type IndexResult<T> = io::Result<(u64, io::Result<T>, Vec<Edit>)>;
 
 impl Workspace {
     pub(super) fn load_edits(
@@ -92,7 +125,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match index {
-            Ok(index) => self.edits.index = Some(index),
+            Ok(index) => {
+                self.edits.rows = index.edits().to_vec();
+                let (writer, worker) = index.into_worker();
+                self.edits.index = Some(writer);
+                self.edits.index_worker = Some(cx.background_executor().spawn(worker));
+            }
             Err(error) => {
                 self.edits.error = Some(format!("Couldn't read the edit index: {error}"));
                 return;
@@ -198,7 +236,7 @@ impl Workspace {
     }
 
     pub(super) fn open_edit(&mut self, target: Target, window: &Window, cx: &mut Context<Self>) {
-        if self.quitting || self.edits.index.is_none() {
+        if self.quitting || self.edits.index.is_none() || self.edits.removing.contains(&target) {
             return;
         }
         let existing = self.edits.row(&target).cloned();
@@ -264,52 +302,61 @@ impl Workspace {
         let Some(session) = self.edit_session(&target) else {
             return;
         };
-        let Some(index) = &self.edits.index else {
+        if self.edits.index.is_none() {
             return;
-        };
-        let existing = index.get(&target).cloned();
+        }
+        let existing = self.edits.row(&target).cloned();
         if !activity(self, &target).schedule.begin(Instant::now(), true) {
             return;
         }
         let reopening = existing.is_some();
-        let directory = if !reopening {
-            match self.edits.index.as_ref().unwrap().directory(&target) {
-                Ok(directory) => Some(directory),
-                Err(error) => {
-                    activity(self, &target).schedule.finish();
-                    self.edit_error(&target, error, cx);
-                    return;
-                }
-            }
-        } else {
-            None
-        };
+        let directory = (!reopening).then(|| {
+            let target = target.clone();
+            self.edits
+                .index
+                .as_ref()
+                .unwrap()
+                .submit(move |index| index.directory(&target))
+        });
         self.edit_notice(&target, Some(Notice::Opening), cx);
         let key = target.clone();
         let download = cx.background_executor().spawn(async move {
-            let result = if let Some(mut row) = existing {
-                row.refresh(&session, remote).await.map(|baseline| {
-                    if let Some(baseline) = baseline {
-                        row.baseline = baseline;
-                    }
-                    row
-                })
+            if let Some(mut row) = existing {
+                let baseline = row.refresh(&session, remote).await?;
+                if let Some(baseline) = baseline {
+                    row.baseline = baseline;
+                }
+                Ok::<_, vela_core::Error>((row, None))
             } else {
-                remote
-                    .open(&session, key, directory.as_ref().unwrap().path())
-                    .await
-            };
-            (result, directory)
+                let directory = directory.unwrap().await??;
+                let row = remote.open(&session, key, directory.path()).await?;
+                Ok((row, Some(directory)))
+            }
         });
         cx.spawn_in(window, async move |this, cx| {
-            let (result, directory) = download.await;
+            let result = download.await;
+            let (row, saved) = match result {
+                Ok((row, directory)) => {
+                    let save = this
+                        .update(cx, |this, _| this.save_edit(row.clone(), directory))
+                        .ok()
+                        .flatten();
+                    (
+                        Ok(row),
+                        match save {
+                            Some(save) => Some(save.await),
+                            None => None,
+                        },
+                    )
+                }
+                Err(error) => (Err(error), None),
+            };
             let _ = this.update_in(cx, |this, window, cx| {
                 activity(this, &target).schedule.finish();
                 this.edit_notice(&target, None, cx);
-                match result {
-                    Ok(row) if this.save_edit(row.clone(), cx) => {
-                        if let Some(directory) = directory {
-                            let _ = directory.keep();
+                match row {
+                    Ok(row) if this.finish_edit_save(&target, saved, cx) => {
+                        if !reopening {
                             this.watch_edit(&row);
                         }
                         this.launch_edit(target.clone(), row.local_path, window, cx);
@@ -330,16 +377,34 @@ impl Workspace {
         .detach();
     }
 
-    fn save_edit(&mut self, row: Edit, cx: &mut Context<Self>) -> bool {
-        let target = row.target.clone();
-        match self.edits.index.as_mut().map(|index| index.put(row)) {
+    fn save_edit(
+        &mut self,
+        row: Edit,
+        directory: Option<tempfile::TempDir>,
+    ) -> Option<impl Future<Output = IndexResult<()>> + use<>> {
+        self.edits.write(move |index| {
+            index.put(row)?;
+            if let Some(directory) = directory {
+                let _ = directory.keep();
+            }
+            Ok(())
+        })
+    }
+
+    fn finish_edit_save(
+        &mut self,
+        target: &Target,
+        saved: Option<IndexResult<()>>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match saved.map(|result| self.edits.apply_write(result)) {
             Some(Ok(())) => {
                 self.clear_resolved_banner(&target.server_id);
                 cx.notify();
                 true
             }
             Some(Err(error)) => {
-                self.edit_error(&target, format!("Couldn't save edits.toml: {error}"), cx);
+                self.edit_error(target, format!("Couldn't save edits.toml: {error}"), cx);
                 false
             }
             None => false,
@@ -389,6 +454,9 @@ impl Workspace {
     }
 
     fn arm_edit_timer(&mut self, target: Target, window: &Window, cx: &mut Context<Self>) {
+        if self.edits.removing.contains(&target) {
+            return;
+        }
         let Some(delay) = activity(self, &target).schedule.delay(Instant::now()) else {
             return;
         };
@@ -420,6 +488,9 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        if self.edits.removing.contains(&target) {
+            return;
+        }
         let Some(row) = self.edits.row(&target).cloned() else {
             return;
         };
@@ -454,7 +525,18 @@ impl Workspace {
                     Err(error) => {
                         if row.state == State::Synced {
                             row.state = State::Pending;
-                            this.save_edit(row, cx);
+                            if let Some(save) = this.save_edit(row, None) {
+                                cx.spawn_in(window, async move |this, cx| {
+                                    let saved = save.await;
+                                    let _ = this.update_in(cx, |this, window, cx| {
+                                        this.finish_edit_save(&target, Some(saved), cx);
+                                        this.edit_error(&target, error, cx);
+                                        this.finish_edit_job(target, window, cx);
+                                    });
+                                })
+                                .detach();
+                                return;
+                            }
                         }
                         this.edit_error(&target, error, cx);
                     }
@@ -478,67 +560,111 @@ impl Workspace {
             return false;
         }
         let target = row.target.clone();
-        if row.state == State::Synced {
+        let pending = if row.state == State::Synced {
             row.state = State::Pending;
-            if !self.save_edit(row.clone(), cx) {
+            let Some(save) = self.save_edit(row.clone(), None) else {
                 return false;
-            }
-        }
-        let Some(session) = self.edit_session(&target) else {
-            dev::log(format_args!(
-                "edit pending offline {}",
-                target.remote_path.display()
-            ));
-            self.edit_notice(&target, Some(Notice::Pending), cx);
-            return false;
+            };
+            Some(save)
+        } else {
+            None
         };
-        self.edit_notice(&target, Some(Notice::Uploading), cx);
-        dev::log(format_args!(
-            "edit upload start {}",
-            target.remote_path.display()
-        ));
         cx.spawn_in(window, async move |this, cx| {
+            if let Some(save) = pending {
+                let saved = save.await;
+                let proceed = this
+                    .update_in(cx, |this, window, cx| {
+                        if this.finish_edit_save(&target, Some(saved), cx) {
+                            true
+                        } else {
+                            this.finish_edit_job(target.clone(), window, cx);
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if !proceed {
+                    return;
+                }
+            }
+            let session = this
+                .update_in(cx, |this, window, cx| {
+                    if this.quitting {
+                        return None;
+                    }
+                    let session = this.edit_session(&target);
+                    if session.is_some() {
+                        this.edit_notice(&target, Some(Notice::Uploading), cx);
+                        dev::log(format_args!(
+                            "edit upload start {}",
+                            target.remote_path.display()
+                        ));
+                    } else {
+                        dev::log(format_args!(
+                            "edit pending offline {}",
+                            target.remote_path.display()
+                        ));
+                        this.edit_notice(&target, Some(Notice::Pending), cx);
+                        this.finish_edit_job(target.clone(), window, cx);
+                    }
+                    session
+                })
+                .ok()
+                .flatten();
+            let Some(session) = session else { return };
             let result = row
                 .upload(&session, snapshot, expected.unwrap_or(row.baseline.remote))
                 .await;
+            let conflict = match result {
+                Ok(Upload::Synced(baseline)) => {
+                    dev::log(format_args!(
+                        "edit uploaded {} sha256={}",
+                        target.remote_path.display(),
+                        baseline.sha256
+                    ));
+                    row.baseline = baseline;
+                    row.state = State::Synced;
+                    None
+                }
+                Ok(Upload::Conflict(stamp)) => {
+                    dev::log(format_args!(
+                        "edit conflict {}",
+                        target.remote_path.display()
+                    ));
+                    row.state = State::Conflict;
+                    Some(stamp)
+                }
+                Err(error) => {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.edit_error(&target, error, cx);
+                        this.finish_edit_job(target, window, cx);
+                    });
+                    return;
+                }
+            };
+            let save = this
+                .update(cx, |this, _| this.save_edit(row, None))
+                .ok()
+                .flatten();
+            let saved = match save {
+                Some(save) => Some(save.await),
+                None => None,
+            };
             let _ = this.update_in(cx, |this, window, cx| {
-                match result {
-                    Ok(Upload::Synced(baseline)) => {
-                        dev::log(format_args!(
-                            "edit uploaded {} sha256={}",
-                            target.remote_path.display(),
-                            baseline.sha256
-                        ));
-                        row.baseline = baseline;
-                        row.state = State::Synced;
-                        if this.save_edit(row, cx) {
-                            this.edit_notice(
-                                &target,
-                                Some(Notice::Uploaded(SystemTime::now())),
+                if this.finish_edit_save(&target, saved, cx) {
+                    if let Some(stamp) = conflict {
+                        this.edit_notice(&target, None, cx);
+                        if this.dialog.is_none()
+                            && this.selected.as_deref() == Some(&target.server_id)
+                        {
+                            this.open_dialog(
+                                Dialog::Edit(EditDialog::Conflict(target.clone(), stamp)),
+                                window,
                                 cx,
                             );
                         }
+                    } else {
+                        this.edit_notice(&target, Some(Notice::Uploaded(SystemTime::now())), cx);
                     }
-                    Ok(Upload::Conflict(stamp)) => {
-                        dev::log(format_args!(
-                            "edit conflict {}",
-                            target.remote_path.display()
-                        ));
-                        row.state = State::Conflict;
-                        if this.save_edit(row, cx) {
-                            this.edit_notice(&target, None, cx);
-                            if this.dialog.is_none()
-                                && this.selected.as_deref() == Some(&target.server_id)
-                            {
-                                this.open_dialog(
-                                    Dialog::Edit(EditDialog::Conflict(target.clone(), stamp)),
-                                    window,
-                                    cx,
-                                );
-                            }
-                        }
-                    }
-                    Err(error) => this.edit_error(&target, error, cx),
                 }
                 this.finish_edit_job(target, window, cx);
             });
@@ -612,25 +738,62 @@ impl Workspace {
         let Some(row) = self.edits.row(&target).cloned() else {
             return;
         };
-        let task = activity(self, &target);
-        if task.schedule.busy() {
+        if self.edits.index.is_none()
+            || self.edits.removing.contains(&target)
+            || !activity(self, &target).schedule.begin(Instant::now(), true)
+        {
             return;
         }
-        let Some(index) = &mut self.edits.index else {
-            return;
-        };
-        match index.remove(&target, discard) {
-            Ok(true) => {
-                self.edits.activity.remove(&target);
-                self.clear_resolved_banner(&target.server_id);
-                if let Some(watcher) = &mut self.edits.watch {
-                    let _ = watcher.remove(&row.local_path);
+        self.edits.removing.insert(target.clone());
+        let key = target.clone();
+        let remove = self
+            .edits
+            .write(move |index| index.remove(&key, discard))
+            .unwrap();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = remove.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.edits.removing.remove(&target);
+                match this.edits.apply_write(result) {
+                    Ok(true) => this.edit_removed(&row),
+                    Ok(false) => {
+                        activity(this, &target).schedule.finish();
+                        this.edit_changed(target, window, cx);
+                    }
+                    Err(error) => {
+                        activity(this, &target).schedule.finish();
+                        this.edit_error(&target, error, cx);
+                        this.arm_edit_timer(target, window, cx);
+                    }
                 }
-            }
-            Ok(false) => self.edit_changed(target, window, cx),
-            Err(error) => self.edit_error(&target, error, cx),
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn edit_removed(&mut self, row: &Edit) {
+        self.edits.activity.remove(&row.target);
+        self.clear_resolved_banner(&row.target.server_id);
+        if let Some(watcher) = &mut self.edits.watch {
+            let _ = watcher.remove(&row.local_path);
         }
-        cx.notify();
+    }
+
+    pub(super) fn finish_clear_edits(
+        &mut self,
+        rows: Vec<Edit>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        for row in rows {
+            self.edits.removing.remove(&row.target);
+            if self.edits.row(&row.target).is_some() {
+                self.arm_edit_timer(row.target, window, cx);
+            } else {
+                self.edit_removed(&row);
+            }
+        }
     }
 
     pub(super) fn confirm_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {

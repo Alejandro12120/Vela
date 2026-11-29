@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, io};
 
-use gpui::{AppContext, DragMoveEvent, EntityId, Point, WeakEntity};
+use gpui::{AppContext, DragMoveEvent, EntityId, Point, SharedString, WeakEntity};
 use vela_core::transfer::{Direction, Spec};
 
 use super::*;
@@ -127,9 +127,43 @@ pub(super) struct Operations {
 pub(super) struct Drag {
     pub side: Side,
     pane: EntityId,
-    pub(super) paths: Arc<[PathBuf]>,
-    label: String,
+    pub(super) paths: DragPaths,
+    label: SharedString,
     icon: IconName,
+}
+
+#[derive(Clone)]
+pub(super) enum DragPaths {
+    Single(Arc<Path>),
+    Multi(Arc<[PathBuf]>),
+}
+
+impl DragPaths {
+    fn iter(&self) -> impl Iterator<Item = &Path> + Clone {
+        let (single, multi) = match self {
+            Self::Single(path) => (Some(path.as_ref()), &[][..]),
+            Self::Multi(paths) => (None, paths.as_ref()),
+        };
+        single.into_iter().chain(multi.iter().map(PathBuf::as_path))
+    }
+
+    pub(super) fn shared(&self) -> Arc<[PathBuf]> {
+        match self {
+            Self::Single(path) => Arc::from([path.to_path_buf()]),
+            Self::Multi(paths) => paths.clone(),
+        }
+    }
+}
+
+fn drag_selection(tree: &Tree, path: &Arc<Path>, name: &SharedString) -> (DragPaths, SharedString) {
+    if tree.selected.len() > 1 && tree.selected.contains(path) {
+        let selected = tree.selected_paths();
+        if selected.len() > 1 {
+            let label = format!("{} items", selected.len()).into();
+            return (DragPaths::Multi(selected), label);
+        }
+    }
+    (DragPaths::Single(path.clone()), name.clone())
 }
 
 pub(super) struct DragChip {
@@ -179,22 +213,12 @@ impl Pane {
     pub(super) fn drag(
         &self,
         path: &Arc<Path>,
-        selected: Arc<[PathBuf]>,
-        name: &str,
+        name: &SharedString,
         icon: IconName,
         pane: EntityId,
     ) -> Option<Drag> {
         self.operations.as_ref()?;
-        let paths = if self.tree.selected.contains(path) {
-            selected
-        } else {
-            Arc::from([path.to_path_buf()])
-        };
-        let label = if paths.len() == 1 {
-            name.to_owned()
-        } else {
-            format!("{} items", paths.len())
-        };
+        let (paths, label) = drag_selection(&self.tree, path, name);
         Some(Drag {
             side: self.source.side(),
             pane,
@@ -263,7 +287,7 @@ impl Pane {
                 &self.tree.rows,
                 self.root(),
                 hovered,
-                &drag.paths,
+                drag.paths.iter(),
                 drag.pane == cx.entity_id(),
             )
         } else {
@@ -317,7 +341,7 @@ impl Pane {
         let Some(target) = target.filter(|_| self.accepts_drag(drag, cx.entity_id())) else {
             return;
         };
-        let sources = drag.paths.to_vec();
+        let sources = drag.paths.iter().map(Path::to_path_buf).collect();
         let folder = target.folder;
         if drag.pane == cx.entity_id() {
             let move_files = MoveFiles { sources, folder };
@@ -491,15 +515,16 @@ impl Pane {
 
     /// The only selected row when it is a regular file.
     fn selected_file(&self) -> Option<&tree::Row> {
-        let mut rows = self
-            .tree
-            .rows
-            .iter()
-            .filter(|row| self.tree.selected.contains(row.path()));
-        let row = rows.next()?;
-        if rows.next().is_some() {
+        if self.tree.selected.len() != 1 {
             return None;
         }
+        let selected = |row: &&tree::Row| self.tree.selected.contains(row.path());
+        let row = self
+            .tree
+            .cursor_index()
+            .and_then(|index| self.tree.rows.get(index))
+            .filter(selected)
+            .or_else(|| self.tree.rows.iter().find(selected))?;
         row.entry()
             .is_some_and(|entry| entry.kind == EntryKind::File)
             .then_some(row)
@@ -552,7 +577,13 @@ impl Pane {
                     });
                     return;
                 }
-                let command = vela_core::run_script_command(directory, name, executable);
+                let command = match vela_core::run_script_command(directory, name, executable) {
+                    Ok(command) => command,
+                    Err(error) => {
+                        self.report_error(error.to_string(), cx);
+                        return;
+                    }
+                };
                 let args = session.terminal_command(&command);
                 let terminal = crate::external_terminal::ExternalTerminals::selected(cx).cloned();
                 executor
@@ -895,6 +926,33 @@ fn runnable(mode: Option<u32>, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drags_one_visible_item_by_name_when_another_selected_path_is_hidden() {
+        let root = PathBuf::from("/files");
+        let path: Arc<Path> = root.join("visible.txt").into();
+        let mut tree = Tree::new(root.clone(), false, Default::default());
+        tree.finish(
+            root.as_path().into(),
+            Ok(crate::tree::prepare(
+                &root,
+                vec![vela_core::Entry {
+                    name: "visible.txt".into(),
+                    kind: vela_core::EntryKind::File,
+                    symlink_target_kind: None,
+                    size: None,
+                    mtime: None,
+                    mode: None,
+                }],
+            )),
+        );
+        tree.selected.insert(path.clone());
+        tree.selected.insert(root.join(".hidden.txt").into());
+
+        let (paths, label) = drag_selection(&tree, &path, &"visible.txt".into());
+        assert_eq!(label, "visible.txt");
+        assert!(matches!(paths, DragPaths::Single(selected) if selected == path));
+    }
 
     #[test]
     fn runs_files_with_an_execute_bit_or_a_sh_name() {

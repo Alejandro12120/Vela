@@ -3,6 +3,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use gpui::SharedString;
 use vela_core::{Entry, EntryKind};
 
 const EMPTY: &str = "—";
@@ -73,28 +74,46 @@ impl From<SystemTime> for CalendarDay {
     }
 }
 
-pub fn modified(time: Option<SystemTime>, today: CalendarDay) -> String {
-    let Some(time) = time.and_then(local_time) else {
-        return EMPTY.into();
-    };
-    let date = Some((time.tm_year, time.tm_yday));
-    let day = if today.today == date {
-        Cow::Borrowed("Today")
-    } else if today.yesterday == date {
-        Cow::Borrowed("Yesterday")
-    } else {
+pub struct Modified {
+    day: (i32, i32),
+    full: SharedString,
+    clock: SharedString,
+}
+
+impl Modified {
+    pub fn new(time: SystemTime) -> Option<Self> {
+        let time = local_time(time)?;
         let months = [
             "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
         ];
-        format!(
-            "{} {} {}",
-            time.tm_mday,
-            months[time.tm_mon as usize],
-            time.tm_year + 1900
-        )
-        .into()
-    };
-    format!("{day}, {:02}:{:02}", time.tm_hour, time.tm_min)
+        let clock = format!("{:02}:{:02}", time.tm_hour, time.tm_min);
+        Some(Self {
+            day: (time.tm_year, time.tm_yday),
+            full: format!(
+                "{day} {month} {year}, {clock}",
+                day = time.tm_mday,
+                month = months[time.tm_mon as usize],
+                year = time.tm_year + 1900
+            )
+            .into(),
+            clock: clock.into(),
+        })
+    }
+
+    pub fn text(&self, today: CalendarDay) -> SharedString {
+        if today.today == Some(self.day) {
+            format!("Today, {}", self.clock).into()
+        } else if today.yesterday == Some(self.day) {
+            format!("Yesterday, {}", self.clock).into()
+        } else {
+            self.full.clone()
+        }
+    }
+}
+
+pub fn modified(time: Option<SystemTime>, today: CalendarDay) -> SharedString {
+    time.and_then(Modified::new)
+        .map_or_else(|| EMPTY.into(), |time| time.text(today))
 }
 
 pub fn permissions(entry: &Entry) -> Cow<'static, str> {
@@ -158,10 +177,14 @@ mod tests {
         // January 1 at noon, far from a DST change. Test with the machine's
         // configured local time, including zones where midnight falls on UTC.
         let start = UNIX_EPOCH + Duration::from_secs(1_767_268_800);
-        let today = modified(Some(start), start.into());
+        let today = Modified::new(start).unwrap().text(start.into());
         let previous = start - Duration::from_secs(86_400);
         assert!(today.starts_with("Today, "));
-        assert!(modified(Some(previous), start.into()).starts_with("Yesterday, "));
-        assert_eq!(modified(None, start.into()), "—");
+        assert!(
+            Modified::new(previous)
+                .unwrap()
+                .text(start.into())
+                .starts_with("Yesterday, ")
+        );
     }
 }

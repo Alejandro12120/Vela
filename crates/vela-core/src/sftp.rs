@@ -1,15 +1,18 @@
 use std::{
     ffi::OsString,
+    future::{Future, poll_fn},
     io,
     path::Component,
     path::Path,
     process::Stdio,
     sync::atomic::{AtomicBool, Ordering},
+    task::Poll,
     time::{Duration, SystemTime},
 };
 
 use futures_lite::StreamExt;
 use openssh_sftp_client::{Sftp, SftpOptions, error::SftpErrorKind, metadata::MetaData};
+use sha2::{Digest, Sha256};
 use tokio::{
     fs,
     io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
@@ -22,9 +25,44 @@ use crate::{
     ssh::{self, Master, Process},
 };
 
-const CHUNK_SIZE: usize = 64 * 1024;
+#[cfg(test)]
+pub(crate) mod tests;
+
+pub(crate) const CHUNK_SIZE: usize = 64 * 1024;
 const BULK_CHUNK_SIZE: usize = 3 * CHUNK_SIZE;
+pub(crate) const PIPELINE_THRESHOLD: u64 = 512 * 1024;
+const PIPELINE_WIDTH: usize = 4;
 pub(crate) const METADATA_CONCURRENCY: usize = 32;
+// Keep each batch bounded and collect results in input order.
+pub(crate) async fn join_batch<F: Future>(futures: impl IntoIterator<Item = F>) -> Vec<F::Output> {
+    let mut pending: Vec<_> = futures
+        .into_iter()
+        .map(|future| (Box::pin(future), None))
+        .collect();
+    poll_fn(|cx| {
+        let mut ready = true;
+        for (future, result) in &mut pending {
+            if result.is_none() {
+                match future.as_mut().poll(cx) {
+                    Poll::Ready(value) => *result = Some(value),
+                    Poll::Pending => ready = false,
+                }
+            }
+        }
+        if ready {
+            Poll::Ready(
+                pending
+                    .iter_mut()
+                    .map(|(_, result)| result.take().unwrap())
+                    .collect(),
+            )
+        } else {
+            Poll::Pending
+        }
+    })
+    .await
+}
+
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -75,8 +113,8 @@ pub(crate) async fn open(master: &Master) -> Result<(Sftp, Process), Error> {
     let mut process = Process::spawn(
         ssh::command(
             &master.spec,
-            &master.askpass,
-            &["-o", "ControlMaster=no", "-s"],
+            &master.control_dir,
+            &["-o", "ControlMaster=no", "-o", "BatchMode=yes", "-s"],
             &["sftp"],
         )
         .stdin(Stdio::piped())
@@ -123,6 +161,14 @@ fn listing_error(error: openssh_sftp_client::Error) -> Error {
 }
 
 pub(crate) async fn read_dir(sftp: &Sftp, path: &Path) -> Result<Vec<Entry>, Error> {
+    read_dir_with(sftp, path, |_| Ok(())).await
+}
+
+pub(crate) async fn read_dir_with(
+    sftp: &Sftp,
+    path: &Path,
+    mut visit: impl FnMut(&Entry) -> Result<(), Error>,
+) -> Result<Vec<Entry>, Error> {
     let dir = sftp.fs().open_dir(path).await.map_err(listing_error)?;
     let mut reader = std::pin::pin!(dir.read_dir());
     let mut entries = Vec::new();
@@ -135,7 +181,9 @@ pub(crate) async fn read_dir(sftp: &Sftp, path: &Path) -> Result<Vec<Entry>, Err
             {
                 return Err(Error::Sftp("Invalid filename in the remote listing".into()));
             }
-            entries.push(entry(name.as_os_str().to_owned(), item.metadata()));
+            let entry = entry(name.as_os_str().to_owned(), item.metadata());
+            visit(&entry)?;
+            entries.push(entry);
         }
     }
     Ok(entries)
@@ -229,7 +277,7 @@ pub(crate) async fn download(
     let source = sftp.open(remote).await?;
     check_cancel(cancel)?;
     let mut destination = fs::File::create(local).await?;
-    let result = read_file(source, &mut destination, progress, cancel, None).await;
+    let result = read_file(source, &mut destination, progress, cancel, None, None).await;
     drop(destination);
     if result.is_err() {
         fs::remove_file(local).await?;
@@ -266,6 +314,7 @@ pub(crate) async fn read_file(
     progress: &(dyn Fn(u64) + Send + Sync),
     cancel: &AtomicBool,
     budget: Option<(u64, u64)>,
+    mut hash: Option<&mut Sha256>,
 ) -> Result<(), Error> {
     check_cancel(cancel)?;
     let mut done = 0u64;
@@ -295,16 +344,29 @@ pub(crate) async fn read_file(
                     <= limit
             });
         let write = async {
-            for (index, part) in current.chunks(CHUNK_SIZE).enumerate() {
-                if index != 0 {
-                    check_cancel(cancel)?;
+            let allowed = budget.map_or(current.len(), |(start, limit)| {
+                limit
+                    .saturating_sub(start.saturating_add(done))
+                    .min(current.len() as u64) as usize
+            });
+            if allowed != 0 {
+                let bytes = &current[..allowed];
+                destination.write_all(bytes).await?;
+                if let Some(hash) = hash.as_deref_mut() {
+                    hash.update(bytes);
                 }
-                done = done.saturating_add(part.len() as u64);
-                if let Some((start, limit)) = budget {
-                    crate::transfer::check_size(start.saturating_add(done), limit)?;
-                }
-                destination.write_all(part).await?;
+                done = done.saturating_add(allowed as u64);
                 progress(done);
+            }
+            if let Some((start, limit)) = budget
+                && allowed != current.len()
+            {
+                crate::transfer::check_size(
+                    start
+                        .saturating_add(done)
+                        .saturating_add((current.len() - allowed) as u64),
+                    limit,
+                )?;
             }
             Ok::<_, Error>(())
         };
@@ -328,19 +390,20 @@ pub(crate) async fn read_file(
 }
 
 pub(crate) async fn relay_file(
-    mut source: openssh_sftp_client::file::File,
+    source: &mut openssh_sftp_client::file::File,
     destination: &mut openssh_sftp_client::file::File,
     progress: &(dyn Fn(u64) + Send + Sync),
     cancel: &AtomicBool,
 ) -> Result<(), Error> {
-    let mut done = 0;
-    let mut buffer = Default::default();
-    loop {
-        check_cancel(cancel)?;
-        let Some(mut chunk) = source.read(CHUNK_SIZE as u32, buffer).await? else {
-            break;
-        };
-        if chunk.is_empty() {
+    check_cancel(cancel)?;
+    let mut done = 0u64;
+    let mut offset = source.offset();
+    let mut spare = Default::default();
+    let mut chunk = source
+        .read(BULK_CHUNK_SIZE as u32, Default::default())
+        .await?;
+    while let Some(mut current) = chunk {
+        if current.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 "SFTP server returned an empty data packet",
@@ -348,18 +411,149 @@ pub(crate) async fn relay_file(
             .into());
         }
         check_cancel(cancel)?;
-        destination.write_all(&chunk).await?;
-        done += chunk.len() as u64;
-        progress(done);
+        offset = offset.saturating_add(current.len() as u64);
         // The client advances by the request size, even on a short read.
-        if source.offset() != done {
-            source.seek(io::SeekFrom::Start(done)).await?;
+        if source.offset() != offset {
+            source.seek(io::SeekFrom::Start(offset)).await?;
         }
-        chunk.clear();
-        buffer = chunk;
+        let (written, next) = tokio::join!(
+            destination.write_all(&current),
+            source.read(BULK_CHUNK_SIZE as u32, spare),
+        );
+        written?;
+        done += current.len() as u64;
+        progress(done);
+        check_cancel(cancel)?;
+        chunk = next?;
+        current.clear();
+        spare = current;
     }
+    check_cancel(cancel)
+}
+
+/// Each clone shares the open handle and keeps its own file offset.
+pub(crate) async fn read_staged(
+    source: openssh_sftp_client::file::File,
+    destination: &mut fs::File,
+    progress: &(dyn Fn(u64) + Send + Sync),
+    cancel: &AtomicBool,
+    budget: Option<(u64, u64)>,
+) -> Result<(), Error> {
+    let mut done = 0u64;
+    loop {
+        check_cancel(cancel)?;
+        let max_batch = (PIPELINE_WIDTH * BULK_CHUNK_SIZE) as u64;
+        // Request one byte beyond the remaining budget to distinguish EOF from overflow.
+        let batch_size = budget.map_or(max_batch, |(start, limit)| {
+            limit
+                .saturating_sub(start.saturating_add(done))
+                .saturating_add(1)
+                .min(max_batch)
+        }) as usize;
+        let reads = (0..batch_size).step_by(BULK_CHUNK_SIZE).map(|lane| {
+            let mut file = source.clone();
+            let offset = done.saturating_add(lane as u64);
+            let chunk_size = BULK_CHUNK_SIZE.min(batch_size - lane);
+            async move {
+                let mut bytes = Vec::new();
+                file.seek(io::SeekFrom::Start(offset)).await?;
+                let mut buffer = Default::default();
+                while bytes.len() < chunk_size {
+                    check_cancel(cancel)?;
+                    let remaining = chunk_size - bytes.len();
+                    let Some(mut chunk) = file.read(remaining as u32, buffer).await? else {
+                        break;
+                    };
+                    if chunk.is_empty() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "SFTP server returned an empty data packet",
+                        )
+                        .into());
+                    }
+                    bytes.extend_from_slice(&chunk);
+                    let next = offset + bytes.len() as u64;
+                    if file.offset() != next {
+                        file.seek(io::SeekFrom::Start(next)).await?;
+                    }
+                    chunk.clear();
+                    buffer = chunk;
+                }
+                Ok::<_, Error>((bytes, chunk_size))
+            }
+        });
+        let mut eof = false;
+        for result in join_batch(reads).await {
+            check_cancel(cancel)?;
+            let (bytes, chunk_size) = result?;
+            let allowed = budget.map_or(bytes.len(), |(start, limit)| {
+                limit
+                    .saturating_sub(start.saturating_add(done))
+                    .min(bytes.len() as u64) as usize
+            });
+            if allowed != 0 {
+                destination.write_all(&bytes[..allowed]).await?;
+                done += allowed as u64;
+                progress(done);
+            }
+            if let Some((start, _)) = budget
+                && allowed != bytes.len()
+            {
+                return Err(Error::SizeLimit(
+                    start
+                        .saturating_add(done)
+                        .saturating_add((bytes.len() - allowed) as u64),
+                ));
+            }
+            if bytes.len() < chunk_size {
+                eof = true;
+                break;
+            }
+        }
+        if eof {
+            break;
+        }
+    }
+    destination.flush().await?;
     source.close().await?;
     check_cancel(cancel)
+}
+
+pub(crate) async fn write_staged(
+    source: &mut fs::File,
+    destination: &openssh_sftp_client::file::File,
+    progress: &(dyn Fn(u64) + Send + Sync),
+    cancel: &AtomicBool,
+) -> Result<(), Error> {
+    let chunk_size = BULK_CHUNK_SIZE;
+    let batch_size = (chunk_size * PIPELINE_WIDTH) as u64;
+    let mut buffer = Vec::with_capacity(batch_size as usize);
+    let mut done = 0u64;
+    loop {
+        check_cancel(cancel)?;
+        buffer.clear();
+        (&mut *source)
+            .take(batch_size)
+            .read_to_end(&mut buffer)
+            .await?;
+        if buffer.is_empty() {
+            return Ok(());
+        }
+        check_cancel(cancel)?;
+        let writes = buffer.chunks(chunk_size).enumerate().map(|(i, bytes)| {
+            let mut file = destination.clone();
+            let offset = done + (i * chunk_size) as u64;
+            async move {
+                file.seek(io::SeekFrom::Start(offset)).await?;
+                file.write_all(bytes).await?;
+                Ok::<_, Error>(bytes.len() as u64)
+            }
+        });
+        for result in join_batch(writes).await {
+            done += result?;
+            progress(done);
+        }
+    }
 }
 
 pub(crate) async fn write_file(

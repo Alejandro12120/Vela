@@ -400,18 +400,18 @@ impl Pane {
         if drag.side != Side::Remote {
             return;
         }
-        let paths = &drag.paths;
-        if let Some(ready) = self.finder.ready.get(paths)
+        let paths = drag.paths.shared();
+        if let Some(ready) = self.finder.ready.get(&paths)
             && ready.urls.iter().all(|(path, _)| path.exists())
         {
             return;
         }
-        self.finder.ready.remove(paths);
+        self.finder.ready.remove(&paths);
         if self
             .finder
             .drag
             .as_ref()
-            .is_some_and(|(request, pending)| paths == pending && !request.cancelled.get())
+            .is_some_and(|(request, pending)| &paths == pending && !request.cancelled.get())
         {
             return;
         }
@@ -420,7 +420,7 @@ impl Pane {
         }
         let request = Rc::new(Request::default());
         self.finder.drag = Some((request.clone(), paths.clone()));
-        self.stage(paths.clone(), Purpose::Drag, request, window, cx);
+        self.stage(paths, Purpose::Drag, request, window, cx);
     }
 
     pub(super) fn finder_drag_payload(
@@ -429,9 +429,10 @@ impl Pane {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<ExternalDragPayload> {
+        let paths = drag.paths.shared();
         let entries = if drag.side == Side::Local {
-            local_urls(&drag.paths)
-        } else if let Some(ready) = self.finder.ready.get(&drag.paths) {
+            local_urls(&paths)
+        } else if let Some(ready) = self.finder.ready.get(&paths) {
             // A native drag can outlive the pane's cached view of this selection.
             let directories = &mut cx.global_mut::<FinderClipboard>().drag_directories;
             if !directories
@@ -443,8 +444,8 @@ impl Pane {
             ready.urls.clone()
         } else {
             let pending =
-                self.finder.drag.as_ref().is_some_and(|(request, paths)| {
-                    !request.cancelled.get() && paths == &drag.paths
+                self.finder.drag.as_ref().is_some_and(|(request, pending)| {
+                    !request.cancelled.get() && pending == &paths
                 });
             dev::log(format_args!(
                 "remote drag out: no payload (preparing={pending})"
@@ -665,7 +666,9 @@ impl Pane {
                         _ => None,
                     };
                     if queue
-                        .update(cx, |queue, cx| queue.stage_event(id, event, cx))
+                        .update_in(cx, |queue, window, cx| {
+                            queue.stage_event(id, event, window, cx)
+                        })
                         .is_err()
                     {
                         request.cancel();

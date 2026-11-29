@@ -566,7 +566,8 @@ impl Workspace {
             if let Some(client) = client {
                 client.shutdown().await;
             }
-            if let Some(mut index) = index {
+            if let Some(index) = index {
+                let mut index = index.await;
                 executor
                     .spawn(async move {
                         if let Err(error) = index.cleanup_synced() {
@@ -893,18 +894,23 @@ impl Workspace {
         let Some(reorder) = &mut self.reorder else {
             return;
         };
-        reorder.pointer_y = pointer_y;
-        let (pinned, unpinned) = sidebar::split(&self.servers);
-        let id = reorder.id.as_str();
-        let others = |group: &[&str]| group.iter().filter(|other| **other != id).count();
+        let previous = reorder.target;
+        let mut counts = [0, 0];
+        let mut grouped = false;
+        for server in &self.servers {
+            grouped |= server.pinned;
+            if server.id != reorder.id {
+                counts[usize::from(!server.pinned)] += 1;
+            }
+        }
         let centre = pointer_y - reorder.grab_offset_y + sidebar::ROW_H / 2.;
         // Moving to another group changes the layout the card is measured against,
         // so repeat until the slot agrees with the layout it produces.
         for _ in 0..3 {
             let target = sidebar::target_for(
-                others(&pinned),
-                others(&unpinned),
-                !pinned.is_empty(),
+                counts[0],
+                counts[1],
+                grouped,
                 reorder.target,
                 pointer_y,
                 centre,
@@ -914,7 +920,10 @@ impl Workspace {
             }
             reorder.target = target;
         }
-        cx.notify();
+        if (pointer_y - reorder.pointer_y).abs() >= 0.25 || reorder.target != previous {
+            reorder.pointer_y = pointer_y;
+            cx.notify();
+        }
     }
 
     /// Releases the card over the list: it moves to its target and is saved.
@@ -1277,7 +1286,7 @@ impl Workspace {
         let id = &server.id;
         let memory = self.pane_memory.entry(id.to_owned()).or_default().clone();
         let workspace = cx.weak_entity();
-        let picker = cx.new(|cx| LeftPicker::new(workspace, id.clone(), cx));
+        let picker = cx.new(|cx| LeftPicker::new(workspace, id.clone(), self, cx));
         let mut panes = Panes::new(
             session.clone(),
             picker,

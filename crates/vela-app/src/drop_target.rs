@@ -70,11 +70,11 @@ impl DropRow for RowInfo<'_> {
 
 /// `hovered` is the row under the pointer, or None below the rows.
 /// `same_pane` distinguishes a move from an opposite-pane copy.
-pub fn resolve(
+pub fn resolve<'a>(
     rows: &[impl DropRow],
     root: &Path,
     hovered: Option<usize>,
-    dragged: &[PathBuf],
+    mut dragged: impl Iterator<Item = &'a Path> + Clone,
     same_pane: bool,
 ) -> Option<DropTarget> {
     let folder = hovered.and_then(|index| {
@@ -100,10 +100,8 @@ pub fn resolve(
         },
     };
     if same_pane
-        && (dragged.iter().any(|path| target.folder.starts_with(path))
-            || dragged
-                .iter()
-                .all(|path| path.parent() == Some(&target.folder)))
+        && (dragged.clone().any(|path| target.folder.starts_with(path))
+            || dragged.all(|path| path.parent() == Some(&target.folder)))
     {
         return None;
     }
@@ -150,8 +148,13 @@ mod tests {
             is_dir,
             expanded,
         });
-        let dragged: Vec<_> = dragged.iter().map(PathBuf::from).collect();
-        resolve(&rows, Path::new("/root"), hovered, &dragged, same_pane)
+        resolve(
+            &rows,
+            Path::new("/root"),
+            hovered,
+            dragged.iter().map(Path::new),
+            same_pane,
+        )
     }
 
     fn folder(path: &str, row: usize, last: usize, expanded: bool) -> Option<DropTarget> {

@@ -59,6 +59,10 @@ Abre **Actions → Release → Run workflow** y elige la rama que quieres public
 
 Las firmas `.sig` (Ed25519 raw de 64 bytes) y `.sshsig` (OpenSSH SSHSIG, namespace `vela-release`) se generan a partir del mismo secreto `VELA_SIGNING_KEY`. Las claves públicas correspondientes están en [packaging/vela-release.pub](../packaging/vela-release.pub) y [packaging/vela-release-public.pem](../packaging/vela-release-public.pem).
 
+El canal estable instala versiones estables. Al desactivar **Include Prereleases**, Vela puede volver desde una versión preliminar a una versión estable anterior de la misma versión mayor, con un mínimo de `0.1.4`.
+
+Vela extrae el paquete firmado con un límite de 4096 entradas y 512 MiB de contenido. Los paquetes contienen archivos regulares y directorios con rutas relativas, y la extracción elimina los bits especiales de permisos. Las URLs de los artefactos de GitHub usan dos segmentos, el tag y el nombre del archivo. Al indicar una versión al instalador, el tag del manifiesto firmado debe coincidir con el solicitado.
+
 ### Verificar una descarga manualmente
 
 Con OpenSSH (funciona igual en macOS y Linux, usado por `install.sh`):

@@ -146,6 +146,9 @@ impl Workspace {
 
     fn update_glass_slider(&self, zone: Zone, value: u8, cx: &mut Context<Self>) {
         let mut glass = cx.global::<Appearance>().glass();
+        if zone.value(glass) == value {
+            return;
+        }
         zone.set(&mut glass, value);
         self.preview_glass(glass, cx);
     }

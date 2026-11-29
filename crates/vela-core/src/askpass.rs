@@ -3,11 +3,19 @@
 use std::{
     fs::{self, OpenOptions},
     io::{self, Read, Write},
-    os::unix::{fs::OpenOptionsExt, net::UnixStream as BlockingStream},
+    os::unix::{
+        fs::{OpenOptionsExt, PermissionsExt},
+        net::UnixStream as BlockingStream,
+    },
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
+use subtle::ConstantTimeEq;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{UnixListener, UnixStream},
@@ -17,7 +25,7 @@ use tokio::{
     time::{Instant, sleep_until, timeout},
 };
 
-use crate::ssh::control_dir;
+use crate::ssh::{Auth, control_dir};
 
 pub(crate) const PROMPT_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -69,27 +77,116 @@ impl Request {
     }
 }
 
-fn classify(prompt: &str) -> Kind {
-    if let Some(fingerprint) = prompt.lines().find_map(|line| {
-        line.split_once("key fingerprint is:")
-            .or_else(|| line.split_once("key fingerprint is "))
-            .map(|(_, value)| value.trim().trim_end_matches('.'))
-            .filter(|value| !value.is_empty())
-    }) {
-        Kind::HostKeyConfirm {
-            fingerprint: fingerprint.to_owned(),
+pub(crate) enum AuthContext {
+    Password,
+    Agent,
+    PrivateKey(PathBuf),
+}
+
+impl From<&Auth> for AuthContext {
+    fn from(auth: &Auth) -> Self {
+        match auth {
+            Auth::Password => Self::Password,
+            Auth::Agent { identity_pub, .. }
+                if identity_pub.extension().is_none_or(|ext| ext != "pub") =>
+            {
+                Self::PrivateKey(identity_pub.clone())
+            }
+            Auth::Agent { identity_pub, .. } => {
+                let sibling = identity_pub.with_extension("");
+                if sibling.is_file() {
+                    Self::PrivateKey(sibling)
+                } else {
+                    Self::Agent
+                }
+            }
         }
-    } else if prompt.starts_with("Enter passphrase for key ") {
-        Kind::Passphrase
-    } else if prompt
-        .trim_end()
-        .to_ascii_lowercase()
-        .ends_with("password:")
-    {
-        Kind::Password
-    } else {
-        Kind::Other
     }
+}
+
+struct PromptContext {
+    auth: AuthContext,
+    auth_started: AtomicBool,
+}
+
+impl PromptContext {
+    fn new(auth: AuthContext) -> Self {
+        Self {
+            auth,
+            auth_started: AtomicBool::new(false),
+        }
+    }
+
+    fn classify(&self, prompt: &str) -> Kind {
+        if !self.auth_started.load(Ordering::Acquire)
+            && let Some(fingerprint) = host_key_fingerprint(prompt)
+        {
+            return Kind::HostKeyConfirm {
+                fingerprint: fingerprint.to_owned(),
+            };
+        }
+        self.auth_started.store(true, Ordering::Release);
+        match &self.auth {
+            AuthContext::PrivateKey(path)
+                if prompt
+                    .strip_prefix("Enter passphrase for key '")
+                    .and_then(|prompt| prompt.strip_suffix("': "))
+                    .zip(path.to_str())
+                    .is_some_and(|(actual, expected)| actual == expected) =>
+            {
+                Kind::Passphrase
+            }
+            AuthContext::Password
+                if prompt
+                    .trim_end()
+                    .to_ascii_lowercase()
+                    .ends_with("password:") =>
+            {
+                Kind::Password
+            }
+            _ => Kind::Other,
+        }
+    }
+}
+
+fn host_key_fingerprint(prompt: &str) -> Option<&str> {
+    let mut lines = prompt.lines();
+    let first = lines.next()?.strip_prefix("The authenticity of host '")?;
+    let established = "' can't be established";
+    if let Some(first) = first.strip_suffix('.') {
+        if !first.ends_with(established) {
+            return None;
+        }
+    } else if !first.ends_with(established)
+        || lines.next()? != "but keys of different type are already known for this host."
+    {
+        return None;
+    }
+    let line = lines.next()?;
+    let (algorithm, fingerprint) = line
+        .split_once(" key fingerprint is: ")
+        .or_else(|| line.split_once(" key fingerprint is "))?;
+    let fingerprint = fingerprint.strip_suffix('.').unwrap_or(fingerprint);
+    if algorithm.is_empty()
+        || algorithm.chars().any(char::is_control)
+        || fingerprint.is_empty()
+        || !fingerprint
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b":+/=".contains(&byte))
+    {
+        return None;
+    }
+    let last = lines.next_back()?;
+    matches!(
+        last.trim_end(),
+        "Are you sure you want to continue connecting (yes/no/[fingerprint])?"
+            | "Are you sure you want to continue connecting (yes/no)?",
+    )
+    .then_some(fingerprint)
+}
+
+fn ct_eq(supplied: &[u8; 64], expected: &[u8]) -> bool {
+    bool::from(supplied.as_slice().ct_eq(expected))
 }
 
 pub(crate) struct Server {
@@ -107,6 +204,7 @@ impl Server {
         app: PathBuf,
         requests: async_channel::Sender<Request>,
         destination: String,
+        auth: AuthContext,
     ) -> io::Result<Self> {
         let directory = control_dir()?;
         let id = random_hex::<8>()?;
@@ -119,13 +217,14 @@ impl Server {
             task: None,
             activity: watch::Sender::new(PromptActivity::default()),
         };
-        server.listen(requests, destination)
+        server.listen(requests, destination, auth)
     }
 
     fn listen(
         mut self,
         requests: async_channel::Sender<Request>,
         destination: String,
+        auth: AuthContext,
     ) -> io::Result<Self> {
         // OpenSSH passes exactly one argument (the prompt). The launcher inserts
         // the app's subcommand and works with paths containing spaces.
@@ -136,6 +235,8 @@ impl Server {
             .open(&self.launcher)?
             .write_all(b"#!/bin/sh\nexec \"$VELA_ASKPASS_APP\" askpass \"$@\"\n")?;
         let listener = UnixListener::bind(&self.socket)?;
+        fs::set_permissions(&self.socket, fs::Permissions::from_mode(0o600))?;
+        let context = Arc::new(PromptContext::new(auth));
         let token = self.token.clone();
         let activity = self.activity.clone();
         self.task = Some(tokio::spawn(async move {
@@ -148,8 +249,9 @@ impl Server {
                         let requests = requests.clone();
                         let destination = destination.clone();
                         let activity = activity.clone();
+                        let context = context.clone();
                         handlers.spawn(async move {
-                            let _ = answer_prompt(stream, token, requests, destination, activity).await;
+                            let _ = answer_prompt(stream, token, requests, destination, activity, context).await;
                         });
                     }
                     _ = handlers.join_next(), if !handlers.is_empty() => {}
@@ -259,11 +361,13 @@ async fn answer_prompt(
     requests: async_channel::Sender<Request>,
     destination: String,
     activity: watch::Sender<PromptActivity>,
+    context: Arc<PromptContext>,
 ) -> io::Result<()> {
+    check_peer_uid(&stream, unsafe { libc::geteuid() })?;
     let request = timeout(IO_TIMEOUT, async {
         let mut supplied = [0; 64];
         stream.read_exact(&mut supplied).await?;
-        if supplied != token.as_bytes() {
+        if !ct_eq(&supplied, token.as_bytes()) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "Invalid askpass token",
@@ -279,7 +383,7 @@ async fn answer_prompt(
     let (reply, answer) = oneshot::channel();
     let request = Request {
         destination,
-        kind: classify(&prompt),
+        kind: context.classify(&prompt),
         hint: (!hint.is_empty()).then_some(hint),
         prompt,
         reply,
@@ -305,6 +409,17 @@ async fn answer_prompt(
         .map_err(io::Error::other)??;
     }
     Ok(())
+}
+
+fn check_peer_uid(stream: &UnixStream, uid: u32) -> io::Result<()> {
+    if stream.peer_cred()?.uid() == uid {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Invalid askpass peer UID",
+        ))
+    }
 }
 
 async fn read_field(stream: &mut UnixStream) -> io::Result<String> {
@@ -376,31 +491,131 @@ mod tests {
     use super::*;
 
     #[test]
-    fn prompt_classification() {
-        assert_eq!(classify("user@host's password: "), Kind::Password);
+    fn prompt_classification_checks_auth_mode_and_key_path() {
+        let prompt = "Enter passphrase for key '/tmp/c': ";
+        for auth in [AuthContext::Password, AuthContext::Agent] {
+            assert_eq!(PromptContext::new(auth).classify(prompt), Kind::Other);
+        }
+        let key = PromptContext::new(AuthContext::PrivateKey("/tmp/c".into()));
+        assert_eq!(key.classify(prompt), Kind::Passphrase);
         assert_eq!(
-            classify("Enter passphrase for key '/tmp/c': "),
+            key.classify("Enter passphrase for key '/tmp/d': "),
+            Kind::Other
+        );
+        assert_eq!(
+            key.classify("Enter passphrase for key '/tmp/c': extra"),
+            Kind::Other
+        );
+        let password = PromptContext::new(AuthContext::Password);
+        assert_eq!(password.classify("user@host's password: "), Kind::Password);
+        assert_eq!(password.classify("Verification code: "), Kind::Other);
+    }
+
+    #[test]
+    fn host_confirmation_requires_the_full_prompt_before_authentication() {
+        let host_key = concat!(
+            "The authenticity of host 'example (192.0.2.1)' can't be established.\n",
+            "ED25519 key fingerprint is: SHA256:abcdefgh\n",
+            "This key is not known by any other names.\n",
+            "Are you sure you want to continue connecting (yes/no/[fingerprint])? ",
+        );
+        for auth in [AuthContext::Password, AuthContext::Agent] {
+            let context = PromptContext::new(auth);
+            assert_eq!(
+                context.classify(host_key),
+                Kind::HostKeyConfirm {
+                    fingerprint: "SHA256:abcdefgh".into()
+                },
+            );
+            assert_eq!(
+                context.classify("ED25519 key fingerprint is SHA256:abcdefgh"),
+                Kind::Other
+            );
+            assert_eq!(context.classify(host_key), Kind::Other);
+        }
+    }
+
+    #[test]
+    fn token_comparison_checks_every_byte_and_length() {
+        let token = [b'a'; 64];
+        assert!(ct_eq(&token, &token));
+        for index in [0, 31, 63] {
+            let mut wrong = token;
+            wrong[index] ^= 1;
+            assert!(!ct_eq(&wrong, &token));
+        }
+        assert!(!ct_eq(&token, &token[..63]));
+    }
+
+    #[test]
+    fn pub_key_with_sibling_private_key_allows_matching_passphrase_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let pub_only = dir.path().join("agent_only.pub");
+        fs::write(&pub_only, "ssh-ed25519 AAAA").unwrap();
+        let auth = Auth::Agent {
+            identity_pub: pub_only,
+            agent_socket: None,
+        };
+        assert_eq!(
+            PromptContext::new(AuthContext::from(&auth)).classify(&format!(
+                "Enter passphrase for key '{}': ",
+                dir.path().join("agent_only").display()
+            )),
+            Kind::Other
+        );
+
+        let private = dir.path().join("id_ed25519");
+        let public = dir.path().join("id_ed25519.pub");
+        fs::write(&private, "private").unwrap();
+        fs::write(&public, "ssh-ed25519 AAAA").unwrap();
+        let auth = Auth::Agent {
+            identity_pub: public,
+            agent_socket: None,
+        };
+        let context = PromptContext::new(AuthContext::from(&auth));
+        assert_eq!(
+            context.classify(&format!(
+                "Enter passphrase for key '{}': ",
+                private.display()
+            )),
             Kind::Passphrase
         );
         assert_eq!(
-            classify("ED25519 key fingerprint is: SHA256:abcdefgh\nContinue?"),
-            Kind::HostKeyConfirm {
-                fingerprint: "SHA256:abcdefgh".into(),
-            }
+            context.classify("Enter passphrase for key '/other/key': "),
+            Kind::Other
         );
+    }
+
+    #[tokio::test]
+    async fn peer_uid_must_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("peer.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let (_client, accepted) = tokio::join!(UnixStream::connect(&socket), listener.accept());
+        let _client = _client.unwrap();
+        let (stream, _) = accepted.unwrap();
+        let uid = unsafe { libc::geteuid() };
+        assert!(check_peer_uid(&stream, uid).is_ok());
         assert_eq!(
-            classify("ED25519 key fingerprint is SHA256:abcdefgh.\nContinue?"),
-            Kind::HostKeyConfirm {
-                fingerprint: "SHA256:abcdefgh".into(),
-            }
+            check_peer_uid(&stream, uid ^ 1).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
         );
-        assert_eq!(classify("Verification code: "), Kind::Other);
     }
 
     #[tokio::test]
     async fn rejects_incorrect_token_without_forwarding_a_prompt() {
         let (send, requests) = async_channel::bounded(1);
-        let server = Server::start(PathBuf::from("/unused"), send, "test".into()).unwrap();
+        let server = Server::start(
+            PathBuf::from("/unused"),
+            send,
+            "test".into(),
+            AuthContext::Password,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::metadata(&server.socket).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         timeout(IO_TIMEOUT, async {
             let mut stream = UnixStream::connect(&server.socket).await.unwrap();
             let mut wrong_token = server.token.clone().into_bytes();

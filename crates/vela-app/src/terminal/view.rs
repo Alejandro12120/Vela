@@ -1,6 +1,6 @@
 // Adapted from Zed crates/terminal_view/src/terminal_view.rs (v1.27.0), GPL-3.0-or-later.
 
-use std::{borrow::Cow, ffi::OsString, ops::Range};
+use std::{borrow::Cow, cell::RefCell, ffi::OsString, ops::Range, rc::Rc};
 
 use alacritty_terminal::{
     grid::{Dimensions, Scroll},
@@ -26,7 +26,7 @@ use super::{
     GridSize, Terminal,
     colors::{Palette, terminal_palette},
     copy_on_select,
-    element::{Geometry, ShapeCache, Surface},
+    element::{Frame, Geometry, ShapeCache, Surface},
     font_size,
     imported::{ImportedConfig, OptionAsAlt},
     keys, mouse,
@@ -93,13 +93,15 @@ pub(super) struct Marked {
 pub struct TerminalView {
     pub(super) terminal: Option<Terminal>,
     pub(super) settings: ImportedConfig,
+    config: ImportedConfig,
     pub(super) palette: Palette,
     color_source: TerminalColorSource,
     imported_size: f32,
     pub(super) focus: FocusHandle,
     pub(super) fonts: [Font; 4],
     pub(super) geometry: Option<Geometry>,
-    pub(super) shaped: ShapeCache,
+    pub(super) shaped: Rc<RefCell<ShapeCache>>,
+    pub(super) frame: Frame,
     pub(super) ime_bounds: Option<Bounds<Pixels>>,
     pub(super) last_logged_size: Option<GridSize>,
     pub(super) marked: Option<Marked>,
@@ -125,16 +127,27 @@ impl TerminalView {
         font_size::ensure(cx);
         cx.observe_global::<font_size::FontSize>(|view, cx| view.apply_font_size(cx))
             .detach();
+        cx.observe_global::<FontNames>(|view, cx| {
+            view.set_settings(view.config.clone(), cx);
+            cx.notify();
+        })
+        .detach();
+        let config = cx
+            .try_global::<ImportedConfig>()
+            .cloned()
+            .unwrap_or_default();
         let mut view = Self {
             terminal: None,
-            settings: ImportedConfig::default(),
+            settings: config.clone(),
+            config: config.clone(),
             palette: Palette::default(),
             color_source: TerminalColorSource::default(),
-            imported_size: ImportedConfig::default().size,
+            imported_size: config.size,
             focus: cx.focus_handle(),
             fonts: std::array::from_fn(|_| font(crate::theme::monospace())),
             geometry: None,
-            shaped: ShapeCache::new(),
+            shaped: Rc::default(),
+            frame: Frame::default(),
             ime_bounds: None,
             last_logged_size: None,
             marked: None,
@@ -152,7 +165,7 @@ impl TerminalView {
             mouse_press: None,
             last_report: None,
         };
-        view.set_settings(ImportedConfig::default(), cx);
+        view.set_settings(config, cx);
         view
     }
 
@@ -194,7 +207,7 @@ impl TerminalView {
         self.startup.take();
         self.ready_to_spawn.take();
         self.redraw.take();
-        self.shaped.clear();
+        self.shaped.borrow_mut().clear();
         self.drop_terminal(cx)
     }
 
@@ -252,8 +265,12 @@ impl TerminalView {
                 }
             }));
         }
-        if let Some(config) = cx.try_global::<ImportedConfig>().cloned() {
-            self.reload(config, window, cx);
+        if let Some(config) = cx.try_global::<ImportedConfig>()
+            && *config != self.config
+        {
+            self.reload(config.clone(), window, cx);
+        } else {
+            self.set_palette(Theme::current(window, cx).terminal, self.color_source);
         }
         self.ready_to_spawn = Some(args);
         cx.notify();
@@ -330,14 +347,15 @@ impl TerminalView {
     }
 
     pub fn set_settings(&mut self, mut settings: ImportedConfig, cx: &mut App) {
-        let names = font_names(cx);
-        let configured = settings.family.clone();
+        self.config = settings.clone();
+        let fonts = cx.try_global::<FontNames>();
+        let names = fonts.map_or(&[][..], |fonts| fonts.names.as_slice());
         settings.resolve_family(names);
         if crate::dev::logging() {
-            let key = crate::theme::family_key(&configured);
+            let configured = &self.config.family;
             let present = names
                 .iter()
-                .any(|name| crate::theme::family_key(name) == key);
+                .any(|name| crate::theme::family_key_eq(name, configured));
             let path = settings
                 .path
                 .as_ref()
@@ -349,11 +367,7 @@ impl TerminalView {
             ));
         }
         let installed = |family: &str| names.iter().any(|name| name.eq_ignore_ascii_case(family));
-        let fallback = names
-            .iter()
-            .find(|name| name.as_str() == "Symbols Nerd Font Mono")
-            .or_else(|| names.iter().find(|name| name.contains("Nerd Font")))
-            .map(|name| FontFallbacks(vec![name.clone()].into()));
+        let fallback = fonts.and_then(|fonts| fonts.fallback.clone());
         self.fonts = std::array::from_fn(|index| {
             let family = index
                 .checked_sub(1)
@@ -378,7 +392,7 @@ impl TerminalView {
         }
         self.settings = settings;
         self.geometry = None;
-        self.shaped.clear();
+        self.shaped.borrow_mut().clear();
     }
 
     fn apply_font_size(&mut self, cx: &mut Context<Self>) {
@@ -388,7 +402,7 @@ impl TerminalView {
         }
         self.settings.size = size;
         self.geometry = None;
-        self.shaped.clear();
+        self.shaped.borrow_mut().clear();
         cx.notify();
     }
 
@@ -576,18 +590,63 @@ impl TerminalView {
     }
 }
 
-struct FontNames(Vec<String>);
+struct FontNames {
+    names: Vec<String>,
+    fallback: Option<FontFallbacks>,
+}
 impl Global for FontNames {}
 
-pub(crate) fn font_names(cx: &mut App) -> &[String] {
-    if !cx.has_global::<FontNames>() {
-        cx.set_global(FontNames(cx.text_system().all_font_names()));
-    }
-    &cx.global::<FontNames>().0
+struct ResolvedFamily {
+    requested: String,
+    resolved: String,
+}
+impl Global for ResolvedFamily {}
+
+pub(crate) fn cache_resolved_family(config: &ImportedConfig, cx: &mut App) {
+    let names = cx
+        .try_global::<FontNames>()
+        .map_or(&[][..], |fonts| fonts.names.as_slice());
+    let resolved = config.resolved_family(names).to_owned();
+    cx.set_global(ResolvedFamily {
+        requested: config.family.clone(),
+        resolved,
+    });
 }
 
-pub(crate) fn cached_font_names(cx: &App) -> &[String] {
-    cx.try_global::<FontNames>().map_or(&[], |fonts| &fonts.0)
+pub(crate) fn resolved_family<'a>(config: &'a ImportedConfig, cx: &'a App) -> &'a str {
+    if let Some(family) = cx.try_global::<ResolvedFamily>()
+        && family.requested == config.family
+    {
+        return &family.resolved;
+    }
+    let names = cx
+        .try_global::<FontNames>()
+        .map_or(&[][..], |fonts| fonts.names.as_slice());
+    config.resolved_family(names)
+}
+
+pub(crate) fn warm_font_names(cx: &mut App) {
+    let text = cx.text_system().clone();
+    let load = cx.background_executor().spawn(async move {
+        let names = text.all_font_names();
+        let fallback = names
+            .iter()
+            .find(|name| name.as_str() == "Symbols Nerd Font Mono")
+            .or_else(|| names.iter().find(|name| name.contains("Nerd Font")))
+            .map(|name| FontFallbacks(vec![name.clone()].into()));
+        FontNames { names, fallback }
+    });
+    cx.spawn(async move |cx| {
+        let fonts = load.await;
+        cx.update(|cx| {
+            cx.set_global(fonts);
+            if let Some(config) = cx.try_global::<ImportedConfig>().cloned() {
+                cache_resolved_family(&config, cx);
+            }
+            cx.refresh_windows();
+        });
+    })
+    .detach();
 }
 
 fn scroll_key(application: bool, lines: i32) -> Cow<'static, [u8]> {

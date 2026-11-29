@@ -1224,4 +1224,80 @@ mod tests {
         select_at(scope.right() - px(8.), scope, cx);
         assert!(cx.debug_bounds("Allowed Folders-add").is_none());
     }
+
+    #[gpui::test]
+    fn settings_rows_put_the_text_beside_the_control_and_wrap_it_when_narrow(
+        cx: &mut TestAppContext,
+    ) {
+        let (_dir, _view, cx) = open_server_sheet(cx);
+        let bounds = |selector: &'static str, cx: &mut VisualTestContext| {
+            cx.debug_bounds(selector)
+                .unwrap_or_else(|| panic!("No element {selector}"))
+        };
+        // Label and description share one column, with the control beside it,
+        // centred vertically; no divider sits between label and description.
+        for (row, control) in [
+            ("Profile", "mcp-server-profile"),
+            ("Folder Access", "mcp-folder-scope"),
+        ] {
+            let row_id: &'static str = Box::leak(format!("mcp-row:{row}").into_boxed_str());
+            let text_id: &'static str = Box::leak(format!("mcp-row-text:{row}").into_boxed_str());
+            let (container, text, control) =
+                (bounds(row_id, cx), bounds(text_id, cx), bounds(control, cx));
+            assert!(text.size.height > px(30.), "{row} has a description");
+            assert!(
+                control.left() >= text.right(),
+                "{row}: {text:?} {control:?}"
+            );
+            assert!((control.center().y - text.center().y).abs() <= px(1.));
+            assert!(control.right() <= container.right());
+        }
+
+        // In a narrow window the control drops below the text, aligned to the end.
+        cx.simulate_resize(size(px(500.), px(900.)));
+        cx.run_until_parked();
+        for (row, control) in [
+            ("Profile", "mcp-server-profile"),
+            ("Folder Access", "mcp-folder-scope"),
+        ] {
+            let row_id: &'static str = Box::leak(format!("mcp-row:{row}").into_boxed_str());
+            let text_id: &'static str = Box::leak(format!("mcp-row-text:{row}").into_boxed_str());
+            let (container, text, control) =
+                (bounds(row_id, cx), bounds(text_id, cx), bounds(control, cx));
+            assert!(
+                control.top() >= text.bottom(),
+                "{row}: {text:?} {control:?}"
+            );
+            assert!(
+                control.left() >= container.left(),
+                "{row}: {container:?} {text:?} {control:?}"
+            );
+            assert!(control.right() <= container.right());
+            assert!(container.right() - control.right() <= px(13.));
+        }
+    }
+
+    #[gpui::test]
+    fn profile_editor_rows_follow_the_same_text_and_control_layout(cx: &mut TestAppContext) {
+        let (_dir, view, cx) = open_server_sheet(cx);
+        view.update_in(cx, |this, window, cx| {
+            this.mcp.dialog = None;
+            this.open_mcp_profile("development".into(), true, window, cx);
+        });
+        cx.run_until_parked();
+        let bounds = |selector: &'static str, cx: &mut VisualTestContext| {
+            cx.debug_bounds(selector)
+                .unwrap_or_else(|| panic!("No element {selector}"))
+        };
+        // Operation rows keep the identifier under the label, with the control beside.
+        let (row, text, control) = (
+            bounds("mcp-row:Write", cx),
+            bounds("mcp-row-text:Write", cx),
+            bounds("fs_write", cx),
+        );
+        assert!(text.size.height > px(30.), "{text:?}");
+        assert!(control.left() >= text.right(), "{text:?} {control:?}");
+        assert!((control.center().y - text.center().y).abs() <= px(1.));
+        assert!(control.right() <= row.right());
+    }
 }

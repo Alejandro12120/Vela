@@ -246,7 +246,7 @@ impl Workspace {
             id,
             initial: policy.clone(),
             editing_folder_scope: !policy.allowed_remote_paths.is_empty(),
-            advanced: false,
+            advanced: crate::dev::mcp_advanced(),
             policy,
             notes,
             rules: RuleInputs::new(cx),
@@ -502,9 +502,12 @@ impl Workspace {
             profile.default_allowed_remote_paths.as_slice()
         });
         let mut permissions = vec![
-            permission_row(
+            permission_field_row(
                 "Profile",
-                None,
+                profile
+                    .as_ref()
+                    .filter(|profile| !profile.description.is_empty())
+                    .map(|profile| muted(profile.description.clone(), theme)),
                 self.mcp_select(
                     "mcp-server-profile",
                     profile_name.to_owned(),
@@ -531,25 +534,10 @@ impl Workspace {
                         }
                     },
                 ),
-            )
-            .when_some(
-                profile
-                    .as_ref()
-                    .filter(|profile| !profile.description.is_empty()),
-                |row, profile| {
-                    stack()
-                        .gap_0()
-                        .child(row.pb_1())
-                        .child(div().px_3().pb_2().child(ellipsis(
-                            "mcp-profile-description",
-                            profile.description.clone(),
-                            theme,
-                        )))
-                },
             ),
             permission_row(
                 "Folder Access",
-                None,
+                Some(folder_description(folders, inherited_folders, theme)),
                 segmented(
                     "mcp-folder-scope",
                     "Folder Access",
@@ -575,29 +563,26 @@ impl Workspace {
             ),
         ];
         if folders == FolderScope::SelectedFolders {
-            permissions.push(self.rule_list(
-                Rule::RemoteAllow,
-                &policy.allowed_remote_paths,
-                &[],
-                Some(&draft.rules),
-                theme,
-                cx,
-            ));
-        }
-        if folders != FolderScope::EntireServer && !inherited_folders.is_empty() {
-            permissions.push(div().px_3().py_2().child(ellipsis(
-                "mcp-inherited-folders",
-                format!(
-                    "Folders from the profile · {}",
-                    inherited_folders.join(" · ")
-                ),
-                theme,
-            )));
-        } else if folders == FolderScope::Ask {
-            permissions.push(div().px_3().py_2().child(muted(
-                "With no allowed folders, operations require approval.",
-                theme,
-            )));
+            permissions.push(
+                self.rule_list(
+                    Rule::RemoteAllow,
+                    &policy.allowed_remote_paths,
+                    &[],
+                    Some(&draft.rules),
+                    theme,
+                    cx,
+                )
+                .when(!inherited_folders.is_empty(), |row| {
+                    row.child(ellipsis(
+                        "mcp-inherited-folders",
+                        format!(
+                            "Folders from the profile · {}",
+                            inherited_folders.join(" · ")
+                        ),
+                        theme,
+                    ))
+                }),
+            );
         }
 
         let advanced_count = draft.advanced_count(cx);
@@ -722,25 +707,15 @@ impl Workspace {
             }
         }
 
-        let mut paths = vec![div().px_3().py_2().child(muted(
-            "Vela always protects .env, .ssh, private keys, and /etc/shadow.",
-            theme,
-        ))];
-        if let Some(profile) = profile {
-            let inherited = profile
+        let mut paths = Vec::new();
+        let blocked = profile.map(|profile| {
+            profile
                 .default_denied_remote_paths
                 .iter()
                 .filter(|path| !presets::CRITICAL_DENIED_PATHS.contains(&path.as_str()))
                 .map(String::as_str)
-                .collect::<Vec<_>>();
-            if !inherited.is_empty() {
-                paths.push(div().px_3().py_2().child(ellipsis(
-                    "mcp-inherited-denied-paths",
-                    format!("Blocked by the profile · {}", inherited.join(" · ")),
-                    theme,
-                )));
-            }
-        }
+                .collect::<Vec<_>>()
+        });
         paths.extend([
             self.rule_list(
                 Rule::RemoteDeny,
@@ -749,6 +724,16 @@ impl Workspace {
                 Some(&draft.rules),
                 theme,
                 cx,
+            )
+            .when_some(
+                blocked.filter(|blocked| !blocked.is_empty()),
+                |row, blocked| {
+                    row.child(ellipsis(
+                        "mcp-inherited-denied-paths",
+                        format!("Blocked by the profile · {}", blocked.join(" · ")),
+                        theme,
+                    ))
+                },
             ),
             self.rule_list(
                 Rule::LocalAllow,
@@ -765,7 +750,7 @@ impl Workspace {
             .child(permission_group("Commands", None, commands, theme))
             .child(permission_group(
                 "Protected and Local Paths",
-                None,
+                Some("Vela always protects .env, .ssh, private keys, and /etc/shadow."),
                 paths,
                 theme,
             ))
@@ -807,7 +792,7 @@ impl Workspace {
                         .focus(|style| style)
                         .focus_visible(move |style| style.border_color(theme.accent)),
                     ),
-                    permission_row(
+                    permission_field_row(
                         "Notes for Agents",
                         Some(technical_sentence(
                             "Share a short note with agents through",
@@ -1170,7 +1155,7 @@ impl Workspace {
                 },
             )
         };
-        permission_row("SSH Commands", None, control)
+        permission_field_row("SSH Commands", None, control)
     }
 
     fn sudo_control(
@@ -1234,7 +1219,7 @@ impl Workspace {
                 },
             )
         };
-        permission_row("Elevated Privileges (sudo)", None, control)
+        permission_field_row("Elevated Privileges (sudo)", None, control)
     }
 
     fn rule_list(
@@ -1388,34 +1373,84 @@ impl Workspace {
     }
 }
 
+/// Width of selects and text fields in a settings row, so they line up.
+const FIELD_WIDTH: f32 = 280.;
+
+/// A settings row: the label with its description stacked on the leading side
+/// and the control on the trailing side, centred vertically. When the control
+/// doesn't fit beside the text, it moves below it, aligned to the end.
 fn permission_row(
     label: impl Into<SharedString>,
     description: Option<Div>,
     control: impl IntoElement,
 ) -> Div {
+    setting_row(label.into(), description, control, None)
+}
+
+/// Like [`permission_row`] for a select or a text field, which fill a fixed width.
+fn permission_field_row(
+    label: impl Into<SharedString>,
+    description: Option<Div>,
+    control: impl IntoElement,
+) -> Div {
+    setting_row(label.into(), description, control, Some(px(FIELD_WIDTH)))
+}
+
+fn setting_row(
+    label: SharedString,
+    description: Option<Div>,
+    control: impl IntoElement,
+    control_width: Option<Pixels>,
+) -> Div {
+    let (row_id, text_id) = (format!("mcp-row:{label}"), format!("mcp-row-text:{label}"));
     div()
+        .debug_selector(move || row_id.clone())
         .flex()
+        .flex_wrap()
         .items_center()
-        .gap_3()
+        .gap_x(px(12.))
+        .gap_y(px(8.))
         .px_3()
         .py_2()
         .child(
             stack()
-                .w(gpui::relative(0.38))
-                .flex_none()
+                .debug_selector(move || text_id.clone())
+                .flex_1()
+                .min_w(px(160.))
                 .gap_0()
-                .child(div().text_size(px(13.)).child(label.into()))
+                .child(div().text_size(px(13.)).child(label))
                 .children(description),
         )
         .child(
             div()
-                .flex_1()
-                .min_w_0()
+                .flex_none()
+                .max_w_full()
+                .ml_auto()
                 .flex()
                 .items_center()
                 .justify_end()
+                .when_some(control_width, |wrapper, width| wrapper.w(width))
                 .child(control),
         )
+}
+
+/// What the chosen Folder Access option means, shown under its label.
+fn folder_description(scope: FolderScope, inherited: &[String], theme: Theme) -> Div {
+    match scope {
+        FolderScope::EntireServer => {
+            muted("Any folder, except the ones Vela always protects.", theme)
+        }
+        FolderScope::SelectedFolders => muted("Only the folders listed below.", theme),
+        FolderScope::Ask if !inherited.is_empty() => div().child(ellipsis(
+            "mcp-inherited-folders",
+            format!("Folders from the profile · {}", inherited.join(" · ")),
+            theme,
+        )),
+        FolderScope::Ask => muted(
+            "With no allowed folders, operations require approval.",
+            theme,
+        ),
+    }
 }
 
 fn permission_group(

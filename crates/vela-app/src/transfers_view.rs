@@ -32,6 +32,10 @@ use crate::{
 
 /// Tall enough for the history list and its button.
 const HISTORY_HEIGHT: f32 = 240.;
+/// Height of a one-line strip notice, set by its dismiss button.
+const NOTICE_HEIGHT: f32 = 30.;
+/// Line height of notice text, as the window sets it.
+const NOTICE_LINE: f32 = 18.;
 
 struct Row {
     id: JobId,
@@ -98,6 +102,17 @@ impl Row {
     fn active(&self) -> bool {
         matches!(self.status, Status::Preparing | Status::Running)
     }
+}
+
+fn remove_row(rows: &mut Vec<Row>, indices: &mut HashMap<JobId, usize>, id: JobId) -> bool {
+    let Some(index) = indices.remove(&id) else {
+        return false;
+    };
+    rows.remove(index);
+    for (position, row) in rows.iter().enumerate().skip(index) {
+        indices.insert(row.id, position);
+    }
+    true
 }
 
 fn ratio(bytes: u64, totals: Totals, files: usize) -> f32 {
@@ -364,6 +379,15 @@ impl Transfers {
             cancel: job.cancel.clone(),
         });
         cx.notify();
+    }
+
+    /// Drops the row of a speculative drag stage that nobody asked to see: one
+    /// the user's drop made redundant, or one too large to offer outside Vela.
+    pub fn discard_stage(&mut self, id: JobId, cx: &mut Context<Self>) {
+        if remove_row(&mut self.rows, &mut self.row_indices, id) {
+            self.history_dirty = true;
+            cx.notify();
+        }
     }
 
     fn push_row(&mut self, row: Row) {
@@ -985,21 +1009,34 @@ impl Transfers {
                 },
             )
             .when_some(self.error.clone(), |strip, error| {
+                // The 30 px dismiss button sets the height of a one-line notice. The
+                // icon is centred in that height and the text sits half a line
+                // below its top, so a wrapped message keeps both on its first line.
                 strip.child(
                     div()
                         .flex()
-                        .items_center()
-                        .justify_between()
+                        .items_start()
                         .gap_2()
-                        .p_2()
+                        .px_2()
+                        .py_1()
                         .text_color(theme.danger)
                         .child(
-                            icon(IconName::Error)
-                                .mt(px(2.))
-                                .self_start()
-                                .text_color(theme.danger),
+                            div()
+                                .h(px(NOTICE_HEIGHT))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .child(icon(IconName::Error).text_color(theme.danger)),
                         )
-                        .child(div().flex_1().min_w_0().whitespace_normal().child(error))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .py(px((NOTICE_HEIGHT - NOTICE_LINE) / 2.))
+                                .line_height(px(NOTICE_LINE))
+                                .whitespace_normal()
+                                .child(error),
+                        )
                         .child(
                             icon_button(
                                 "dismiss-error",
@@ -1012,7 +1049,6 @@ impl Transfers {
                                     cx.notify();
                                 }),
                             )
-                            .self_start()
                             .w(px(28.))
                             .px_0(),
                         ),
@@ -1314,5 +1350,41 @@ mod tests {
             ),
             1.
         );
+    }
+
+    fn stage_row(id: JobId) -> Row {
+        Row {
+            id,
+            direction: Direction::Download,
+            relay: None,
+            staging: Some(Purpose::Drag),
+            status: Status::Preparing,
+            totals: Totals::default(),
+            file: None,
+            bytes: 0,
+            started: None,
+            speed: 0.,
+            errors: 0,
+            details: Vec::new(),
+            cancel: transfer::Cancel::default(),
+        }
+    }
+
+    #[test]
+    fn removing_a_row_keeps_the_others_addressable() {
+        let mut rows: Vec<_> = (1..=4).map(stage_row).collect();
+        let mut indices: HashMap<_, _> = rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| (row.id, index))
+            .collect();
+
+        assert!(remove_row(&mut rows, &mut indices, 2));
+        assert!(!remove_row(&mut rows, &mut indices, 2));
+        assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), [1, 3, 4]);
+        for row in &rows {
+            assert_eq!(rows[indices[&row.id]].id, row.id);
+        }
+        assert!(!indices.contains_key(&2));
     }
 }

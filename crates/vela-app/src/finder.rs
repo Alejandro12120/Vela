@@ -71,6 +71,9 @@ impl Purpose {
 #[derive(Default)]
 struct Request {
     cancelled: Cell<bool>,
+    /// The stage was speculative and is no longer wanted: it leaves no row in
+    /// the transfer strip and no message.
+    silent: Cell<bool>,
     worker: RefCell<Option<Cancel>>,
 }
 
@@ -80,6 +83,11 @@ impl Request {
         if let Some(worker) = self.worker.borrow().as_ref() {
             worker.cancel();
         }
+    }
+
+    fn discard(&self) {
+        self.silent.set(true);
+        self.cancel();
     }
 
     fn attach(&self, worker: Cancel) {
@@ -95,6 +103,9 @@ pub(super) struct PaneFinder {
     copy: Option<(Weak<Request>, Arc<[PathBuf]>)>,
     drag: Option<(Rc<Request>, Arc<[PathBuf]>)>,
     ready: HashMap<Arc<[PathBuf]>, Staged>,
+    /// The selection whose drag staging hit the size limit. It stays silent
+    /// until the drag leaves the window, since a drop inside Vela needs no staging.
+    too_large: Option<Arc<[PathBuf]>>,
 }
 
 impl Drop for PaneFinder {
@@ -110,6 +121,13 @@ impl Drop for PaneFinder {
             request.cancel();
         }
     }
+}
+
+/// How a staging job ended.
+enum Stage {
+    Ready(Staged),
+    Cancelled,
+    TooLarge,
 }
 
 struct Staged {
@@ -427,9 +445,45 @@ impl Pane {
 
     pub(super) fn invalidate_drag_cache(&mut self) {
         if let Some((request, _)) = self.finder.drag.take() {
-            request.cancel();
+            request.discard();
         }
         self.finder.ready.clear();
+        self.finder.too_large = None;
+    }
+
+    /// A drop inside Vela downloads through the transfer queue, so the
+    /// speculative staging of the dragged selection is not needed. A stage that
+    /// already finished stays cached for the next drag out of the window.
+    pub(super) fn cancel_drag_stage(&mut self, paths: &[PathBuf]) {
+        if self
+            .finder
+            .drag
+            .as_ref()
+            .is_some_and(|(_, pending)| pending.as_ref() == paths)
+            && let Some((request, _)) = self.finder.drag.take()
+        {
+            dev::log("Finder: drag dropped inside Vela; staging cancelled");
+            request.discard();
+        }
+    }
+
+    /// Cancels the staging of a dragged selection that a drop consumed, in
+    /// the pane the drag started from.
+    pub(super) fn drop_consumed_drag(&mut self, drag: &Drag, cx: &mut Context<Self>) {
+        if drag.side != Side::Remote {
+            return;
+        }
+        let paths = drag.paths.shared();
+        if drag.pane == cx.entity_id() {
+            self.cancel_drag_stage(&paths);
+        } else if let Some(source) = self
+            .operations
+            .as_ref()
+            .and_then(|operations| operations.other.upgrade())
+            .filter(|other| other.entity_id() == drag.pane)
+        {
+            source.update(cx, |source, _| source.cancel_drag_stage(&paths));
+        }
     }
 
     pub(super) fn start_drag(&mut self, drag: &Drag, window: &Window, cx: &mut Context<Self>) {
@@ -443,6 +497,9 @@ impl Pane {
             return;
         }
         self.finder.ready.remove(&paths);
+        if self.finder.too_large.as_ref() == Some(&paths) {
+            return;
+        }
         if self
             .finder
             .drag
@@ -485,17 +542,24 @@ impl Pane {
             }
             ready.urls.clone()
         } else {
+            let too_large = self.finder.too_large.as_ref() == Some(&paths);
             let pending =
                 self.finder.drag.as_ref().is_some_and(|(request, pending)| {
                     !request.cancelled.get() && pending == &paths
                 });
             dev::log(format_args!(
-                "remote drag out: no payload (preparing={pending})"
+                "remote drag out: no payload (too_large={too_large}, preparing={pending})"
             ));
-            if pending && let Some(operations) = &self.operations {
-                operations.transfers.update(cx, |queue, cx| {
-                    queue.finder_notice("Preparing… try dragging again when ready", window, cx);
-                });
+            if let Some(operations) = &self.operations {
+                match drag_blocker(too_large, pending) {
+                    Some(DragBlocker::TooLarge) => operations.transfers.update(cx, |queue, cx| {
+                        queue.finder_error(size_limit_message(Handoff::Drag), cx);
+                    }),
+                    Some(DragBlocker::Preparing) => operations.transfers.update(cx, |queue, cx| {
+                        queue.finder_notice("Preparing… try dragging again when ready", window, cx);
+                    }),
+                    None => {}
+                }
             }
             return None;
         };
@@ -667,7 +731,7 @@ impl Pane {
         cx.spawn_in(window, async move |pane, cx| {
             let result = async {
                 if request.cancelled.get() {
-                    return Ok(None);
+                    return Ok(Stage::Cancelled);
                 }
                 let job = session
                     .enqueue_staging(
@@ -678,9 +742,10 @@ impl Pane {
                     .await?;
                 request.attach(job.cancel.clone());
                 let id = job.id;
-                if queue
-                    .update(cx, |queue, cx| queue.track_stage(&job, purpose, cx))
-                    .is_err()
+                if !request.silent.get()
+                    && queue
+                        .update(cx, |queue, cx| queue.track_stage(&job, purpose, cx))
+                        .is_err()
                 {
                     request.cancel();
                 }
@@ -712,21 +777,29 @@ impl Pane {
                         Event::Finished(summary) => Some(summary.status),
                         _ => None,
                     };
-                    if queue
-                        .update_in(cx, |queue, window, cx| {
+                    // A drag stage that was dropped, or that is too large, shows
+                    // nothing: the drag only explains the limit on leaving the window.
+                    let hidden =
+                        request.silent.get() || (purpose == Purpose::Drag && too_large.is_some());
+                    let update = if hidden {
+                        queue.update(cx, |queue, cx| queue.discard_stage(id, cx))
+                    } else {
+                        queue.update_in(cx, |queue, window, cx| {
                             queue.stage_event(id, event, window, cx)
                         })
-                        .is_err()
-                    {
+                    };
+                    if update.is_err() {
                         request.cancel();
                     }
                     if let Some(status) = status {
-                        if let Some(bytes) = too_large {
-                            return Err(size_message(bytes).into());
+                        if too_large.is_some() {
+                            return Ok(Stage::TooLarge);
                         }
                         return match status {
-                            Status::Cancelled => Ok(None),
-                            Status::Completed if !staged.urls.is_empty() => Ok(Some(staged)),
+                            Status::Cancelled => Ok(Stage::Cancelled),
+                            Status::Completed if !staged.urls.is_empty() => {
+                                Ok(Stage::Ready(staged))
+                            }
                             _ => Err(prepare_error().into()),
                         };
                     }
@@ -747,7 +820,7 @@ impl Pane {
         purpose: Purpose,
         request: &Rc<Request>,
         session: Session,
-        result: Result<Option<Staged>, Box<dyn std::error::Error>>,
+        result: Result<Stage, Box<dyn std::error::Error>>,
         (window, cx): (&Window, &mut Context<Self>),
     ) {
         self.check_copy_selection();
@@ -783,8 +856,23 @@ impl Pane {
             return;
         }
         let staged = match result {
-            Ok(Some(staged)) => staged,
-            Ok(None) => return,
+            Ok(Stage::Ready(staged)) => staged,
+            Ok(Stage::Cancelled) => return,
+            Ok(Stage::TooLarge) => {
+                if purpose == Purpose::Drag {
+                    dev::log("Finder: drag over the size limit; silent until it leaves the window");
+                    self.finder.too_large = Some(paths);
+                } else {
+                    let pane = cx.entity_id();
+                    let in_vela = cx
+                        .global::<FinderClipboard>()
+                        .pane_copy
+                        .as_ref()
+                        .is_some_and(|copy| copy.from == pane && copy.paths == paths);
+                    self.finder_error(size_limit_message(Handoff::Clipboard { in_vela }), cx);
+                }
+                return;
+            }
             Err(error) => {
                 self.finder_error(error.to_string(), cx);
                 return;
@@ -818,9 +906,46 @@ impl Pane {
     }
 }
 
-fn size_message(bytes: u64) -> String {
-    let size = file_metadata::format_size(bytes);
-    format!("Too large to copy to the clipboard ({size}). Use Download.")
+/// Where a selection over the staging limit cannot go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Handoff {
+    /// A drag out of the window.
+    Drag,
+    /// The system clipboard. `in_vela` tells whether pasting in the other pane
+    /// still works, which needs a paired remote pane.
+    Clipboard { in_vela: bool },
+}
+
+fn size_limit_message(handoff: Handoff) -> String {
+    let limit = file_metadata::format_size(staging::BYTE_LIMIT);
+    match handoff {
+        Handoff::Drag => format!(
+            "Files over {limit} can't be dragged to other apps. Drag them to the other pane instead."
+        ),
+        Handoff::Clipboard { in_vela: true } => format!(
+            "Files over {limit} can't be pasted into other apps. Paste them in the other pane instead."
+        ),
+        Handoff::Clipboard { in_vela: false } => format!(
+            "Files over {limit} can't be pasted into other apps. Use Copy to Other Pane (F5) instead."
+        ),
+    }
+}
+
+/// Why a drag leaving the window carries no files.
+#[derive(Debug, PartialEq, Eq)]
+enum DragBlocker {
+    TooLarge,
+    Preparing,
+}
+
+fn drag_blocker(too_large: bool, preparing: bool) -> Option<DragBlocker> {
+    if too_large {
+        Some(DragBlocker::TooLarge)
+    } else if preparing {
+        Some(DragBlocker::Preparing)
+    } else {
+        None
+    }
 }
 
 fn prepare_error() -> &'static str {
@@ -841,7 +966,103 @@ fn ready_message() -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use gpui::{Entity, TestAppContext};
+
     use super::*;
+
+    fn open_pane(cx: &mut TestAppContext) -> Entity<Pane> {
+        cx.add_window_view(|_, cx| {
+            Pane::new(
+                Source::Local,
+                PathBuf::from("/"),
+                Rc::new(RefCell::new(HashMap::new())),
+                Rc::new(Cell::new(false)),
+                cx.focus_handle(),
+                cx.focus_handle(),
+                cx,
+            )
+        })
+        .0
+    }
+
+    fn selection(paths: &[&str]) -> Arc<[PathBuf]> {
+        paths.iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn size_limit_messages_name_the_limit_and_a_way_forward() {
+        assert_eq!(
+            size_limit_message(Handoff::Drag),
+            "Files over 2 GB can't be dragged to other apps. Drag them to the other pane instead."
+        );
+        assert_eq!(
+            size_limit_message(Handoff::Clipboard { in_vela: true }),
+            "Files over 2 GB can't be pasted into other apps. Paste them in the other pane instead."
+        );
+        assert_eq!(
+            size_limit_message(Handoff::Clipboard { in_vela: false }),
+            "Files over 2 GB can't be pasted into other apps. Use Copy to Other Pane (F5) instead."
+        );
+    }
+
+    #[test]
+    fn a_too_large_drag_explains_itself_before_a_pending_one() {
+        assert_eq!(drag_blocker(true, true), Some(DragBlocker::TooLarge));
+        assert_eq!(drag_blocker(true, false), Some(DragBlocker::TooLarge));
+        assert_eq!(drag_blocker(false, true), Some(DragBlocker::Preparing));
+        assert_eq!(drag_blocker(false, false), None);
+    }
+
+    #[gpui::test]
+    fn a_drop_inside_vela_discards_only_the_matching_pending_stage(cx: &mut TestAppContext) {
+        let pane = open_pane(cx);
+        let paths = selection(&["/a", "/b"]);
+        let request = Rc::new(Request::default());
+        pane.update(cx, |pane, _| {
+            pane.finder.drag = Some((request.clone(), paths.clone()));
+            pane.cancel_drag_stage(&[PathBuf::from("/other")]);
+            assert!(pane.finder.drag.is_some());
+            assert!(!request.cancelled.get());
+
+            pane.cancel_drag_stage(&paths);
+            assert!(pane.finder.drag.is_none());
+            assert!(request.cancelled.get() && request.silent.get());
+        });
+    }
+
+    #[gpui::test]
+    fn a_drop_inside_vela_keeps_a_finished_stage_for_the_next_drag(cx: &mut TestAppContext) {
+        let pane = open_pane(cx);
+        let cache = tempfile::tempdir().unwrap();
+        let directory = Rc::new(staging::create(&cache.path().join("staging")).unwrap());
+        let paths = selection(&["/ready"]);
+        pane.update(cx, |pane, _| {
+            pane.finder.ready.insert(
+                paths.clone(),
+                Staged {
+                    directory: directory.clone(),
+                    urls: vec![(directory.path().join("ready"), false)],
+                    sources: vec![PathBuf::from("/ready")],
+                },
+            );
+            pane.cancel_drag_stage(&paths);
+            assert!(pane.finder.ready.contains_key(&paths));
+        });
+    }
+
+    #[gpui::test]
+    fn refreshing_discards_the_pending_stage_and_forgets_the_size_limit(cx: &mut TestAppContext) {
+        let pane = open_pane(cx);
+        let paths = selection(&["/big"]);
+        let request = Rc::new(Request::default());
+        pane.update(cx, |pane, _| {
+            pane.finder.drag = Some((request.clone(), paths.clone()));
+            pane.finder.too_large = Some(paths);
+            pane.invalidate_drag_cache();
+            assert!(pane.finder.drag.is_none() && pane.finder.too_large.is_none());
+            assert!(request.cancelled.get() && request.silent.get());
+        });
+    }
 
     #[test]
     fn external_drops_resolve_folder_or_remote_root_only() {

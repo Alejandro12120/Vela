@@ -2269,3 +2269,104 @@ async fn benchmark_external_download() {
     report_throughput("external", "download", summary.totals.bytes, start);
     disconnect(&session).await;
 }
+
+fn patterned_file(path: &Path, size: usize, seed: usize) {
+    let bytes: Vec<u8> = (0..size)
+        .map(|offset| ((offset / 7 + offset / 4099 + seed) % 253) as u8)
+        .collect();
+    fs::write(path, bytes).unwrap();
+}
+
+/// Every large-file path against sizes around the 255 KiB request size of
+/// OpenSSH, the pipeline threshold and several windows.
+#[tokio::test]
+async fn large_file_paths_round_trip_at_request_boundaries() {
+    const REQUEST: usize = 255 * 1024;
+    let fixture = Fixture::start();
+    let client = client();
+    let (from, to) = relay_sessions(&fixture, &client).await;
+    let source = fixture.path("source");
+    fs::create_dir(&source).unwrap();
+    let sizes = [
+        0,
+        1,
+        100,
+        REQUEST - 1,
+        REQUEST,
+        REQUEST + 1,
+        256 * 1024,
+        512 * 1024 + 1,
+        3 * REQUEST + 12_345,
+        40 * REQUEST + 7,
+    ];
+    for (seed, size) in sizes.into_iter().enumerate() {
+        patterned_file(&source.join(format!("f{size}")), size, seed);
+    }
+    let same = |left: &Path, right: &Path| {
+        for size in sizes {
+            let name = format!("f{size}");
+            assert_eq!(
+                fs::metadata(left.join(&name)).unwrap().len(),
+                size as u64,
+                "{name}"
+            );
+            assert_eq!(
+                sha256(&left.join(&name)),
+                sha256(&right.join(&name)),
+                "{name}"
+            );
+        }
+    };
+    let remote = fixture.path("remote");
+    let local = fixture.path("local");
+    let relayed = fixture.path("relayed");
+    for dir in [&remote, &local, &relayed] {
+        fs::create_dir(dir).unwrap();
+    }
+
+    let job = enqueue(
+        &from,
+        Direction::Upload,
+        vec![source.clone()],
+        remote.clone(),
+    )
+    .await;
+    assert_eq!(collect(&job, &[]).await.0.status, Status::Completed);
+    same(&remote.join("source"), &source);
+
+    let job = enqueue(
+        &from,
+        Direction::Download,
+        vec![remote.join("source")],
+        local.clone(),
+    )
+    .await;
+    assert_eq!(collect(&job, &[]).await.0.status, Status::Completed);
+    same(&local.join("source"), &source);
+
+    let job =
+        within(to.enqueue_relay(from.clone(), vec![remote.join("source")], relayed.clone())).await;
+    assert_eq!(collect(&job, &[]).await.0.status, Status::Completed);
+    same(&relayed.join("source"), &source);
+
+    // In-place overwrite of every file with different content of other sizes.
+    for (seed, size) in sizes.into_iter().enumerate() {
+        patterned_file(&source.join(format!("f{size}")), size, seed + 100);
+    }
+    let job = enqueue(
+        &from,
+        Direction::Upload,
+        vec![source.clone()],
+        remote.clone(),
+    )
+    .await;
+    let overwrite = Answer {
+        choice: Choice::Overwrite,
+        apply_to_all: true,
+    };
+    let (summary, results) = collect(&job, &[overwrite]).await;
+    assert_eq!(summary.status, Status::Completed, "{results:?}");
+    same(&remote.join("source"), &source);
+    disconnect(&from).await;
+    disconnect(&to).await;
+}

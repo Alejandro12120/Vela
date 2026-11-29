@@ -2,7 +2,7 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::{
     Bounds, Context, FocusHandle, KeyDownEvent, MouseDownEvent, Pixels, Render, Role, ScrollHandle,
-    WeakEntity, Window, canvas, deferred, div, prelude::*, px,
+    SharedString, WeakEntity, Window, canvas, deferred, div, prelude::*, px,
 };
 
 use crate::{
@@ -41,20 +41,68 @@ pub struct LeftPicker {
     trigger: FocusHandle,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     menu: Option<Menu>,
+    selected: Option<String>,
+    name: SharedString,
+    label: SharedString,
+    connecting: bool,
 }
 
 impl LeftPicker {
-    pub fn new(workspace: WeakEntity<Workspace>, owner: String, cx: &mut Context<Self>) -> Self {
-        if let Some(workspace) = workspace.upgrade() {
-            cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
-        }
-        Self {
+    pub fn new(
+        workspace: WeakEntity<Workspace>,
+        owner: String,
+        initial: &Workspace,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let entity = workspace.upgrade();
+        let mut picker = Self {
             workspace,
             owner,
             trigger: cx.focus_handle().tab_stop(true),
             bounds: Rc::default(),
             menu: None,
+            selected: None,
+            name: "Local".into(),
+            label: "Local".into(),
+            connecting: false,
+        };
+        picker.update_display(initial);
+        if let Some(workspace) = entity {
+            cx.observe(&workspace, |picker, workspace, cx| {
+                if picker.update_display(workspace.read(cx)) || picker.menu.is_some() {
+                    cx.notify();
+                }
+            })
+            .detach();
         }
+        picker
+    }
+
+    fn update_display(&mut self, workspace: &Workspace) -> bool {
+        let selected = workspace.left_sources.get(&self.owner);
+        let server =
+            selected.and_then(|id| workspace.servers.iter().find(|server| &server.id == id));
+        let connecting = selected
+            .and_then(|id| workspace.connections.get(id))
+            .is_some_and(|state| matches!(state, Connection::Connecting { .. }));
+        let name = server.map_or(if connecting { "server" } else { "Local" }, |server| {
+            server.display_name()
+        });
+        if self.selected.as_ref() == selected
+            && self.name.as_ref() == name
+            && self.connecting == connecting
+        {
+            return false;
+        }
+        self.selected = selected.cloned();
+        self.name = name.to_owned().into();
+        self.connecting = connecting;
+        self.label = if connecting {
+            format!("Connecting to {name}…").into()
+        } else {
+            self.name.clone()
+        };
+        true
     }
 
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -152,24 +200,8 @@ impl Render for LeftPicker {
         {
             self.menu = None;
         }
-        let workspace = self.workspace.upgrade();
-        let workspace = workspace.as_ref().map(|workspace| workspace.read(cx));
-        let selected = workspace.and_then(|workspace| workspace.left_sources.get(&self.owner));
-        let server =
-            selected.and_then(|id| workspace?.servers.iter().find(|server| &server.id == id));
-        let connecting = selected
-            .and_then(|id| workspace?.connections.get(id))
-            .is_some_and(|state| matches!(state, Connection::Connecting { .. }));
-        let label = if connecting {
-            format!(
-                "Connecting to {}…",
-                server.map_or("server", |server| server.display_name())
-            )
-        } else {
-            server
-                .map_or("Local", |server| server.display_name())
-                .to_owned()
-        };
+        let selected = self.selected.as_ref();
+        let label = self.label.clone();
         let theme = Theme::current(window, cx);
         let bounds = self.bounds.clone();
         div()

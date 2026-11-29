@@ -96,7 +96,24 @@ macro_rules! colors {
             pub terminal: TerminalColors,
         }
 
+        #[derive(Deserialize)]
+        struct StoredColors {
+            $( $field: Option<String>, )+
+            terminal: Option<StoredTerminalColors>,
+        }
+
         impl Colors {
+            fn apply(&mut self, stored: StoredColors, variant: &str) -> io::Result<()> {
+                $(if let Some(color) = stored.$field {
+                    self.$field = parse_hex(&color)
+                        .ok_or_else(|| invalid(&format!("{variant}.{}", stringify!($field))))?;
+                })+
+                if let Some(terminal) = stored.terminal {
+                    self.terminal = terminal.colors(variant)?;
+                }
+                Ok(())
+            }
+
             fn read(&mut self, table: &Table, variant: &str) -> io::Result<()> {
                 $(if let Some(color) = read_color(table, variant, stringify!($field))? {
                     self.$field = color;
@@ -152,6 +169,34 @@ macro_rules! terminal_colors {
         pub struct TerminalColors {
             $(pub $field: Option<u32>,)+
             pub ansi: [Option<u32>; 16],
+        }
+
+        #[derive(Deserialize)]
+        struct StoredTerminalColors {
+            $( $field: Option<String>, )+
+            ansi: Option<Vec<String>>,
+        }
+
+        impl StoredTerminalColors {
+            fn colors(self, variant: &str) -> io::Result<TerminalColors> {
+                let mut colors = TerminalColors::EMPTY;
+                $(if let Some(color) = self.$field {
+                    colors.$field = Some(parse_hex(&color)
+                        .ok_or_else(|| invalid(&format!("{variant}.terminal.{}", stringify!($field))))?);
+                })+
+                if let Some(ansi) = self.ansi {
+                    if ansi.len() != 16 {
+                        return Err(invalid(&format!("{variant}.terminal.ansi")));
+                    }
+                    for (index, color) in ansi.iter().enumerate() {
+                        if !color.is_empty() {
+                            colors.ansi[index] = Some(parse_hex(color)
+                                .ok_or_else(|| invalid(&format!("{variant}.terminal.ansi[{index}]")))?);
+                        }
+                    }
+                }
+                Ok(colors)
+            }
         }
 
         impl TerminalColors {
@@ -255,10 +300,40 @@ fn read_color(table: &Table, variant: &str, key: &str) -> io::Result<Option<u32>
         .transpose()
 }
 
+#[derive(Deserialize)]
+struct StoredTheme {
+    name: Option<String>,
+    light: Option<StoredColors>,
+    dark: Option<StoredColors>,
+}
+
 fn read_theme(path: &Path, id: String) -> io::Result<ThemeDef> {
-    let table: Table = fs::read_to_string(path)?
-        .parse()
-        .map_err(io::Error::other)?;
+    let text = fs::read_to_string(path)?;
+    if let Ok(stored) = toml::from_str::<StoredTheme>(&text) {
+        let name = stored
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| invalid("name"))?;
+        let mut light = VELA_LIGHT;
+        let mut dark = VELA_DARK;
+        if let Some(stored) = stored.light {
+            light.apply(stored, "light")?;
+        }
+        if let Some(stored) = stored.dark {
+            dark.apply(stored, "dark")?;
+        }
+        return Ok(ThemeDef {
+            id,
+            name: name.into(),
+            light,
+            dark,
+            builtin: false,
+        });
+    }
+    // Keep the existing field-specific error and validation order for invalid types.
+    let table: Table = text.parse().map_err(io::Error::other)?;
     let name = table
         .get("name")
         .and_then(Value::as_str)

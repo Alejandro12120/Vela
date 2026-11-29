@@ -216,7 +216,28 @@ pub fn trash(path: &Path) -> io::Result<Option<std::path::PathBuf>> {
 
 #[cfg(not(target_os = "macos"))]
 pub fn trash(path: &Path) -> io::Result<Option<PathBuf>> {
-    trash_in(path, &home_trash_dir()?, unsafe { libc::getuid() })
+    TrashBatch::default().trash(path)
+}
+
+/// Resolve a disk's Trash once while processing a selection.
+#[derive(Default)]
+pub struct TrashBatch {
+    #[cfg(not(target_os = "macos"))]
+    locations: std::collections::HashMap<u64, TrashLocation>,
+}
+
+impl TrashBatch {
+    pub fn trash(&mut self, path: &Path) -> io::Result<Option<PathBuf>> {
+        #[cfg(target_os = "macos")]
+        return trash(path);
+        #[cfg(not(target_os = "macos"))]
+        trash_in(
+            path,
+            &home_trash_dir()?,
+            unsafe { libc::getuid() },
+            &mut self.locations,
+        )
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -241,7 +262,12 @@ struct TrashLocation {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn trash_in(path: &Path, home_trash: &Path, uid: u32) -> io::Result<Option<PathBuf>> {
+fn trash_in(
+    path: &Path,
+    home_trash: &Path,
+    uid: u32,
+    locations: &mut std::collections::HashMap<u64, TrashLocation>,
+) -> io::Result<Option<PathBuf>> {
     if !path.is_absolute() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -265,12 +291,26 @@ fn trash_in(path: &Path, home_trash: &Path, uid: u32) -> io::Result<Option<PathB
     // it is a block device. Memory and virtual filesystems such as tmpfs, and
     // a trash that cannot be prepared, fall back to the home trash, which
     // file managers always list.
-    let location = if fs::metadata(home_trash)?.dev() == dev {
-        home()
-    } else if mount_source_is_block_device(dev) {
-        volume_trash(&mount_topdir(path, dev)?, uid).unwrap_or_else(|_| home())
-    } else {
-        home()
+    let location = match locations.entry(dev) {
+        std::collections::hash_map::Entry::Occupied(entry)
+            if entry
+                .get()
+                .relative_to
+                .as_ref()
+                .is_none_or(|base| path.starts_with(base)) =>
+        {
+            entry.into_mut()
+        }
+        entry => {
+            let location = if fs::metadata(home_trash)?.dev() == dev {
+                home()
+            } else if mount_source_is_block_device(dev) {
+                volume_trash(&mount_topdir(path, dev)?, uid).unwrap_or_else(|_| home())
+            } else {
+                home()
+            };
+            entry.insert_entry(location).into_mut()
+        }
     };
 
     let name = path
@@ -338,8 +378,7 @@ fn trash_in(path: &Path, home_trash: &Path, uid: u32) -> io::Result<Option<PathB
 
     let written = (|| -> io::Result<()> {
         info_file.write_all(contents.as_bytes())?;
-        info_file.flush()?;
-        info_file.sync_all()
+        info_file.flush()
     })();
     if let Err(error) = written {
         drop(info_file);
@@ -352,7 +391,9 @@ fn trash_in(path: &Path, home_trash: &Path, uid: u32) -> io::Result<Option<PathB
     match fs::rename(path, &destination) {
         Ok(()) => {}
         Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
-            if let Err(error) = copy_tree(path, &destination) {
+            if let Err(error) = fs::symlink_metadata(path)
+                .and_then(|metadata| copy_tree(path, &destination, metadata))
+            {
                 let _ = remove_tree(&destination);
                 let _ = fs::remove_file(&info_path);
                 return Err(error);
@@ -371,8 +412,7 @@ fn trash_in(path: &Path, home_trash: &Path, uid: u32) -> io::Result<Option<PathB
 /// Copy a file, folder or symlink across disks, keeping permissions and
 /// never following symlinks.
 #[cfg(not(target_os = "macos"))]
-fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
-    let meta = fs::symlink_metadata(from)?;
+fn copy_tree(from: &Path, to: &Path, meta: fs::Metadata) -> io::Result<()> {
     let kind = meta.file_type();
     if kind.is_symlink() {
         std::os::unix::fs::symlink(fs::read_link(from)?, to)
@@ -380,7 +420,11 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
         fs::create_dir(to)?;
         for entry in fs::read_dir(from)? {
             let entry = entry?;
-            copy_tree(&entry.path(), &to.join(entry.file_name()))?;
+            copy_tree(
+                &entry.path(),
+                &to.join(entry.file_name()),
+                entry.metadata()?,
+            )?;
         }
         // Set last, so a read-only folder still receives its children.
         fs::set_permissions(to, meta.permissions())
@@ -657,6 +701,10 @@ mod tests {
 mod trash_tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
+
+    fn trash_in(path: &Path, home: &Path, uid: u32) -> io::Result<Option<PathBuf>> {
+        super::trash_in(path, home, uid, &mut std::collections::HashMap::new())
+    }
 
     fn uid() -> u32 {
         unsafe { libc::getuid() }

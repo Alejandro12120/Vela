@@ -1157,6 +1157,69 @@ async fn recursive_queue_round_trip_preserves_content_modes_and_mtimes() {
 }
 
 #[tokio::test]
+async fn queued_pipelines_preserve_file_order_and_payload() {
+    let fixture = Fixture::start();
+    let client = client();
+    let session = trust_first(&client, fixture.spec("b.pub")).await;
+    let source = fixture.path("source");
+    let remote = fixture.path("remote");
+    let local = fixture.path("local");
+    fs::create_dir(&source).unwrap();
+    let names = ["a", "b", "large", "z"];
+    for (i, name) in names.iter().enumerate() {
+        let size = if *name == "large" { 1_003_123 } else { 8193 };
+        let bytes: Vec<_> = (0..size)
+            .map(|offset| ((offset / 113 + i) % 251) as u8)
+            .collect();
+        fs::write(source.join(name), bytes).unwrap();
+    }
+    for (direction, from, to) in [
+        (Direction::Upload, source.clone(), remote.clone()),
+        (Direction::Download, remote.join("source"), local.clone()),
+    ] {
+        let job = enqueue(&session, direction, vec![from], to.clone()).await;
+        let mut index = 0;
+        let mut active = None;
+        let mut bytes = 0;
+        loop {
+            match event(&job).await {
+                Event::File { index: next, path } => {
+                    assert!(active.is_none());
+                    assert_eq!(next, index + 1);
+                    assert_eq!(path.file_name().unwrap(), names[index]);
+                    active = Some(path);
+                    index = next;
+                }
+                Event::Progress { bytes: done } => {
+                    assert!(done >= bytes);
+                    bytes = done;
+                }
+                Event::Item {
+                    source,
+                    result: ItemResult::Copied,
+                    ..
+                } => {
+                    assert_eq!(active.take().unwrap(), source);
+                }
+                Event::Finished(summary) => {
+                    assert_eq!(summary.status, Status::Completed);
+                    assert_eq!(summary.copied, names.len());
+                    assert_eq!(bytes, summary.totals.bytes);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let copied = to.join("source");
+        assert_eq!(fs::read_dir(&copied).unwrap().count(), names.len());
+        for name in names {
+            assert_eq!(sha256(&copied.join(name)), sha256(&source.join(name)));
+        }
+    }
+    disconnect(&session).await;
+}
+
+#[tokio::test]
 async fn queued_conflicts_overwrite_skip_rename_apply_to_all_and_cancel() {
     let fixture = Fixture::start();
     let client = client();

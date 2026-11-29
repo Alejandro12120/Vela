@@ -1,7 +1,5 @@
-use std::collections::HashMap;
-
 use gpui::{
-    AnimationExt, AnyElement, App, ClickEvent, Context, Div, DragMoveEvent, FocusHandle,
+    AnimationExt, AnyElement, App, ClickEvent, Context, Div, DragMoveEvent, ElementId, FocusHandle,
     FontWeight, MouseButton, MouseDownEvent, Pixels, Point, Render, Role, SharedString,
     SpringAnimation, Stateful, WeakEntity, Window, anchored, deferred, div, point, prelude::*, px,
 };
@@ -73,8 +71,8 @@ pub struct ServerReorder {
 
 /// Positions of everything in the list, in px from the top of the content.
 #[derive(Debug, PartialEq)]
-pub struct Layout<'a> {
-    pub rows: Vec<(&'a str, f32)>,
+pub struct Layout<T> {
+    pub rows: Vec<(T, f32)>,
     pub header: Option<f32>,
     pub divider: Option<f32>,
     /// Drop zones of empty groups, pinned first, with whether the target is there.
@@ -82,7 +80,7 @@ pub struct Layout<'a> {
     pub height: f32,
 }
 
-impl Layout<'_> {
+impl Layout<&str> {
     pub fn row_y(&self, id: &str) -> Option<f32> {
         self.rows
             .iter()
@@ -98,17 +96,24 @@ pub fn layout<'a>(
     pinned: &[&'a str],
     unpinned: &[&'a str],
     drag: Option<(&str, Target)>,
-) -> Layout<'a> {
+) -> Layout<&'a str> {
+    layout_groups(
+        pinned.iter().copied(),
+        unpinned.iter().copied(),
+        !pinned.is_empty(),
+        |id| id,
+        drag,
+    )
+}
+
+fn layout_groups<'a, T>(
+    mut pinned: impl Iterator<Item = T>,
+    mut unpinned: impl Iterator<Item = T>,
+    grouped: bool,
+    id: impl Fn(&T) -> &'a str,
+    drag: Option<(&str, Target)>,
+) -> Layout<T> {
     let dragged = drag.map(|(id, _)| id);
-    let others = |ids: &[&'a str]| -> Vec<&'a str> {
-        ids.iter()
-            .copied()
-            .filter(|id| Some(*id) != dragged)
-            .collect()
-    };
-    // The header and divider depend on the stored data only, so starting a drag
-    // never moves the other rows.
-    let grouped = !pinned.is_empty();
     let mut layout = Layout {
         rows: Vec::new(),
         header: None,
@@ -117,7 +122,7 @@ pub fn layout<'a>(
         height: 0.,
     };
     let mut y = 0.;
-    for (group, ids) in [others(pinned), others(unpinned)].iter().enumerate() {
+    for group in 0..2 {
         let is_pinned = group == 0;
         if is_pinned && grouped {
             layout.header = Some(y);
@@ -131,19 +136,31 @@ pub fn layout<'a>(
             continue;
         }
         let gap = drag.is_some_and(|(_, target)| target.pinned == is_pinned);
-        if ids.is_empty() {
+        let slot = drag.map_or(usize::MAX, |(_, target)| target.index);
+        let placed = |servers: &mut dyn Iterator<Item = T>, rows: &mut Vec<_>| {
+            let mut count = 0;
+            for server in servers {
+                if Some(id(&server)) != dragged {
+                    let shift = usize::from(gap && count >= slot);
+                    rows.push((server, y + (count + shift) as f32 * ROW_H));
+                    count += 1;
+                }
+            }
+            count
+        };
+        let count = if is_pinned {
+            placed(&mut pinned, &mut layout.rows)
+        } else {
+            placed(&mut unpinned, &mut layout.rows)
+        };
+        if count == 0 {
             if drag.is_some() {
                 layout.zones[group] = Some((y, gap));
                 y += ZONE_H;
             }
-            continue;
+        } else {
+            y += (count + usize::from(gap)) as f32 * ROW_H;
         }
-        let slot = drag.map_or(usize::MAX, |(_, target)| target.index);
-        for (index, id) in ids.iter().enumerate() {
-            let shift = usize::from(gap && index >= slot);
-            layout.rows.push((id, y + (index + shift) as f32 * ROW_H));
-        }
-        y += (ids.len() + usize::from(gap)) as f32 * ROW_H;
     }
     layout.height = y + LIST_END;
     layout
@@ -215,12 +232,12 @@ pub fn row_centre(servers: &[Server], id: &str) -> Option<Point<Pixels>> {
 
 /// The ids of the pinned and the unpinned servers, each in stored order.
 pub fn split(servers: &[Server]) -> (Vec<&str>, Vec<&str>) {
-    let (pinned, unpinned): (Vec<&Server>, Vec<&Server>) =
-        servers.iter().partition(|server| server.pinned);
-    (
-        pinned.iter().map(|server| server.id.as_str()).collect(),
-        unpinned.iter().map(|server| server.id.as_str()).collect(),
-    )
+    let mut groups = [Vec::new(), Vec::new()];
+    for server in servers {
+        groups[usize::from(!server.pinned)].push(server.id.as_str());
+    }
+    let [pinned, unpinned] = groups;
+    (pinned, unpinned)
 }
 
 /// The floating menu of a server row.
@@ -300,10 +317,10 @@ fn body(
     titlebar_height: Pixels,
     cx: &Context<Workspace>,
 ) -> Div {
-    let (pinned, unpinned) = split(&workspace.servers);
+    let grouped = workspace.servers.iter().any(|server| server.pinned);
     let reorder = workspace.reorder.as_ref();
     // Without pinned servers the heading becomes the pinned drop zone while dragging.
-    let heading_zone = reorder.filter(|_| pinned.is_empty());
+    let heading_zone = reorder.filter(|_| !grouped);
     let mut heading = div()
         .debug_selector(|| "sidebar-heading".into())
         .flex()
@@ -395,28 +412,25 @@ fn body(
     }
 
     let drag = reorder.map(|reorder| (reorder.id.as_str(), reorder.target));
-    let positions = layout(&pinned, &unpinned, drag);
+    let positions = layout_groups(
+        workspace.servers.iter().filter(|server| server.pinned),
+        workspace.servers.iter().filter(|server| !server.pinned),
+        grouped,
+        |server| server.id.as_str(),
+        drag,
+    );
     let settle = workspace.settling();
-    let ordered = pinned
-        .iter()
-        .chain(&unpinned)
-        .filter(|id| drag.is_none_or(|(dragged, _)| dragged != **id));
-    let mut servers = HashMap::with_capacity(workspace.servers.len());
-    for server in &workspace.servers {
-        servers.entry(server.id.as_str()).or_insert(server);
-    }
-    let rows = ordered
-        .zip(&positions.rows)
-        .filter_map(|(id, &(_, y))| {
-            let server = servers.get(id)?;
-            let from = settle
-                .filter(|(settling, _)| settling == id)
-                .map(|(_, y)| y);
-            Some(row(server, y, from, workspace, theme, cx))
-        })
-        .collect::<Vec<_>>();
+    let rows = positions.rows.iter().map(|&(server, y)| {
+        let from = settle
+            .filter(|(settling, _)| *settling == &server.id)
+            .map(|(_, y)| y);
+        row(server, y, from, workspace, theme, cx)
+    });
     let dragged = reorder.and_then(|reorder| {
-        let server = servers.get(reorder.id.as_str())?;
+        let server = workspace
+            .servers
+            .iter()
+            .find(|server| server.id == reorder.id)?;
         Some(floating_card(
             server,
             card_top(reorder, positions.height),
@@ -720,7 +734,7 @@ fn status(connection: Option<&Connection>, theme: Theme) -> (&'static str, gpui:
     }
 }
 
-fn labels(server: &Server, theme: Theme, end_padding: bool) -> Div {
+fn labels(server: &Server, endpoint: String, theme: Theme, end_padding: bool) -> Div {
     div()
         .flex()
         .flex_col()
@@ -737,7 +751,7 @@ fn labels(server: &Server, theme: Theme, end_padding: bool) -> Div {
                 .truncate()
                 .text_size(px(12.))
                 .text_color(theme.secondary_text)
-                .child(format!("{}@{}", server.user, server.host)),
+                .child(endpoint),
         )
 }
 
@@ -763,7 +777,12 @@ fn floating_card(server: &Server, top: f32, workspace: &Workspace, theme: Theme)
         .bg(theme.raised)
         .shadow_md()
         .child(status_dot(color, pulse))
-        .child(labels(server, theme, false))
+        .child(labels(
+            server,
+            format!("{}@{}", server.user, server.host),
+            theme,
+            false,
+        ))
 }
 
 fn row(
@@ -839,7 +858,7 @@ fn row(
                         .cursor_pointer()
                         .aria_label(format!("{}, {endpoint}, {status}", server.display_name()))
                         .child(status_dot(color, pulse))
-                        .child(labels(server, theme, shown))
+                        .child(labels(server, endpoint, theme, shown))
                         .on_drag(drag, move |drag, offset, window, cx| {
                             // The row leaves the tree while dragged, so Escape needs the root focus.
                             root_focus.focus(window, cx);
@@ -882,7 +901,11 @@ fn row(
                     }),
                 ),
         )
-        .with_spring(format!("server-y-{id}"), spring, move |row, y| row.top(y))
+        .with_spring(
+            (ElementId::Name(id.clone().into()), "server-y"),
+            spring,
+            move |row, y| row.top(y),
+        )
 }
 
 /// Pin toggle shown on hover, and while the row is selected or its menu is open.

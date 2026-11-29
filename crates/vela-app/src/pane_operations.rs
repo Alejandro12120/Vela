@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, io};
 
-use gpui::{AppContext, DragMoveEvent, EntityId, Point, WeakEntity};
+use gpui::{AppContext, DragMoveEvent, EntityId, Point, SharedString, WeakEntity};
 use vela_core::transfer::{Direction, Spec};
 
 use super::*;
@@ -127,9 +127,32 @@ pub(super) struct Operations {
 pub(super) struct Drag {
     pub side: Side,
     pane: EntityId,
-    pub(super) paths: Arc<[PathBuf]>,
-    label: String,
+    pub(super) paths: DragPaths,
+    label: SharedString,
     icon: IconName,
+}
+
+#[derive(Clone)]
+pub(super) enum DragPaths {
+    Single(Arc<Path>),
+    Multi(Arc<[PathBuf]>),
+}
+
+impl DragPaths {
+    fn iter(&self) -> impl Iterator<Item = &Path> + Clone {
+        let (single, multi) = match self {
+            Self::Single(path) => (Some(path.as_ref()), &[][..]),
+            Self::Multi(paths) => (None, paths.as_ref()),
+        };
+        single.into_iter().chain(multi.iter().map(PathBuf::as_path))
+    }
+
+    pub(super) fn shared(&self) -> Arc<[PathBuf]> {
+        match self {
+            Self::Single(path) => Arc::from([path.to_path_buf()]),
+            Self::Multi(paths) => paths.clone(),
+        }
+    }
 }
 
 pub(super) struct DragChip {
@@ -179,21 +202,17 @@ impl Pane {
     pub(super) fn drag(
         &self,
         path: &Arc<Path>,
-        selected: Arc<[PathBuf]>,
-        name: &str,
+        name: &SharedString,
         icon: IconName,
         pane: EntityId,
     ) -> Option<Drag> {
         self.operations.as_ref()?;
-        let paths = if self.tree.selected.contains(path) {
-            selected
+        let (paths, label) = if self.tree.selected.len() > 1 && self.tree.selected.contains(path) {
+            let selected = self.selected_paths();
+            let label = format!("{} items", selected.len()).into();
+            (DragPaths::Multi(selected), label)
         } else {
-            Arc::from([path.to_path_buf()])
-        };
-        let label = if paths.len() == 1 {
-            name.to_owned()
-        } else {
-            format!("{} items", paths.len())
+            (DragPaths::Single(path.clone()), name.clone())
         };
         Some(Drag {
             side: self.source.side(),
@@ -263,7 +282,7 @@ impl Pane {
                 &self.tree.rows,
                 self.root(),
                 hovered,
-                &drag.paths,
+                drag.paths.iter(),
                 drag.pane == cx.entity_id(),
             )
         } else {
@@ -317,7 +336,7 @@ impl Pane {
         let Some(target) = target.filter(|_| self.accepts_drag(drag, cx.entity_id())) else {
             return;
         };
-        let sources = drag.paths.to_vec();
+        let sources = drag.paths.iter().map(Path::to_path_buf).collect();
         let folder = target.folder;
         if drag.pane == cx.entity_id() {
             let move_files = MoveFiles { sources, folder };
@@ -491,15 +510,16 @@ impl Pane {
 
     /// The only selected row when it is a regular file.
     fn selected_file(&self) -> Option<&tree::Row> {
-        let mut rows = self
-            .tree
-            .rows
-            .iter()
-            .filter(|row| self.tree.selected.contains(row.path()));
-        let row = rows.next()?;
-        if rows.next().is_some() {
+        if self.tree.selected.len() != 1 {
             return None;
         }
+        let selected = |row: &&tree::Row| self.tree.selected.contains(row.path());
+        let row = self
+            .tree
+            .cursor_index()
+            .and_then(|index| self.tree.rows.get(index))
+            .filter(selected)
+            .or_else(|| self.tree.rows.iter().find(selected))?;
         row.entry()
             .is_some_and(|entry| entry.kind == EntryKind::File)
             .then_some(row)

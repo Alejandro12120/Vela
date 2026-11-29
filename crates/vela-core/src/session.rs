@@ -119,16 +119,11 @@ impl Client {
 
     pub async fn effective_identities(&self, spec: ConnectionSpec) -> Result<Vec<PathBuf>, Error> {
         let (send, reply) = oneshot::channel();
-        let app = self.app.clone();
-        let requests = self.send_request.clone();
         let stopping = self.stopping.clone();
         self.submit(async move {
             let result = tokio::select! {
                 _ = stopping.recv() => Err(Error::Cancelled),
-                result = async {
-                    let askpass = askpass::Server::start(app, requests, spec.destination())?;
-                    ssh::identities(&spec, &askpass).await
-                } => result,
+                result = ssh::identities(&spec) => result,
             };
             let _ = send.send(result);
         })
@@ -564,7 +559,7 @@ impl Session {
         .await
     }
 
-    async fn run<T, F>(
+    pub(crate) async fn run<T, F>(
         &self,
         operation: impl FnOnce(Arc<Sftp>) -> F + Send + 'static,
     ) -> Result<T, Error>
@@ -575,7 +570,7 @@ impl Session {
         self.run_cancellable(None, operation).await
     }
 
-    async fn run_cancellable<T, F>(
+    pub(crate) async fn run_cancellable<T, F>(
         &self,
         cancel: Option<Arc<AtomicBool>>,
         operation: impl FnOnce(Arc<Sftp>) -> F + Send + 'static,

@@ -10,7 +10,10 @@ use std::{
     collections::HashMap,
     fs::{self, File},
     io::{self, Read, Write},
-    os::unix::{fs::PermissionsExt, process::CommandExt},
+    os::unix::{
+        fs::{MetadataExt, PermissionsExt},
+        process::CommandExt,
+    },
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -657,23 +660,33 @@ pub fn download_and_install(
     let archive_path = tmp.path().join(&release.asset);
     let archive_sig = tmp.path().join(format!("{}.sshsig", release.asset));
 
-    let actual_sha256 = download_archive_with_progress(
-        &release.url,
-        &archive_path,
-        release.size,
-        strict_https,
-        |downloaded, total| {
-            let ratio = if total > 0 {
-                (downloaded as f32 / total as f32).clamp(0., 1.)
-            } else {
-                0.5
-            };
-            on_progress(Progress {
-                stage: Stage::Downloading,
-                fraction: 0.03 + ratio * 0.82,
-            });
-        },
-    )?;
+    let (actual_sha256, signature) = std::thread::scope(|scope| {
+        let signature = scope.spawn(|| {
+            download_small_file(&release.sig_url, &archive_sig, MAX_SIG_BYTES, strict_https)
+        });
+        let archive = download_archive_with_progress(
+            &release.url,
+            &archive_path,
+            release.size,
+            strict_https,
+            |downloaded, total| {
+                let ratio = if total > 0 {
+                    (downloaded as f32 / total as f32).clamp(0., 1.)
+                } else {
+                    0.5
+                };
+                on_progress(Progress {
+                    stage: Stage::Downloading,
+                    fraction: 0.03 + ratio * 0.82,
+                });
+            },
+        );
+        (
+            archive,
+            signature.join().expect("signature download panicked"),
+        )
+    });
+    let actual_sha256 = actual_sha256?;
 
     on_progress(Progress {
         stage: Stage::Verifying,
@@ -684,7 +697,7 @@ pub fn download_and_install(
         return Err(UpdateError::ChecksumMismatch);
     }
 
-    download_small_file(&release.sig_url, &archive_sig, MAX_SIG_BYTES, strict_https)?;
+    signature?;
     verify_sshsig(
         &archive_path,
         &archive_sig,
@@ -1096,7 +1109,16 @@ fn atomic_replace_binary(src_bin: &Path, dest_bin: &Path) -> Result<(), UpdateEr
         .ok_or_else(|| UpdateError::InstallFailed("couldn't locate the binary's folder".into()))?;
     let tmp_bin = bin_dir.join(format!(".vela.update.{}", std::process::id()));
     let _ = fs::remove_file(&tmp_bin);
-    fs::copy(src_bin, &tmp_bin).map_err(|err| {
+    let stage = fs::symlink_metadata(src_bin).and_then(|metadata| {
+        if metadata.is_file() && metadata.nlink() == 1 {
+            match fs::rename(src_bin, &tmp_bin) {
+                Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {}
+                result => return result,
+            }
+        }
+        fs::copy(src_bin, &tmp_bin).map(drop)
+    });
+    stage.map_err(|err| {
         UpdateError::InstallFailed(format!(
             "no write permission for {}: {err}",
             bin_dir.display()

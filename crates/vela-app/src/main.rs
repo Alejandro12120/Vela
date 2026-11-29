@@ -127,8 +127,9 @@ fn main() {
                                 ..Default::default()
                             },
                             |window, cx| {
-                                #[cfg(target_os = "linux")]
                                 window.on_next_frame(|_, cx| {
+                                    terminal::view::warm_font_names(cx);
+                                    #[cfg(target_os = "linux")]
                                     cx.background_executor()
                                         .spawn(async {
                                             let _ = crate::theme::monospace();

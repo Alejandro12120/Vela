@@ -115,6 +115,28 @@ pub struct Index {
     _lock: File,
 }
 
+type IndexOperation = Box<dyn FnOnce(&mut Index) + Send>;
+
+pub struct IndexWriter(async_channel::Sender<IndexOperation>);
+
+impl IndexWriter {
+    /// Submit immediately, so the worker applies changes in caller order.
+    pub fn submit<T, F>(&self, operation: F) -> impl Future<Output = io::Result<T>> + use<T, F>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Index) -> T + Send + 'static,
+    {
+        let (send, reply) = async_channel::bounded(1);
+        let sent = self.0.try_send(Box::new(move |index| {
+            let _ = send.try_send(operation(index));
+        }));
+        async move {
+            sent.map_err(|_| io::Error::other("The edit index is closed"))?;
+            reply.recv().await.map_err(io::Error::other)
+        }
+    }
+}
+
 fn private_dir(path: &Path) -> io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o700).create(path)?;
     if !fs::symlink_metadata(path)?.is_dir() {
@@ -204,6 +226,15 @@ pub(crate) fn migrate_index(
     root: &Path,
     legacy_cache: Option<&Path>,
 ) -> io::Result<bool> {
+    let mut current = Records::load(target)?;
+    let imported = if legacy.try_exists()? {
+        Records::load(legacy)?
+    } else {
+        Records::default()
+    };
+    if current.edits.is_empty() && imported.edits.is_empty() {
+        return Ok(false);
+    }
     let legacy_inline = legacy.join("edit-cache");
     let target_inline = target.join("edit-cache");
     let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
@@ -216,8 +247,6 @@ pub(crate) fn migrate_index(
     .flatten()
     .map(|path| (path, canonical(path)))
     .collect();
-    let mut current = Records::load(target)?;
-    let imported = Records::load(legacy)?;
     let current_root = canonical(root);
     if imported.edits.is_empty()
         && current
@@ -301,6 +330,16 @@ pub(crate) fn migrate_index(
 }
 
 impl Index {
+    pub fn into_worker(mut self) -> (IndexWriter, impl Future<Output = Self>) {
+        let (send, receive) = async_channel::unbounded::<IndexOperation>();
+        (IndexWriter(send), async move {
+            while let Ok(operation) = receive.recv().await {
+                operation(&mut self);
+            }
+            self
+        })
+    }
+
     pub fn load(dir: PathBuf, root: PathBuf) -> io::Result<Self> {
         private_dir(&root)?;
         let root = root.canonicalize()?;
@@ -386,7 +425,18 @@ impl Index {
         else {
             return Ok(false);
         };
-        let row = &self.records.edits[i];
+        if !Self::remove_copy(&self.records.edits[i], discard)? {
+            return Ok(false);
+        }
+        let removed = self.records.edits.remove(i);
+        if let Err(error) = self.save() {
+            self.records.edits.insert(i, removed);
+            return Err(error);
+        }
+        Ok(true)
+    }
+
+    fn remove_copy(row: &Edit, discard: bool) -> io::Result<bool> {
         if !discard
             && (row.state != State::Synced
                 || !matches!(content(&row.local_path), Ok((_, hash)) if hash == row.baseline.sha256))
@@ -406,29 +456,51 @@ impl Index {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        let removed = self.records.edits.remove(i);
-        if let Err(error) = self.save() {
-            self.records.edits.insert(i, removed);
-            return Err(error);
-        }
         Ok(true)
     }
 
     pub fn cleanup_synced(&mut self) -> io::Result<()> {
-        let targets: Vec<_> = self
-            .edits()
-            .iter()
-            .filter(|edit| edit.state == State::Synced)
-            .map(|edit| edit.target.clone())
-            .collect();
-        for target in targets {
-            if !self.remove(&target, false)? {
-                let mut row = self.get(&target).unwrap().clone();
-                row.state = State::Pending;
-                self.put(row)?;
+        self.remove_synced(None)
+    }
+
+    /// Clear selected synced copies without changing edits whose bytes changed.
+    pub fn clear_synced(&mut self, targets: &HashSet<Target>) -> io::Result<()> {
+        self.remove_synced(Some(targets))
+    }
+
+    fn remove_synced(&mut self, targets: Option<&HashSet<Target>>) -> io::Result<()> {
+        let previous = self.records.edits.clone();
+        let mut changed = false;
+        let mut result = Ok(());
+        self.records.edits.retain_mut(|row| {
+            if result.is_err() && targets.is_none()
+                || row.state != State::Synced
+                || targets.is_some_and(|targets| !targets.contains(&row.target))
+            {
+                return true;
             }
+            match Self::remove_copy(row, false) {
+                Ok(true) => {
+                    changed = true;
+                    false
+                }
+                Ok(false) if targets.is_none() => {
+                    changed = true;
+                    row.state = State::Pending;
+                    true
+                }
+                Ok(false) => true,
+                Err(error) => {
+                    result = Err(error);
+                    true
+                }
+            }
+        });
+        if changed && let Err(error) = self.save() {
+            self.records.edits = previous;
+            return Err(error);
         }
-        Ok(())
+        result
     }
 }
 
@@ -520,29 +592,39 @@ fn version(meta: &Metadata) -> io::Result<LocalVersion> {
     })
 }
 
-fn read_content(path: &Path, mut copy: impl Write) -> io::Result<(LocalVersion, String)> {
+fn read_content(path: &Path, copy: impl Write) -> io::Result<(LocalVersion, String)> {
     let expected = version(&fs::symlink_metadata(path)?)?;
+    let hash = read_version(path, copy, &expected)?;
+    Ok((expected, hash))
+}
+
+fn read_version(path: &Path, mut copy: impl Write, expected: &LocalVersion) -> io::Result<String> {
     let mut file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
-    if version(&file.metadata()?)? != expected {
+    if &version(&file.metadata()?)? != expected {
         return Err(io::ErrorKind::WouldBlock.into());
     }
     let mut hash = Sha256::new();
     let mut buffer = vec![0; 64 * 1024];
+    let mut size = 0u64;
     loop {
         let n = file.read(&mut buffer)?;
         if n == 0 {
             break;
         }
+        size = size.saturating_add(n as u64);
+        if size > expected.stamp.size {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         hash.update(&buffer[..n]);
         copy.write_all(&buffer[..n])?;
     }
-    if version(&fs::symlink_metadata(path)?)? != expected {
+    if &version(&fs::symlink_metadata(path)?)? != expected {
         return Err(io::ErrorKind::WouldBlock.into());
     }
-    Ok((expected, format!("{:x}", hash.finalize())))
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 fn content(path: &Path) -> io::Result<(Stamp, String)> {
@@ -550,9 +632,14 @@ fn content(path: &Path) -> io::Result<(Stamp, String)> {
 }
 
 pub struct Snapshot {
-    file: File,
+    body: SnapshotBody,
     local: Stamp,
     sha256: String,
+}
+
+enum SnapshotBody {
+    Memory(Vec<u8>),
+    File(File),
 }
 
 impl Edit {
@@ -565,20 +652,33 @@ impl Edit {
         if version(&fs::symlink_metadata(path)?)? != first {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        // Snapshot outside the watched directory. An unnamed file survives
-        // only while the worker owns its descriptor.
-        let mut output = tempfile::tempfile_in(path.parent().unwrap().parent().unwrap())?;
-        let (latest, sha256) = read_content(path, &mut output)?;
-        output.rewind()?;
-        if first != latest {
-            return Err(io::ErrorKind::WouldBlock.into());
+        if first.stamp == self.baseline.local {
+            let hash = read_version(path, io::sink(), &first)?;
+            if hash == self.baseline.sha256 {
+                if metadata.mode() & 0o777 != 0o600 {
+                    fs::set_permissions(path, Permissions::from_mode(0o600))?;
+                }
+                return Ok(None);
+            }
         }
+        const MEMORY_LIMIT: usize = 2 * 1024 * 1024;
+        let (body, sha256) = if first.stamp.size <= MEMORY_LIMIT as u64 {
+            let mut bytes = Vec::with_capacity(first.stamp.size as usize);
+            let result = read_version(path, &mut bytes, &first)?;
+            (SnapshotBody::Memory(bytes), result)
+        } else {
+            // Keep the unnamed snapshot outside the watched directory.
+            let mut output = tempfile::tempfile_in(path.parent().unwrap().parent().unwrap())?;
+            let result = read_version(path, &mut output, &first)?;
+            output.rewind()?;
+            (SnapshotBody::File(output), result)
+        };
         if metadata.mode() & 0o777 != 0o600 {
             fs::set_permissions(path, Permissions::from_mode(0o600))?;
         }
         Ok((sha256 != self.baseline.sha256).then_some(Snapshot {
-            file: output,
-            local: latest.stamp,
+            body,
+            local: first.stamp,
             sha256,
         }))
     }
@@ -592,31 +692,56 @@ pub struct OpenRemote {
 impl OpenRemote {
     pub async fn inspect(session: &Session, target: &Target) -> Result<Self, Error> {
         let path = target.remote_path.clone();
-        let stamp = Stamp::remote(&session.stat(path.clone()).await?).ok_or_else(|| {
-            Error::Sftp("Editing requires a regular file with a modification time and size".into())
-        })?;
-        let canonical = session.realpath(path).await?;
-        Ok(Self { canonical, stamp })
+        session
+            .run(move |sftp| async move {
+                let mut fs = sftp.fs();
+                let (entry, canonical) =
+                    tokio::join!(crate::sftp::stat(&sftp, &path), fs.canonicalize(&path));
+                let stamp = Stamp::remote(&entry?).ok_or_else(|| {
+                    Error::Sftp(
+                        "Editing requires a regular file with a modification time and size".into(),
+                    )
+                })?;
+                Ok(Self {
+                    canonical: canonical?,
+                    stamp,
+                })
+            })
+            .await
     }
 
-    async fn download(&self, session: &Session, directory: &Path) -> Result<NamedTempFile, Error> {
+    async fn download(
+        &self,
+        session: &Session,
+        directory: &Path,
+    ) -> Result<(NamedTempFile, String), Error> {
         let staged = NamedTempFile::new_in(directory)?;
-        session
-            .download(
-                self.canonical.clone(),
-                staged.path().to_owned(),
-                |_| {},
-                Arc::new(AtomicBool::new(false)),
-            )
+        let path = self.canonical.clone();
+        let local = staged.as_file().try_clone()?;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let sha256 = session
+            .run_cancellable(Some(cancel.clone()), move |sftp| async move {
+                let mut hash = Sha256::new();
+                crate::sftp::check_cancel(&cancel)?;
+                let source = sftp.open(path).await?;
+                let mut local = tokio::fs::File::from_std(local);
+                crate::sftp::read_file(source, &mut local, &|_| {}, &cancel, None, Some(&mut hash))
+                    .await?;
+                Ok(format!("{:x}", hash.finalize()))
+            })
             .await?;
+        let written = version(&staged.as_file().metadata()?)?;
         if Stamp::remote(&session.stat(self.canonical.clone()).await?) != Some(self.stamp)
-            || staged.as_file().metadata()?.len() != self.stamp.size
+            || written.stamp.size != self.stamp.size
         {
             return Err(Error::Sftp(
                 "The remote file changed during download".into(),
             ));
         }
-        Ok(staged)
+        if written != version(&fs::symlink_metadata(staged.path())?)? {
+            return Err(io::Error::from(io::ErrorKind::WouldBlock).into());
+        }
+        Ok((staged, sha256))
     }
 
     pub async fn open(
@@ -631,8 +756,8 @@ impl OpenRemote {
                 .file_name()
                 .ok_or_else(|| io::Error::other("The filename is missing"))?,
         );
-        let staged = self.download(session, directory).await?;
-        let (local, sha256) = content(staged.path())?;
+        let (staged, sha256) = self.download(session, directory).await?;
+        let local = Stamp::local(&staged.as_file().metadata()?)?;
         staged
             .persist_noclobber(&local_path)
             .map_err(|err| err.error)?;
@@ -684,11 +809,17 @@ impl Edit {
         if remote.canonical != self.canonical_remote {
             return Err(Error::Sftp("The remote path has changed".into()));
         }
-        let staged = remote
+        let (before, hash) = read_content(&self.local_path, io::sink())?;
+        if hash != self.baseline.sha256 {
+            return Ok(None);
+        }
+        let (staged, sha256) = remote
             .download(session, self.local_path.parent().unwrap())
             .await?;
-        let (local, sha256) = content(staged.path())?;
-        if content(&self.local_path)?.1 != self.baseline.sha256 {
+        let local = Stamp::local(&staged.as_file().metadata()?)?;
+        if version(&fs::symlink_metadata(&self.local_path)?)? != before
+            && content(&self.local_path)?.1 != self.baseline.sha256
+        {
             return Ok(None);
         }
         staged
@@ -714,7 +845,7 @@ impl Edit {
             copy.push(".");
             copy.push(ext);
         }
-        let mut staged = remote.download(session, parent).await?;
+        let (mut staged, _) = remote.download(session, parent).await?;
         for n in 1.. {
             let path = parent.join(if n == 1 {
                 copy.clone()
@@ -741,13 +872,13 @@ pub(crate) async fn upload(
     expected: Stamp,
     cancel: &AtomicBool,
 ) -> Result<Upload, Error> {
-    let mut source = tokio::fs::File::from_std(snapshot.file);
     let mut sftp_fs = sftp.fs();
-    let stamp = crate::transfer::remote_existing(sftp, path)
-        .await?
-        .as_ref()
-        .and_then(Stamp::remote);
-    if stamp != Some(expected) || sftp_fs.canonicalize(path).await? != canonical {
+    let (existing, resolved) = tokio::join!(
+        crate::transfer::remote_existing(sftp, path),
+        sftp_fs.canonicalize(path),
+    );
+    let stamp = existing?.as_ref().and_then(Stamp::remote);
+    if stamp != Some(expected) || resolved? != canonical {
         return Ok(Upload::Conflict(stamp));
     }
     crate::sftp::check_cancel(cancel)?;
@@ -767,8 +898,23 @@ pub(crate) async fn upload(
     }
     crate::sftp::check_cancel(cancel)?;
     destination.set_len(0).await?;
-    let result =
-        crate::sftp::write_file(&mut source, &mut destination, &|_| {}, cancel, false).await;
+    let result = match snapshot.body {
+        SnapshotBody::Memory(bytes) => {
+            async {
+                crate::sftp::check_cancel(cancel)?;
+                for chunk in bytes.chunks(crate::sftp::CHUNK_SIZE) {
+                    destination.write_all(chunk).await?;
+                    crate::sftp::check_cancel(cancel)?;
+                }
+                Ok::<_, Error>(())
+            }
+            .await
+        }
+        SnapshotBody::File(file) => {
+            let mut source = tokio::fs::File::from_std(file);
+            crate::sftp::write_file(&mut source, &mut destination, &|_| {}, cancel, false).await
+        }
+    };
     let written = destination.metadata().await;
     let closed = destination.close().await;
     result?;
@@ -848,6 +994,29 @@ mod tests {
             },
             state,
         }
+    }
+
+    #[tokio::test]
+    async fn edit_index_worker_persists_operations_in_submission_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("cache");
+        let index = Index::load(temp.path().to_owned(), root.clone()).unwrap();
+        let row = local_edit(&index, "note.txt", State::Synced);
+        let target = row.target.clone();
+        let (writer, worker) = index.into_worker();
+        let putting = writer.submit(move |index| index.put(row));
+        let removing = writer.submit(move |index| index.remove(&target, false));
+        drop(writer);
+        let (index, removed, put) = tokio::join!(worker, removing, putting);
+        put.unwrap().unwrap();
+        assert!(removed.unwrap().unwrap());
+        drop(index);
+        assert!(
+            Index::load(temp.path().to_owned(), root)
+                .unwrap()
+                .edits()
+                .is_empty()
+        );
     }
 
     #[test]

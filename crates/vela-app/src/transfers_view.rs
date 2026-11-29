@@ -1,14 +1,14 @@
 use std::{
     borrow::Cow,
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     path::PathBuf,
     rc::Rc,
     time::{Duration, Instant, SystemTime},
 };
 
 use gpui::{
-    AnimationExt, Context, Entity, FocusHandle, FontWeight, Render, Role, SpringAnimation,
-    WeakEntity, Window, div, prelude::*, px,
+    AnimationExt, App, Context, Entity, FocusHandle, FontWeight, ListAlignment, ListSizingBehavior,
+    ListState, Render, Role, SpringAnimation, WeakEntity, Window, div, list, prelude::*, px,
 };
 use vela_core::{
     Session,
@@ -149,6 +149,11 @@ pub(crate) enum TransferOrigin {
 pub struct Transfers {
     session: Session,
     rows: Vec<Row>,
+    row_indices: HashMap<JobId, usize>,
+    history: Option<HistoryState>,
+    history_dirty: bool,
+    frame_pending: bool,
+    dialog_revision: u64,
     expanded: bool,
     conflicts: Vec<PendingConflict>,
     deletion: Option<Deletion>,
@@ -165,6 +170,11 @@ impl Transfers {
         Self {
             session,
             rows: Vec::new(),
+            row_indices: HashMap::new(),
+            history: None,
+            history_dirty: false,
+            frame_pending: false,
+            dialog_revision: 0,
             expanded: dev::transfer_expanded(),
             conflicts: Vec::new(),
             deletion: None,
@@ -233,7 +243,7 @@ impl Transfers {
             let id = job.id;
             if this
                 .update_in(cx, |this, _, cx| {
-                    this.rows.push(Row {
+                    this.push_row(Row {
                         id,
                         direction,
                         relay,
@@ -256,47 +266,64 @@ impl Transfers {
                 return;
             }
 
-            while let Ok(event) = job.events.recv().await {
-                if dev::logging() {
-                    dev::log(format_args!("job {id}: {event:?}"));
-                }
-                if let Event::Item {
-                    destination: Some(path),
-                    ..
-                } = &event
-                    && let Some(parent) = path.parent()
-                {
-                    changed.insert(parent.to_owned());
-                }
-                let finished = matches!(event, Event::Finished(_));
-                if this
-                    .update_in(cx, |this, window, cx| {
+            while let Ok(first) = job.events.recv().await {
+                let result = this.update_in(cx, |this, window, cx| {
+                    let mut event = first;
+                    let mut immediate = false;
+                    let finished = loop {
+                        if dev::logging() {
+                            dev::log(format_args!("job {id}: {event:?}"));
+                        }
+                        match &event {
+                            Event::Item {
+                                destination: Some(path),
+                                ..
+                            } => {
+                                if let Some(parent) = path.parent() {
+                                    changed.insert(parent.to_owned());
+                                }
+                            }
+                            Event::Progress { .. } | Event::File { .. } | Event::Item { .. } => {}
+                            _ => immediate = true,
+                        }
+                        let finished = matches!(event, Event::Finished(_));
                         if let Event::Conflict(conflict) = event {
-                            this.conflicts.push(PendingConflict {
+                            this.push_conflict(PendingConflict {
                                 job: Some(id),
                                 conflict,
                                 allow_overwrite: true,
                             });
-                        } else if let Some(row) = this.rows.iter_mut().find(|row| row.id == id) {
-                            row.update(event);
+                            break false;
                         }
+                        this.update_row(id, event);
                         if finished {
-                            this.conflicts.retain(|pending| pending.job != Some(id));
+                            this.remove_job_conflicts(id);
                             this.restore_focus(window, cx);
+                            break true;
                         }
+                        let Ok(next) = job.events.try_recv() else {
+                            break false;
+                        };
+                        event = next;
+                    };
+                    if immediate {
                         cx.notify();
-                    })
-                    .is_err()
-                {
-                    job.cancel.cancel();
-                    return;
-                }
-                if finished {
-                    break;
+                    } else {
+                        this.notify_next_frame(window, cx);
+                    }
+                    finished
+                });
+                match result {
+                    Ok(true) => break,
+                    Ok(false) => {}
+                    Err(_) => {
+                        job.cancel.cancel();
+                        return;
+                    }
                 }
             }
             let _ = this.update_in(cx, |this, window, cx| {
-                if let Some(row) = this.rows.iter_mut().find(|row| row.id == id)
+                if let Some(row) = this.row_mut(id)
                     && matches!(
                         row.status,
                         Status::Queued | Status::Preparing | Status::Running
@@ -305,7 +332,8 @@ impl Transfers {
                     row.status = Status::Error;
                     row.details
                         .push("The session ended during the transfer.".into());
-                    this.conflicts.retain(|pending| pending.job != Some(id));
+                    this.history_dirty = true;
+                    this.remove_job_conflicts(id);
                     this.restore_focus(window, cx);
                     cx.notify();
                 }
@@ -320,7 +348,7 @@ impl Transfers {
     pub fn track_stage(&mut self, job: &transfer::Job, purpose: Purpose, cx: &mut Context<Self>) {
         self.error = None;
         self.finder_notice = None;
-        self.rows.push(Row {
+        self.push_row(Row {
             id: job.id,
             direction: Direction::Download,
             relay: None,
@@ -338,10 +366,70 @@ impl Transfers {
         cx.notify();
     }
 
-    pub fn stage_event(&mut self, id: JobId, event: Event, cx: &mut Context<Self>) {
-        if let Some(row) = self.rows.iter_mut().find(|row| row.id == id) {
-            row.update(event);
-            cx.notify();
+    fn push_row(&mut self, row: Row) {
+        self.row_indices.insert(row.id, self.rows.len());
+        self.rows.push(row);
+        self.history_dirty = true;
+    }
+
+    fn row_mut(&mut self, id: JobId) -> Option<&mut Row> {
+        self.rows.get_mut(*self.row_indices.get(&id)?)
+    }
+
+    fn update_row(&mut self, id: JobId, event: Event) -> bool {
+        let Some(row) = self.row_mut(id) else {
+            return false;
+        };
+        let details = row.details.len();
+        row.update(event);
+        self.history_dirty |= details != row.details.len();
+        true
+    }
+
+    fn notify_next_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.frame_pending {
+            return;
+        }
+        self.frame_pending = true;
+        let weak = cx.weak_entity();
+        window.on_next_frame(move |_, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                this.frame_pending = false;
+                cx.notify();
+            });
+        });
+    }
+
+    pub fn stage_event(
+        &mut self,
+        id: JobId,
+        event: Event,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let coalesce = matches!(
+            event,
+            Event::File { .. } | Event::Progress { .. } | Event::Item { .. }
+        );
+        if self.update_row(id, event) {
+            if coalesce {
+                self.notify_next_frame(window, cx);
+            } else {
+                cx.notify();
+            }
+        }
+    }
+
+    fn push_conflict(&mut self, conflict: PendingConflict) {
+        self.conflicts.push(conflict);
+        self.dialog_revision += 1;
+    }
+
+    fn remove_job_conflicts(&mut self, id: JobId) {
+        let original = self.conflicts.len();
+        self.conflicts.retain(|pending| pending.job != Some(id));
+        if self.conflicts.len() != original {
+            self.dialog_revision += 1;
         }
     }
 
@@ -386,6 +474,7 @@ impl Transfers {
                 paths,
                 pane,
             });
+            self.dialog_revision += 1;
             cx.notify();
         }
     }
@@ -410,6 +499,7 @@ impl Transfers {
                 choice,
                 apply_to_all: std::mem::take(&mut self.apply_all),
             });
+            self.dialog_revision += 1;
         }
         self.restore_focus(window, cx);
         cx.notify();
@@ -433,7 +523,7 @@ impl Transfers {
                 &executor,
                 |conflict, allow_overwrite| {
                     this.update(cx, |this, cx| {
-                        this.conflicts.push(PendingConflict {
+                        this.push_conflict(PendingConflict {
                             job: None,
                             conflict,
                             allow_overwrite,
@@ -459,25 +549,49 @@ impl Transfers {
         let Some(mut deletion) = self.deletion.take() else {
             return;
         };
+        self.dialog_revision += 1;
         self.restore_focus(window, cx);
         let executor = cx.background_executor().clone();
         cx.spawn_in(window, async move |this, cx| {
-            let mut errors = Vec::new();
-            let mut parents = BTreeSet::new();
             deletion.paths.sort();
-            let mut removed: Vec<PathBuf> = Vec::new();
-            for path in deletion.paths {
-                if let Some(parent) = path.parent() {
-                    parents.insert(parent.to_owned());
+            let parents: BTreeSet<_> = deletion
+                .paths
+                .iter()
+                .filter_map(|path| path.parent())
+                .map(|parent| parent.to_owned())
+                .collect();
+            let errors = if matches!(deletion.source, Source::Local) {
+                executor
+                    .spawn(async move {
+                        let mut trash = vela_core::local::TrashBatch::default();
+                        let mut removed: Vec<PathBuf> = Vec::new();
+                        let mut errors = Vec::new();
+                        for path in deletion.paths {
+                            if removed.iter().any(|parent| path.starts_with(parent)) {
+                                continue;
+                            }
+                            match trash.trash(&path) {
+                                Ok(_) => removed.push(path),
+                                Err(error) => errors.push(format!("{} · {error}", path.display())),
+                            }
+                        }
+                        errors
+                    })
+                    .await
+            } else {
+                let mut removed: Vec<PathBuf> = Vec::new();
+                let mut errors = Vec::new();
+                for path in deletion.paths {
+                    if removed.iter().any(|parent| path.starts_with(parent)) {
+                        continue;
+                    }
+                    match deletion.source.delete(path.clone(), &executor).await {
+                        Ok(()) => removed.push(path),
+                        Err(error) => errors.push(format!("{} · {error}", path.display())),
+                    }
                 }
-                if removed.iter().any(|parent| path.starts_with(parent)) {
-                    continue;
-                }
-                match deletion.source.delete(path.clone(), &executor).await {
-                    Ok(()) => removed.push(path),
-                    Err(error) => errors.push(format!("{} · {error}", path.display())),
-                }
-            }
+                errors
+            };
             let _ = this.update_in(cx, |this, window, cx| {
                 this.error = (!errors.is_empty()).then(|| errors.join("\n"));
                 let _ = deletion.pane.update(cx, |pane, cx| {
@@ -494,7 +608,9 @@ impl Transfers {
         if !self.conflicts.is_empty() {
             self.answer(Choice::Cancel, window, cx);
         } else {
-            self.deletion = None;
+            if self.deletion.take().is_some() {
+                self.dialog_revision += 1;
+            }
             self.restore_focus(window, cx);
             cx.notify();
         }
@@ -523,6 +639,7 @@ impl Transfers {
 
     fn toggle_policy(&mut self, cx: &mut Context<Self>) {
         self.apply_all = !self.apply_all;
+        self.dialog_revision += 1;
         cx.notify();
     }
 
@@ -837,130 +954,7 @@ impl Transfers {
                 )
             })
             .when(!self.rows.is_empty(), |strip| {
-                let panel = div()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .id("transfer-history")
-                            .max_h(px(170.))
-                            .overflow_y_scroll()
-                            .px_2()
-                            .children(self.rows.iter().map(|row| {
-                                let (direction, direction_icon) = match row.direction {
-                                    Direction::Upload => {
-                                        (Cow::Borrowed("Upload"), IconName::Upload)
-                                    }
-                                    Direction::Download => {
-                                        (Cow::Borrowed("Download"), IconName::Download)
-                                    }
-                                    Direction::Relay => (
-                                        Cow::Owned(format!(
-                                            "Copy {}",
-                                            row.relay.as_deref().unwrap_or_default()
-                                        )),
-                                        IconName::Copy,
-                                    ),
-                                };
-                                let (status_icon, status_color) = match row.status {
-                                    Status::Completed => (Some(IconName::Check), theme.success),
-                                    Status::CompletedWithErrors | Status::Error => {
-                                        (Some(IconName::Error), theme.danger)
-                                    }
-                                    Status::Preparing | Status::Running => {
-                                        (Some(IconName::Spinner), theme.secondary_text)
-                                    }
-                                    Status::Queued | Status::Cancelled => {
-                                        (None, theme.secondary_text)
-                                    }
-                                };
-                                let files = if row.totals.files == 1 {
-                                    "1 file".into()
-                                } else {
-                                    format!("{} files", row.totals.files)
-                                };
-                                let bytes = file_metadata::size(&vela_core::Entry {
-                                    name: Default::default(),
-                                    kind: vela_core::EntryKind::File,
-                                    symlink_target_kind: None,
-                                    size: Some(row.totals.bytes),
-                                    mtime: None,
-                                    mode: None,
-                                });
-                                div()
-                                    .border_t_1()
-                                    .border_color(theme.border)
-                                    .py_1()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .justify_between()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_2()
-                                                    .min_w_0()
-                                                    .child(
-                                                        icon(direction_icon)
-                                                            .text_color(theme.secondary_text),
-                                                    )
-                                                    .child(div().min_w_0().truncate().child(
-                                                        format!("{direction} · {files} · {bytes}"),
-                                                    )),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_none()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_1()
-                                                    .text_color(status_color)
-                                                    .when_some(status_icon, |label, name| {
-                                                        let glyph = icon(name)
-                                                            .size(px(14.))
-                                                            .text_color(status_color);
-                                                        if name == IconName::Spinner {
-                                                            label.child(motion::spin(
-                                                                glyph,
-                                                                (
-                                                                    "transfer-spinner",
-                                                                    row.id as usize,
-                                                                ),
-                                                            ))
-                                                        } else {
-                                                            label.child(glyph)
-                                                        }
-                                                    })
-                                                    .child(status_label(row.status, row.errors)),
-                                            ),
-                                    )
-                                    .children(row.details.iter().map(|detail| {
-                                        div()
-                                            .text_size(px(12.))
-                                            .text_color(theme.secondary_text)
-                                            .child(detail.clone())
-                                    }))
-                            })),
-                    )
-                    .child(
-                        div().flex().justify_end().p_2().child(
-                            button(
-                                "clear-jobs",
-                                "Clear",
-                                Variant::Secondary,
-                                theme,
-                                cx.listener(|this, _, _, cx| {
-                                    this.rows
-                                        .retain(|row| row.active() || row.status == Status::Queued);
-                                    cx.notify();
-                                }),
-                            )
-                            .h(px(25.)),
-                        ),
-                    )
-                    .into_any_element();
+                let queue = cx.weak_entity();
                 // The height springs between its two sizes. Nothing is rendered while closed.
                 strip.child(
                     div().overflow_hidden().with_spring(
@@ -969,9 +963,9 @@ impl Transfers {
                             .to(px(if self.expanded { HISTORY_HEIGHT } else { 0. }))
                             .with_epsilon(0.5),
                         move |region, height| {
-                            region
-                                .max_h(height)
-                                .when(height > px(0.5), move |region| region.child(panel))
+                            region.max_h(height).when(height > px(0.5), move |region| {
+                                region.child(TransferHistory { queue, theme })
+                            })
                         },
                     ),
                 )
@@ -1027,6 +1021,193 @@ impl Transfers {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct HistoryItem {
+    job: JobId,
+    detail: Option<usize>,
+}
+
+struct HistoryState {
+    list: ListState,
+    items: Rc<[HistoryItem]>,
+}
+
+#[derive(IntoElement)]
+struct TransferHistory {
+    queue: WeakEntity<Transfers>,
+    theme: Theme,
+}
+
+impl RenderOnce for TransferHistory {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = self.theme;
+        self.queue
+            .update(cx, |queue, cx| {
+                let history = queue.history.get_or_insert_with(|| HistoryState {
+                    list: ListState::new(0, ListAlignment::Top, px(170.)),
+                    items: Rc::from([]),
+                });
+                if std::mem::take(&mut queue.history_dirty) {
+                    let items: Rc<[_]> = queue
+                        .rows
+                        .iter()
+                        .flat_map(|row| {
+                            std::iter::once(None)
+                                .chain((0..row.details.len()).map(Some))
+                                .map(|detail| HistoryItem {
+                                    job: row.id,
+                                    detail,
+                                })
+                        })
+                        .collect();
+                    let prefix = history
+                        .items
+                        .iter()
+                        .zip(items.iter())
+                        .take_while(|(old, new)| old == new)
+                        .count();
+                    let suffix = history.items[prefix..]
+                        .iter()
+                        .rev()
+                        .zip(items[prefix..].iter().rev())
+                        .take_while(|(old, new)| old == new)
+                        .count();
+                    history.list.splice(
+                        prefix..history.items.len() - suffix,
+                        items.len() - prefix - suffix,
+                    );
+                    history.items = items;
+                }
+                let items = history.items.clone();
+                let entity = cx.entity().downgrade();
+                let history = list(history.list.clone(), move |index, _, cx| {
+                    let Some(entity) = entity.upgrade() else {
+                        return div().into_any_element();
+                    };
+                    let queue = entity.read(cx);
+                    let item = items[index];
+                    let row = &queue.rows[queue.row_indices[&item.job]];
+                    if let Some(detail) = item.detail {
+                        div()
+                            .text_size(px(12.))
+                            .text_color(theme.secondary_text)
+                            .when(detail + 1 == row.details.len(), |row| row.pb_1())
+                            .child(row.details[detail].clone())
+                            .into_any_element()
+                    } else {
+                        history_heading(row, theme).into_any_element()
+                    }
+                })
+                .with_sizing_behavior(ListSizingBehavior::Infer)
+                .max_h(px(170.))
+                .px_2();
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(div().id("transfer-history").child(history))
+                    .child(
+                        div().flex().justify_end().p_2().child(
+                            button(
+                                "clear-jobs",
+                                "Clear",
+                                Variant::Secondary,
+                                theme,
+                                cx.listener(|this, _, _, cx| {
+                                    this.rows
+                                        .retain(|row| row.active() || row.status == Status::Queued);
+                                    this.row_indices = this
+                                        .rows
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, row)| (row.id, i))
+                                        .collect();
+                                    this.history_dirty = true;
+                                    cx.notify();
+                                }),
+                            )
+                            .h(px(25.)),
+                        ),
+                    )
+            })
+            .unwrap_or_else(|_| div())
+    }
+}
+
+fn history_heading(row: &Row, theme: Theme) -> gpui::Div {
+    let (direction, direction_icon) = match row.direction {
+        Direction::Upload => (Cow::Borrowed("Upload"), IconName::Upload),
+        Direction::Download => (Cow::Borrowed("Download"), IconName::Download),
+        Direction::Relay => (
+            Cow::Owned(format!("Copy {}", row.relay.as_deref().unwrap_or_default())),
+            IconName::Copy,
+        ),
+    };
+    let (status_icon, status_color) = match row.status {
+        Status::Completed => (Some(IconName::Check), theme.success),
+        Status::CompletedWithErrors | Status::Error => (Some(IconName::Error), theme.danger),
+        Status::Preparing | Status::Running => (Some(IconName::Spinner), theme.secondary_text),
+        Status::Queued | Status::Cancelled => (None, theme.secondary_text),
+    };
+    let files = if row.totals.files == 1 {
+        "1 file".into()
+    } else {
+        format!("{} files", row.totals.files)
+    };
+    let bytes = file_metadata::size(&vela_core::Entry {
+        name: Default::default(),
+        kind: vela_core::EntryKind::File,
+        symlink_target_kind: None,
+        size: Some(row.totals.bytes),
+        mtime: None,
+        mode: None,
+    });
+    div()
+        .border_t_1()
+        .border_color(theme.border)
+        .pt_1()
+        .when(row.details.is_empty(), |row| row.pb_1())
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .min_w_0()
+                        .child(icon(direction_icon).text_color(theme.secondary_text))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(format!("{direction} · {files} · {bytes}")),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_color(status_color)
+                        .when_some(status_icon, |label, name| {
+                            let glyph = icon(name).size(px(14.)).text_color(status_color);
+                            if name == IconName::Spinner {
+                                label.child(motion::spin(
+                                    glyph,
+                                    ("transfer-spinner", row.id as usize),
+                                ))
+                            } else {
+                                label.child(glyph)
+                            }
+                        })
+                        .child(status_label(row.status, row.errors)),
+                ),
+        )
+}
+
 impl Render for Transfers {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.strip(Theme::current(window, cx), cx)
@@ -1035,12 +1216,24 @@ impl Render for Transfers {
 
 pub struct TransferOverlay {
     transfers: Entity<Transfers>,
+    revision: u64,
 }
 
 impl TransferOverlay {
     pub fn new(transfers: Entity<Transfers>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&transfers, |_, _, cx| cx.notify()).detach();
-        Self { transfers }
+        let revision = transfers.read(cx).dialog_revision;
+        cx.observe(&transfers, |this, queue, cx| {
+            let revision = queue.read(cx).dialog_revision;
+            if this.revision != revision {
+                this.revision = revision;
+                cx.notify();
+            }
+        })
+        .detach();
+        Self {
+            transfers,
+            revision,
+        }
     }
 }
 

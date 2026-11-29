@@ -94,12 +94,14 @@ impl Theme {
 }
 
 /// Compares font family names case-insensitively, ignoring spaces and hyphens.
-pub(crate) fn family_key(value: &str) -> String {
-    value
-        .bytes()
-        .filter(|byte| !byte.is_ascii_whitespace() && *byte != b'-')
-        .map(|byte| byte.to_ascii_lowercase() as char)
-        .collect()
+pub(crate) fn family_key_eq(left: &str, right: &str) -> bool {
+    fn normalized(value: &str) -> impl Iterator<Item = u8> + '_ {
+        value
+            .bytes()
+            .filter(|byte| !byte.is_ascii_whitespace() && *byte != b'-')
+            .map(|byte| byte.to_ascii_lowercase())
+    }
+    normalized(left).eq(normalized(right))
 }
 
 pub fn monospace() -> &'static str {
@@ -147,10 +149,9 @@ pub fn monospace() -> &'static str {
                 .iter()
                 .copied()
                 .find(|family| {
-                    installed.lines().any(|line| {
-                        line.split(',')
-                            .any(|name| family_key(name) == family_key(family))
-                    })
+                    installed
+                        .lines()
+                        .any(|line| line.split(',').any(|name| family_key_eq(name, family)))
                 })
                 .unwrap_or("DejaVu Sans Mono")
                 .to_owned()

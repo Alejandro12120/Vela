@@ -10,7 +10,8 @@ use std::{
 
 use sha2::{Digest, Sha256};
 use tokio::{
-    io::AsyncReadExt,
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::UnixStream,
     process::{Child, Command},
     task::JoinHandle,
     time::{sleep, timeout},
@@ -98,13 +99,9 @@ impl ConnectionSpec {
         }
         // Profiles may use different credentials or folders on the same SSH
         // endpoint. Keep their masters independent even when OpenSSH's %C matches.
-        let control = self.server_id.as_ref().map_or_else(
+        let control = self.control_prefix().map_or_else(
             || control_dir.join("%C"),
-            |id| {
-                let digest = Sha256::digest(id.as_bytes());
-                let prefix = u64::from_be_bytes(digest[..8].try_into().expect("8 digest bytes"));
-                control_dir.join(format!("{prefix:016x}-%C"))
-            },
+            |prefix| control_dir.join(format!("{prefix}%C")),
         );
         args.extend(["-o".into(), option_path("ControlPath", &control)]);
         args.extend(
@@ -126,6 +123,14 @@ impl ConnectionSpec {
         ]);
         args.extend(remote.iter().map(OsString::from));
         args
+    }
+
+    fn control_prefix(&self) -> Option<String> {
+        self.server_id.as_ref().map(|id| {
+            let digest = Sha256::digest(id.as_bytes());
+            let prefix = u64::from_be_bytes(digest[..8].try_into().expect("8 digest bytes"));
+            format!("{prefix:016x}-")
+        })
     }
 }
 
@@ -260,23 +265,25 @@ pub(crate) fn command(
     mode: &[&str],
     remote: &[&str],
 ) -> Command {
-    let mut cmd = Command::new("/usr/bin/ssh");
-    cmd.args(spec.argv(askpass.directory(), mode, remote))
-        .stdin(Stdio::null())
-        .env("LC_ALL", "C")
-        .env_remove("SSH_ASKPASS_PROMPT")
-        .kill_on_drop(true);
+    let mut cmd = command_in(spec, askpass.directory(), mode, remote);
     askpass.configure(&mut cmd);
     cmd
 }
 
-pub(crate) async fn identities(
-    spec: &ConnectionSpec,
-    askpass: &askpass::Server,
-) -> Result<Vec<PathBuf>, Error> {
+fn command_in(spec: &ConnectionSpec, directory: &Path, mode: &[&str], remote: &[&str]) -> Command {
+    let mut cmd = Command::new("/usr/bin/ssh");
+    cmd.args(spec.argv(directory, mode, remote))
+        .stdin(Stdio::null())
+        .env("LC_ALL", "C")
+        .env_remove("SSH_ASKPASS_PROMPT")
+        .kill_on_drop(true);
+    cmd
+}
+
+pub(crate) async fn identities(spec: &ConnectionSpec) -> Result<Vec<PathBuf>, Error> {
     let output = timeout(
         CONNECT_TIMEOUT,
-        command(spec, askpass, &["-G"], &[]).output(),
+        command_in(spec, &control_dir()?, &["-G"], &[]).output(),
     )
     .await
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "ssh -G timed out"))??;
@@ -382,15 +389,12 @@ fn is_orphan(parent_comm: Option<&str>) -> bool {
 /// Removes a socket left by a killed master. Returns the effective path even
 /// when nothing needed removing, so the session can wait for orphan cleanup.
 async fn clear_stale_socket(spec: &ConnectionSpec, askpass: &askpass::Server) -> Option<PathBuf> {
-    let path = timeout(
-        CONNECT_TIMEOUT,
-        command(spec, askpass, &["-G"], &[]).output(),
-    )
-    .await
-    .ok()
-    .and_then(Result::ok)
-    .filter(|output| output.status.success())
-    .and_then(|output| control_path_from_g(&output.stdout));
+    if control_sockets(askpass.directory(), spec.control_prefix().as_deref())
+        .is_ok_and(|paths| paths.is_empty())
+    {
+        return None;
+    }
+    let path = effective_control_path(spec, askpass).await;
     if socket_missing(path.as_deref()) {
         return path;
     }
@@ -409,6 +413,105 @@ async fn clear_stale_socket(spec: &ConnectionSpec, askpass: &askpass::Server) ->
         let _ = fs::remove_file(path);
     }
     path
+}
+
+async fn effective_control_path(
+    spec: &ConnectionSpec,
+    askpass: &askpass::Server,
+) -> Option<PathBuf> {
+    timeout(
+        CONNECT_TIMEOUT,
+        command(spec, askpass, &["-G"], &[]).output(),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .filter(|output| output.status.success())
+    .and_then(|output| control_path_from_g(&output.stdout))
+}
+
+fn control_sockets(directory: &Path, prefix: Option<&str>) -> io::Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(hash) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(prefix.unwrap_or("")))
+        else {
+            continue;
+        };
+        if hash.len() == 40
+            && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && entry.file_type()?.is_socket()
+        {
+            paths.push(entry.path());
+        }
+    }
+    Ok(paths)
+}
+
+const MUX_HELLO: u32 = 1;
+const MUX_VERSION: u32 = 4;
+const MUX_ALIVE_CHECK: u32 = 0x10000004;
+const MUX_ALIVE: u32 = 0x80000005;
+const MUX_TERMINATE: u32 = 0x10000006;
+const MUX_OK: u32 = 0x80000001;
+
+struct Mux(UnixStream);
+
+impl Mux {
+    async fn connect(path: &Path) -> io::Result<Self> {
+        let mut mux = Self(UnixStream::connect(path).await?);
+        mux.send(MUX_HELLO, MUX_VERSION).await?;
+        let mut reply = [0u8; 8];
+        let length = mux.0.read_u32().await?;
+        if !(8..=4096).contains(&length) {
+            return Err(Self::invalid());
+        }
+        mux.0.read_exact(&mut reply).await?;
+        if reply[..4] != MUX_HELLO.to_be_bytes() || reply[4..] != MUX_VERSION.to_be_bytes() {
+            return Err(Self::invalid());
+        }
+        let mut extensions = [0; 4096 - 8];
+        mux.0
+            .read_exact(&mut extensions[..length as usize - 8])
+            .await?;
+        Ok(mux)
+    }
+
+    async fn send(&mut self, message: u32, argument: u32) -> io::Result<()> {
+        let mut packet = [0u8; 12];
+        packet[..4].copy_from_slice(&8u32.to_be_bytes());
+        packet[4..8].copy_from_slice(&message.to_be_bytes());
+        packet[8..].copy_from_slice(&argument.to_be_bytes());
+        self.0.write_all(&packet).await
+    }
+
+    async fn reply(&mut self, length: u32, message: u32, request: u32) -> io::Result<()> {
+        if self.0.read_u32().await? != length
+            || self.0.read_u32().await? != message
+            || self.0.read_u32().await? != request
+        {
+            return Err(Self::invalid());
+        }
+        Ok(())
+    }
+
+    async fn alive(&mut self) -> io::Result<u32> {
+        self.send(MUX_ALIVE_CHECK, 0).await?;
+        self.reply(12, MUX_ALIVE, 0).await?;
+        self.0.read_u32().await
+    }
+
+    async fn terminate(&mut self) -> io::Result<()> {
+        self.send(MUX_TERMINATE, 1).await?;
+        self.reply(8, MUX_OK, 1).await
+    }
+
+    fn invalid() -> io::Error {
+        io::Error::new(io::ErrorKind::InvalidData, "Unexpected OpenSSH mux reply")
+    }
 }
 
 fn socket_missing(path: Option<&Path>) -> bool {
@@ -530,26 +633,47 @@ impl Master {
         // Check an existing socket before trusting it. An owned master must be the
         // process listening, even if another client connected to the same host.
         let mut retried = false;
-        let mut delay = Duration::from_millis(15);
+        let mut delay = Duration::from_millis(2);
+        let prefix = self.spec.control_prefix();
         loop {
             if let Some(status) = self.process.child.try_wait()? {
                 return Err(Error::ssh(status, self.process.stderr().await));
             }
-            if socket_missing(self.control_path.as_deref()) {
+            if self.control_path.is_none() {
+                match control_sockets(self.askpass.directory(), prefix.as_deref()) {
+                    Ok(paths) if paths.is_empty() => {}
+                    Ok(paths) if paths.len() == 1 => {
+                        let path = &paths[0];
+                        if let Ok(Ok(pid)) = timeout(EXIT_TIMEOUT, async {
+                            Mux::connect(path).await?.alive().await
+                        })
+                        .await
+                            && Some(pid) == self.process.child.id()
+                        {
+                            self.control_path = Some(path.clone());
+                            return Ok(());
+                        }
+                        self.control_path = effective_control_path(&self.spec, &self.askpass).await;
+                    }
+                    _ => {
+                        self.control_path = effective_control_path(&self.spec, &self.askpass).await;
+                    }
+                }
+            }
+            if self.control_path.is_none() || socket_missing(self.control_path.as_deref()) {
                 sleep(delay).await;
-                delay = (delay + Duration::from_millis(10)).min(Duration::from_millis(50));
+                delay = Duration::from_millis(match delay.as_millis() {
+                    2 => 5,
+                    5 => 15,
+                    _ => 50,
+                });
                 continue;
             }
-            let result = self.control("check").output().await?;
-            if result.status.success() {
-                let expected = format!("Master running (pid={})", self.process.child.id().unwrap());
-                if String::from_utf8_lossy(&result.stderr)
-                    .lines()
-                    .any(|line| line == expected)
-                {
+            let (running, other_master) = self.check_master().await?;
+            if running {
+                if other_master.is_some() && other_master == self.process.child.id() {
                     return Ok(());
                 }
-                let other_master = master_pid(&result.stderr);
                 let orphan = !retried
                     && match other_master {
                         Some(pid) => is_orphan(parent_comm(pid).await.as_deref()),
@@ -558,7 +682,9 @@ impl Master {
                 if orphan {
                     // A previous instance was killed without unlinking its
                     // socket. Ask that master to exit, then reclaim the path.
-                    let _ = timeout(EXIT_TIMEOUT, self.control("exit").output()).await;
+                    if let Some(pid) = other_master {
+                        self.request_exit(pid).await;
+                    }
                     if let Some(path) = &self.control_path {
                         let deadline = Instant::now() + EXIT_TIMEOUT;
                         while fs::metadata(path).is_ok() && Instant::now() < deadline {
@@ -570,7 +696,7 @@ impl Master {
                         command(&self.spec, &self.askpass, &MASTER_ARGS, &[]).stdout(Stdio::null()),
                     )?;
                     retried = true;
-                    delay = Duration::from_millis(15);
+                    delay = Duration::from_millis(2);
                     continue;
                 }
                 return Err(Error::ConnectFailed {
@@ -586,22 +712,51 @@ impl Master {
         command(&self.spec, &self.askpass, &["-O", operation], &[])
     }
 
+    async fn check_master(&self) -> io::Result<(bool, Option<u32>)> {
+        if let Some(path) = &self.control_path
+            && let Ok(Ok(pid)) = timeout(EXIT_TIMEOUT, async {
+                Mux::connect(path).await?.alive().await
+            })
+            .await
+        {
+            return Ok((true, Some(pid)));
+        }
+        let output = self.control("check").output().await?;
+        Ok((output.status.success(), master_pid(&output.stderr)))
+    }
+
+    async fn request_exit(&self, pid: u32) -> bool {
+        if let Some(path) = &self.control_path
+            && let Ok(Ok(sent)) = timeout(EXIT_TIMEOUT, async {
+                let mut mux = Mux::connect(path).await?;
+                if mux.alive().await? != pid {
+                    return Ok(false);
+                }
+                mux.terminate().await?;
+                Ok::<_, io::Error>(true)
+            })
+            .await
+        {
+            return sent;
+        }
+        if let Ok(Ok(output)) = timeout(EXIT_TIMEOUT, self.control("check").output()).await
+            && output.status.success()
+            && master_pid(&output.stderr) == Some(pid)
+        {
+            let _ = timeout(EXIT_TIMEOUT, self.control("exit").output()).await;
+            return true;
+        }
+        false
+    }
+
     pub(crate) async fn disconnect(&mut self) -> io::Result<()> {
         if let Some(pid) = self.process.child.id() {
             // A failed startup may have found another master's socket.
-            if let Ok(Ok(output)) = timeout(EXIT_TIMEOUT, self.control("check").output()).await {
-                let expected = format!("Master running (pid={pid})");
-                if String::from_utf8_lossy(&output.stderr)
-                    .lines()
-                    .any(|line| line == expected)
-                {
-                    let _ = timeout(EXIT_TIMEOUT, self.control("exit").output()).await;
-                    // Give ssh time to unlink its socket before forcing termination.
-                    if let Ok(result) = timeout(EXIT_TIMEOUT, self.process.child.wait()).await {
-                        result?;
-                        return Ok(());
-                    }
-                }
+            if self.request_exit(pid).await
+                && let Ok(result) = timeout(EXIT_TIMEOUT, self.process.child.wait()).await
+            {
+                result?;
+                return Ok(());
             }
             // Let OpenSSH unlink its socket even if the mux exit request failed.
             // SAFETY: the child PID remains ours until we reap it below.
@@ -619,6 +774,44 @@ impl Master {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn mux_reports_pid_and_terminates_on_the_same_connection() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mux");
+        let server = tokio::net::UnixListener::bind(&path).unwrap();
+        let client = async {
+            let mut mux = Mux::connect(&path).await.unwrap();
+            assert_eq!(mux.alive().await.unwrap(), 12345);
+            mux.terminate().await.unwrap();
+        };
+        let master = async {
+            let (mut socket, _) = server.accept().await.unwrap();
+            let mut request = [0; 12];
+            socket.read_exact(&mut request).await.unwrap();
+            assert_eq!(request, [0, 0, 0, 8, 0, 0, 0, 1, 0, 0, 0, 4]);
+            socket.write_all(&request).await.unwrap();
+
+            socket.read_exact(&mut request).await.unwrap();
+            assert_eq!(request, [0, 0, 0, 8, 0x10, 0, 0, 4, 0, 0, 0, 0]);
+            socket
+                .write_all(&[0, 0, 0, 12, 0x80, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0x30, 0x39])
+                .await
+                .unwrap();
+
+            socket.read_exact(&mut request).await.unwrap();
+            assert_eq!(request, [0, 0, 0, 8, 0x10, 0, 0, 6, 0, 0, 0, 1]);
+            socket
+                .write_all(&[0, 0, 0, 8, 0x80, 0, 0, 1, 0, 0, 0, 1])
+                .await
+                .unwrap();
+        };
+        timeout(Duration::from_secs(2), async {
+            tokio::join!(client, master)
+        })
+        .await
+        .unwrap();
+    }
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     #[test]

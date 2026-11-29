@@ -1066,7 +1066,10 @@ mod tests {
 
     #[test]
     fn external_drops_resolve_folder_or_remote_root_only() {
+        #[cfg(unix)]
         let paths = [PathBuf::from("/Finder/item")];
+        #[cfg(windows)]
+        let paths = [PathBuf::from(r"C:\Explorer\item")];
         let root = Path::new("/remote");
         let folder = Path::new("/remote/folder");
         assert_eq!(

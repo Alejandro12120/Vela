@@ -109,7 +109,12 @@ pub fn monospace() -> &'static str {
     {
         "Menlo"
     }
-    #[cfg(not(target_os = "macos"))]
+    // Consolas ships with every supported Windows; there is no fontconfig.
+    #[cfg(windows)]
+    {
+        "Consolas"
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         use std::sync::OnceLock;
         static FAMILY: OnceLock<String> = OnceLock::new();

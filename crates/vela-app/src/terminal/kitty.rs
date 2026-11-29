@@ -126,6 +126,50 @@ fn family(value: &str) -> Option<String> {
     }
 }
 
+/// Windows has no `glob(3)`. `*` and `?` match within the file name, the
+/// common `themes/*.conf` form; matches are sorted like glob's results.
+#[cfg(windows)]
+fn glob(path: &Path) -> Vec<PathBuf> {
+    let (Some(folder), Some(pattern)) = (path.parent(), path.file_name().and_then(|n| n.to_str()))
+    else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let pattern: Vec<char> = pattern.chars().collect();
+    let mut matches: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry.file_name().to_str().is_some_and(|name| {
+                // Like glob(3), a wildcard doesn't match a leading dot.
+                (!name.starts_with('.') || pattern.first() == Some(&'.'))
+                    && wildcard_match(&pattern, &name.chars().collect::<Vec<_>>())
+            })
+        })
+        .map(|entry| entry.path())
+        .collect();
+    matches.sort();
+    matches
+}
+
+#[cfg(windows)]
+fn wildcard_match(pattern: &[char], name: &[char]) -> bool {
+    match (pattern.first(), name.first()) {
+        (None, None) => true,
+        (Some('*'), _) => {
+            wildcard_match(&pattern[1..], name)
+                || (!name.is_empty() && wildcard_match(pattern, &name[1..]))
+        }
+        (Some('?'), Some(_)) => wildcard_match(&pattern[1..], &name[1..]),
+        (Some(expected), Some(actual)) if expected.eq_ignore_ascii_case(actual) => {
+            wildcard_match(&pattern[1..], &name[1..])
+        }
+        _ => false,
+    }
+}
+
+#[cfg(unix)]
 fn glob(path: &Path) -> Vec<PathBuf> {
     use std::{
         ffi::{CStr, CString, OsStr},

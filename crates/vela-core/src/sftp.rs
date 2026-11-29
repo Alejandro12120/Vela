@@ -22,6 +22,7 @@ use tokio::{
 
 use crate::{
     Error,
+    path::remote,
     ssh::{self, Master, Process},
 };
 
@@ -125,6 +126,41 @@ fn enlarge_pipe(pipe: &impl std::os::fd::AsRawFd) {
     unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETPIPE_SZ, PIPE_SIZE) };
 }
 
+/// Opens the session's only connection: `ssh.exe -s sftp`, whose prompts
+/// (host key, password, passphrase) reach the user through askpass. The
+/// readiness budget pauses while a prompt waits for an answer.
+#[cfg(windows)]
+pub(crate) async fn open(master: &Master) -> Result<(Sftp, Process), Error> {
+    let mut command = ssh::command(&master.spec, &master.control_dir, &["-s"], &["sftp"]);
+    master.askpass.configure(&mut command)?;
+    let mut process = Process::spawn(command.stdin(Stdio::piped()).stdout(Stdio::piped()))?;
+    let stdin = process.child.stdin.take().expect("piped stdin");
+    let stdout = process.child.stdout.take().expect("piped stdout");
+    let timer = master.askpass.readiness_timer(master.readiness_timeout);
+    let err = tokio::select! {
+        result = Sftp::new(
+            stdin,
+            stdout,
+            SftpOptions::default().flush_interval(Duration::ZERO),
+        ) => match result {
+            Ok(sftp) => return Ok((sftp, process)),
+            Err(err) => err.to_string(),
+        },
+        _ = timer => "Timed out starting the SFTP subsystem".into(),
+    };
+    // A failed login ends ssh.exe. Report it like a failed master on Unix.
+    let exited = timeout(CLOSE_TIMEOUT, process.child.wait()).await;
+    if let Ok(Ok(status)) = exited
+        && !status.success()
+    {
+        return Err(Error::ssh(status, process.stderr().await));
+    }
+    process.stop().await?;
+    let stderr = process.stderr().await;
+    Err(Error::Sftp(format!("{err}\n{stderr}")))
+}
+
+#[cfg(unix)]
 pub(crate) async fn open(master: &Master) -> Result<(Sftp, Process), Error> {
     let mut process = Process::spawn(
         ssh::command(
@@ -190,7 +226,11 @@ pub(crate) async fn read_dir_with(
     path: &Path,
     mut visit: impl FnMut(&Entry) -> Result<(), Error>,
 ) -> Result<Vec<Entry>, Error> {
-    let dir = sftp.fs().open_dir(path).await.map_err(listing_error)?;
+    let dir = sftp
+        .fs()
+        .open_dir(remote(path))
+        .await
+        .map_err(listing_error)?;
     let mut reader = std::pin::pin!(dir.read_dir());
     let mut entries = Vec::new();
     while let Some(item) = reader.next().await {
@@ -223,7 +263,7 @@ pub(crate) async fn list_dir(sftp: &Sftp, path: &Path) -> Result<Vec<Entry>, Err
         if requests.len() == METADATA_CONCURRENCY {
             read_link_result(&mut requests, &mut entries).await?;
         }
-        let remote = path.join(&entries[index].name);
+        let remote = self::remote(&path.join(&entries[index].name)).into_owned();
         let mut fs = sftp.fs();
         requests.spawn(async move {
             (
@@ -253,16 +293,22 @@ pub(crate) async fn stat(sftp: &Sftp, path: &Path) -> Result<Entry, Error> {
     let mut fs = sftp.fs();
     let mut entry = entry(
         path.file_name().unwrap_or(path.as_os_str()).to_owned(),
-        fs.symlink_metadata(path).await?,
+        fs.symlink_metadata(remote(path)).await?,
     );
     if entry.kind == EntryKind::Symlink {
-        entry.symlink_target_kind = fs.metadata(path).await.ok().map(|meta| kind(&meta));
+        entry.symlink_target_kind = fs.metadata(remote(path)).await.ok().map(|meta| kind(&meta));
     }
     Ok(entry)
 }
 
 pub(crate) async fn create_file(sftp: &Sftp, path: &Path) -> Result<(), Error> {
-    match sftp.options().write(true).create_new(true).open(path).await {
+    match sftp
+        .options()
+        .write(true)
+        .create_new(true)
+        .open(remote(path))
+        .await
+    {
         Ok(file) => Ok(file.close().await?),
         Err(error) => {
             // SFTP v3 reports EEXIST as a generic Failure. LSTAT also detects
@@ -270,7 +316,7 @@ pub(crate) async fn create_file(sftp: &Sftp, path: &Path) -> Result<(), Error> {
             if matches!(
                 error,
                 openssh_sftp_client::Error::SftpError(SftpErrorKind::Failure, _)
-            ) && sftp.fs().symlink_metadata(path).await.is_ok()
+            ) && sftp.fs().symlink_metadata(remote(path)).await.is_ok()
             {
                 return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
             }
@@ -295,7 +341,7 @@ pub(crate) async fn download(
     cancel: &AtomicBool,
 ) -> Result<(), Error> {
     check_cancel(cancel)?;
-    let source = sftp.open(remote).await?;
+    let source = sftp.open(self::remote(remote)).await?;
     check_cancel(cancel)?;
     let mut destination = fs::File::create(local).await?;
     let result = read_file(source, &mut destination, progress, cancel, None, None).await;
@@ -321,7 +367,7 @@ pub(crate) async fn upload(
         .write(true)
         .create(true)
         .truncate(true)
-        .open(remote)
+        .open(self::remote(remote))
         .await?;
     let result = write_file(&mut source, &mut destination, progress, cancel).await;
     let closed = destination.close().await;

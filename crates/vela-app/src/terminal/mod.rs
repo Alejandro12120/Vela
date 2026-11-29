@@ -230,9 +230,33 @@ impl Terminal {
         }
     }
 
+    #[cfg(test)]
     fn spawn(
         program: &str,
         args: Vec<OsString>,
+        settings: &ImportedConfig,
+        size: GridSize,
+    ) -> io::Result<Self> {
+        Self::spawn_with_env(program, args, Vec::new(), settings, size)
+    }
+
+    fn spawn_command(
+        command: vela_core::TerminalCommand,
+        settings: &ImportedConfig,
+        size: GridSize,
+    ) -> io::Result<Self> {
+        let program = command
+            .program
+            .to_str()
+            .ok_or_else(|| io::Error::other("The SSH path isn't valid UTF-8"))?
+            .to_owned();
+        Self::spawn_with_env(&program, command.args, command.env, settings, size)
+    }
+
+    fn spawn_with_env(
+        program: &str,
+        args: Vec<OsString>,
+        env: Vec<(String, String)>,
         settings: &ImportedConfig,
         size: GridSize,
     ) -> io::Result<Self> {
@@ -240,6 +264,7 @@ impl Terminal {
         terminal.process = Some(Process::spawn(
             program,
             args,
+            env,
             terminal.grid.clone(),
             terminal.listener.clone(),
             terminal.size.window(),
@@ -342,6 +367,7 @@ mod tests {
 
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn pty_output_reaches_grid_and_can_resize() {
         let mut terminal = Terminal::spawn(
@@ -375,6 +401,48 @@ mod tests {
         assert_eq!((grid.columns(), grid.screen_lines()), (100, 30));
     }
 
+    /// ConPTY runs the command with quoted arguments and the extra variables
+    /// that carry a session's askpass settings.
+    #[cfg(windows)]
+    #[test]
+    fn conpty_output_reaches_grid_with_variables_and_can_resize() {
+        let mut terminal = Terminal::spawn_with_env(
+            &vela_core::platform::system_tool("cmd.exe").to_string_lossy(),
+            vec![
+                "/D".into(),
+                "/C".into(),
+                "echo %VELA_TEST_VALUE% & ping -n 2 127.0.0.1 >NUL".into(),
+            ],
+            vec![("VELA_TEST_VALUE".into(), "hola mundo".into())],
+            &ImportedConfig::default(),
+            GridSize::INITIAL,
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let text: String = terminal
+                .grid
+                .lock()
+                .grid()
+                .display_iter()
+                .map(|item| item.cell.c)
+                .collect();
+            if text.contains("hola mundo") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "missing ConPTY output: {text:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        terminal.resize(GridSize {
+            cols: 100,
+            rows: 30,
+            ..GridSize::INITIAL
+        });
+        let grid = terminal.grid.lock();
+        assert_eq!((grid.columns(), grid.screen_lines()), (100, 30));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn pty_retains_capped_history_after_exit() {
         let settings = ImportedConfig {
@@ -401,6 +469,7 @@ mod tests {
         assert_eq!(grid.grid().display_offset(), 1000);
     }
 
+    #[cfg(unix)]
     #[test]
     fn dropping_pty_reaps_child_that_ignores_hangup() {
         let terminal = Terminal::spawn(

@@ -5,7 +5,6 @@
 use std::{
     fs,
     io::{self, Read},
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -17,11 +16,15 @@ use base64::{
 use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::UnixStream,
     time::timeout,
 };
 
-use crate::config::save_private;
+use crate::{config::save_private, platform};
+
+/// The pipe of the Windows OpenSSH Authentication Agent service. Bitwarden
+/// Desktop serves its agent on the same pipe when that service is stopped.
+#[cfg(windows)]
+pub const DEFAULT_WINDOWS_PIPE: &str = r"\\.\pipe\openssh-ssh-agent";
 
 const REQUEST_IDENTITIES: u8 = 11;
 const IDENTITIES_ANSWER: u8 = 12;
@@ -126,9 +129,7 @@ async fn list_identities_within(
     limit: Duration,
 ) -> Result<Vec<AgentKey>, AgentError> {
     timeout(limit, async {
-        let mut stream = UnixStream::connect(socket)
-            .await
-            .map_err(|_| AgentError::Unavailable)?;
+        let mut stream = connect(socket).await.map_err(|_| AgentError::Unavailable)?;
         let io_error = |_| AgentError::Protocol("connection closed");
         stream
             .write_all(&[0, 0, 0, 1, REQUEST_IDENTITIES])
@@ -144,6 +145,27 @@ async fn list_identities_within(
     })
     .await
     .map_err(|_| AgentError::Timeout)?
+}
+
+#[cfg(unix)]
+async fn connect(socket: &Path) -> io::Result<tokio::net::UnixStream> {
+    tokio::net::UnixStream::connect(socket).await
+}
+
+/// Opens the agent's named pipe, waiting briefly while every instance is busy.
+#[cfg(windows)]
+async fn connect(pipe: &Path) -> io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+    const ERROR_PIPE_BUSY: i32 = 231;
+    let mut attempts = 0;
+    loop {
+        match tokio::net::windows::named_pipe::ClientOptions::new().open(pipe) {
+            Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY) && attempts < 20 => {
+                attempts += 1;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            result => return result,
+        }
+    }
 }
 
 fn key_file_name(key: &AgentKey) -> String {
@@ -163,7 +185,7 @@ fn key_file_name(key: &AgentKey) -> String {
 pub fn store_public_key(config_dir: &Path, key: &AgentKey) -> io::Result<PathBuf> {
     let keys = config_dir.join("keys");
     fs::create_dir_all(&keys)?;
-    fs::set_permissions(&keys, fs::Permissions::from_mode(0o700))?;
+    platform::set_mode(&keys, 0o700)?;
     let name = key_file_name(key);
     save_private(&keys, &name, &format!("{}\n", key.public_line()))?;
     Ok(keys.join(name))
@@ -197,7 +219,6 @@ pub fn read_public_key(path: &Path) -> io::Result<AgentKey> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::net::UnixListener;
 
     const VECTOR_LINE: &str =
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILrfxV3tw+cElsy5Gvmyzn8qm0XhpBm/KNBSk5lgSvcj vector ñ";
@@ -311,24 +332,67 @@ mod tests {
     }
 
     /// Serves one connection, reads the request and replies with `reply`.
+    #[cfg(unix)]
     async fn serve(reply: Vec<u8>, keep_open: bool) -> (tempfile::TempDir, PathBuf) {
-        let dir = tempfile::Builder::new()
-            .prefix("vela-agent-")
-            .tempdir_in("/tmp")
-            .unwrap();
+        let dir = missing_socket_dir();
         let socket = dir.path().join("s");
-        let listener = UnixListener::bind(&socket).unwrap();
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
         tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut request = [0; 5];
-            stream.read_exact(&mut request).await.unwrap();
-            assert_eq!(request, [0, 0, 0, 1, REQUEST_IDENTITIES]);
-            stream.write_all(&reply).await.unwrap();
-            if keep_open {
-                std::future::pending::<()>().await;
-            }
+            let (stream, _) = listener.accept().await.unwrap();
+            answer_request(stream, reply, keep_open).await;
         });
         (dir, socket)
+    }
+
+    /// Serves one connection on a fresh named pipe.
+    #[cfg(windows)]
+    async fn serve(reply: Vec<u8>, keep_open: bool) -> (tempfile::TempDir, PathBuf) {
+        let dir = missing_socket_dir();
+        let pipe = test_pipe();
+        let server = tokio::net::windows::named_pipe::ServerOptions::new()
+            .first_pipe_instance(true)
+            .create(&pipe)
+            .unwrap();
+        tokio::spawn(async move {
+            server.connect().await.unwrap();
+            answer_request(server, reply, keep_open).await;
+        });
+        (dir, pipe)
+    }
+
+    #[cfg(windows)]
+    fn test_pipe() -> PathBuf {
+        PathBuf::from(format!(
+            r"\\.\pipe\vela-agent-test-{}",
+            crate::askpass::random_hex::<8>().unwrap()
+        ))
+    }
+
+    async fn answer_request(
+        mut stream: impl AsyncReadExt + AsyncWriteExt + Unpin,
+        reply: Vec<u8>,
+        keep_open: bool,
+    ) {
+        let mut request = [0; 5];
+        stream.read_exact(&mut request).await.unwrap();
+        assert_eq!(request, [0, 0, 0, 1, REQUEST_IDENTITIES]);
+        stream.write_all(&reply).await.unwrap();
+        if keep_open {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    fn missing_socket_dir() -> tempfile::TempDir {
+        let builder = &mut tempfile::Builder::new();
+        builder.prefix("vela-agent-");
+        #[cfg(unix)]
+        {
+            builder.tempdir_in("/tmp").unwrap()
+        }
+        #[cfg(windows)]
+        {
+            builder.tempdir().unwrap()
+        }
     }
 
     #[tokio::test]
@@ -369,12 +433,14 @@ mod tests {
             Err(AgentError::Timeout)
         );
 
-        let dir = tempfile::Builder::new()
-            .prefix("vela-agent-")
-            .tempdir_in("/tmp")
-            .unwrap();
+        let dir = missing_socket_dir();
         assert_eq!(
             list_identities(&dir.path().join("missing")).await,
+            Err(AgentError::Unavailable)
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            list_identities(&test_pipe()).await,
             Err(AgentError::Unavailable)
         );
     }
@@ -393,15 +459,22 @@ mod tests {
             fs::read_to_string(&path).unwrap(),
             format!("{VECTOR_LINE}\n")
         );
-        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        #[cfg(unix)]
+        let mode = |path: &Path| {
+            use std::os::unix::fs::PermissionsExt;
+            fs::metadata(path).unwrap().permissions().mode() & 0o777
+        };
+        #[cfg(unix)]
         assert_eq!(mode(&path), 0o600);
+        #[cfg(unix)]
         assert_eq!(mode(&config.join("keys")), 0o700);
         assert_eq!(read_public_key(&path).unwrap(), key);
 
         // An existing directory with loose permissions is fixed, and storing
         // the same key again is fine.
-        fs::set_permissions(config.join("keys"), fs::Permissions::from_mode(0o755)).unwrap();
+        platform::set_mode(config.join("keys"), 0o755).unwrap();
         assert_eq!(store_public_key(&config, &key).unwrap(), path);
+        #[cfg(unix)]
         assert_eq!(mode(&config.join("keys")), 0o700);
     }
 

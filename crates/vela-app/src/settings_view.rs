@@ -1743,7 +1743,11 @@ impl Workspace {
             return div()
                 .text_size(px(13.))
                 .text_color(theme.secondary_text)
-                .child("Default application (xdg-open)")
+                .child(if cfg!(windows) {
+                    "Default application"
+                } else {
+                    "Default application (xdg-open)"
+                })
                 .into_any_element();
         }
         let checked = self.picker_selection(picker, cx);
@@ -2755,6 +2759,7 @@ mod tests {
         assert_eq!(format_copies_size(999), "1.0 KB");
     }
 
+    #[cfg(unix)]
     fn serve_agent(
         socket: &Path,
     ) -> (
@@ -2790,6 +2795,8 @@ mod tests {
         (stop, server)
     }
 
+    // The named-pipe client is covered by `vela_core::agent` on Windows.
+    #[cfg(unix)]
     #[gpui::test]
     fn committing_a_missing_socket_probes_the_new_socket(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();

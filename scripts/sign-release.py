@@ -196,10 +196,13 @@ def write_secret_file(path: pathlib.Path, data: bytes) -> None:
         fh.write(data)
     if os.name == "nt":
         # The mode is ignored on Windows, and Windows OpenSSH refuses a key
-        # that inherits an ACL with other entries. Keep only the current user.
+        # whose ACL grants anyone else, such as OWNER RIGHTS. An elevated
+        # process can also get explicit entries from its default DACL, so
+        # reset them before removing inheritance and keeping only the user.
         user = os.environ.get("USERNAME", "")
         if not user:
             raise RuntimeError("USERNAME is not set; cannot protect the key file")
+        run_cmd(["icacls", str(path), "/reset"])
         run_cmd(["icacls", str(path), "/inheritance:r", "/grant:r", f"{user}:F"])
 
 

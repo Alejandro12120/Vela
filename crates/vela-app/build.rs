@@ -6,11 +6,10 @@
 
 fn main() {
     println!("cargo:rerun-if-env-changed=VELA_WINDOWS_ICON");
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
-        return;
-    }
     #[cfg(windows)]
-    windows::embed_resources();
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        windows::embed_resources();
+    }
 }
 
 #[cfg(windows)]

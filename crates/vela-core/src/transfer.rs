@@ -13,15 +13,20 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use openssh_sftp_client::{Sftp, UnixTimeStamp, error::SftpErrorKind, metadata::MetaDataBuilder};
+use openssh_sftp_client::{
+    Sftp, UnixTimeStamp,
+    error::SftpErrorKind,
+    metadata::{MetaData, MetaDataBuilder},
+};
 use tokio::{fs, task::JoinSet};
 
-use crate::{Entry, EntryKind, Error, local, sftp};
+use crate::{Entry, EntryKind, Error, Session, local, sftp};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Direction {
     Upload,
     Download,
+    Relay,
 }
 
 #[derive(Clone, Debug)]
@@ -157,16 +162,33 @@ pub struct Job {
     pub cancel: Cancel,
 }
 
+#[derive(Clone, Copy)]
+enum Endpoint<'a> {
+    Local,
+    Remote(&'a Sftp),
+}
+
+#[derive(Default)]
+struct CopyProgress {
+    bytes: u64,
+    directories: Vec<(PathBuf, Option<u32>, Option<SystemTime>)>,
+}
+
 pub(crate) struct Work {
     spec: Spec,
     staging_limit: Option<u64>,
+    relay_source: Option<Session>,
     events: async_channel::Sender<Event>,
     cancellation: async_channel::Receiver<()>,
     pub(crate) cancel: Cancel,
 }
 
 impl Work {
-    pub(crate) fn new(spec: Spec, staging_limit: Option<u64>) -> (Job, Self) {
+    pub(crate) fn new(
+        spec: Spec,
+        staging_limit: Option<u64>,
+        relay_source: Option<Session>,
+    ) -> (Job, Self) {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         let (events, receiver) = async_channel::unbounded();
         let (signal, cancellation) = async_channel::bounded(1);
@@ -177,6 +199,7 @@ impl Work {
         let work = Self {
             spec,
             staging_limit,
+            relay_source,
             events,
             cancellation,
             cancel: cancel.clone(),
@@ -209,7 +232,48 @@ impl Work {
         }));
     }
 
-    pub(crate) async fn run(self, sftp: &Sftp) {
+    pub(crate) async fn run(mut self, sftp: &Sftp) {
+        let destination = Endpoint::Remote(sftp);
+        match self.spec.direction {
+            Direction::Upload => self.run_between(Endpoint::Local, destination).await,
+            Direction::Download => self.run_between(destination, Endpoint::Local).await,
+            Direction::Relay => {
+                let source = self.relay_source.take().expect("relay source");
+                let result = tokio::select! {
+                    biased;
+                    _ = self.cancellation.recv() => {
+                        self.cancel_queued();
+                        return;
+                    }
+                    result = source.sftp() => result,
+                };
+                let channel = match result {
+                    Ok(channel) => channel,
+                    Err(error) => {
+                        self.emit(Event::Item {
+                            source: self.spec.destination.clone(),
+                            destination: None,
+                            result: ItemResult::Failed(error.to_string()),
+                        });
+                        self.finish(Status::Error, Totals::default(), 0, 0, 1);
+                        return;
+                    }
+                };
+                let cancel = self.cancel.clone();
+                let transfer = self.run_between(Endpoint::Remote(&channel), destination);
+                tokio::pin!(transfer);
+                tokio::select! {
+                    _ = &mut transfer => {}
+                    _ = source.closed() => {
+                        cancel.cancel();
+                        transfer.await;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn run_between(self, from: Endpoint<'_>, to: Endpoint<'_>) {
         if self.cancel.check().is_err() {
             self.cancel_queued();
             return;
@@ -262,11 +326,11 @@ impl Work {
                     {
                         Ok(entry)
                     }
-                    _ => self.source(sftp, &path).await,
+                    _ => self.source(from, &path).await,
                 };
                 let result = match entry {
                     Ok(entry) if entry.kind == EntryKind::Directory => {
-                        match self.children(sftp, &path).await {
+                        match self.children(from, &path).await {
                             Ok(children) => {
                                 if path == source {
                                     covered.push(path.clone());
@@ -324,7 +388,7 @@ impl Work {
             return;
         }
         if !plan.is_empty()
-            && let Err(error) = self.prepare_destination(sftp).await
+            && let Err(error) = self.prepare_destination(to).await
         {
             if self.cancel.check().is_err() {
                 self.finish(Status::Cancelled, totals, copied, skipped, errors);
@@ -341,15 +405,13 @@ impl Work {
         self.emit(Event::Status(Status::Running));
         let mut directories = HashMap::<PathBuf, Option<PathBuf>>::new();
         let mut policy = None;
-        let mut bytes = 0u64;
+        let mut progress = CopyProgress::default();
         let mut index = 0;
-        let mut directory_times = Vec::new();
         for (source, planned, entry) in plan {
             if self.cancel.check().is_err() {
                 break;
             }
             let directory = entry.kind == EntryKind::Directory;
-            let mtime = entry.mtime;
             if !directory {
                 index += 1;
                 self.emit(Event::File {
@@ -367,8 +429,15 @@ impl Work {
             };
             let result = match target {
                 Some(target) => {
-                    self.copy(sftp, &source, target, entry, &mut policy, &mut bytes)
-                        .await
+                    self.copy(
+                        (from, to),
+                        &source,
+                        target,
+                        entry,
+                        &mut policy,
+                        &mut progress,
+                    )
+                    .await
                 }
                 None => Ok((
                     None,
@@ -391,12 +460,6 @@ impl Work {
                 ItemResult::Skipped(_) => skipped += 1,
                 ItemResult::Failed(_) | ItemResult::Incomplete(_) => errors += 1,
             }
-            if self.staging_limit.is_some()
-                && result == ItemResult::Directory
-                && let (Some(path), Some(mtime)) = (&destination, mtime)
-            {
-                directory_times.push((path.clone(), mtime));
-            }
             if directory {
                 directories.insert(
                     planned,
@@ -411,15 +474,30 @@ impl Work {
                 result,
             });
         }
-        for (directory, mtime) in directory_times.into_iter().rev() {
+        for (directory, mode, mtime) in progress.directories.into_iter().rev() {
             if self.cancel.check().is_err() {
                 break;
             }
-            let result = fs::File::open(&directory).await;
-            let result = match result {
-                Ok(file) => file.into_std().await.set_modified(mtime),
-                Err(error) => Err(error),
-            };
+            let result = async {
+                match to {
+                    Endpoint::Local => {
+                        if let Some(mtime) = mtime {
+                            fs::File::open(&directory)
+                                .await?
+                                .into_std()
+                                .await
+                                .set_modified(mtime)?;
+                        }
+                    }
+                    Endpoint::Remote(sftp) => {
+                        if let Some(metadata) = remote_metadata(mode, mtime)? {
+                            sftp.fs().set_metadata(&directory, metadata).await?;
+                        }
+                    }
+                }
+                Ok::<_, Error>(())
+            }
+            .await;
             if let Err(error) = result {
                 errors += 1;
                 self.emit(Event::Item {
@@ -439,11 +517,11 @@ impl Work {
         self.finish(status, totals, copied, skipped, errors);
     }
 
-    async fn prepare_destination(&self, sftp: &Sftp) -> Result<(), Error> {
+    async fn prepare_destination(&self, to: Endpoint<'_>) -> Result<(), Error> {
         let destination = &self.spec.destination;
-        if self.spec.direction == Direction::Download {
+        let Endpoint::Remote(sftp) = to else {
             return Ok(fs::create_dir_all(destination).await?);
-        }
+        };
 
         let mut fs = sftp.fs();
         let mut missing = Vec::new();
@@ -484,9 +562,9 @@ impl Work {
         Ok(())
     }
 
-    async fn source(&self, sftp: &Sftp, path: &Path) -> Result<Entry, Error> {
-        match self.spec.direction {
-            Direction::Upload => {
+    async fn source(&self, from: Endpoint<'_>, path: &Path) -> Result<Entry, Error> {
+        match from {
+            Endpoint::Local => {
                 let info = fs::symlink_metadata(path).await?;
                 if info.is_symlink() {
                     match fs::metadata(path).await {
@@ -505,7 +583,7 @@ impl Work {
                     Ok(local_entry(path, &info))
                 }
             }
-            Direction::Download => {
+            Endpoint::Remote(sftp) => {
                 let info = sftp.fs().symlink_metadata(path).await?;
                 let name = path.file_name().unwrap_or(path.as_os_str()).to_owned();
                 let mut entry = sftp::entry(name.clone(), info);
@@ -531,46 +609,46 @@ impl Work {
         }
     }
 
-    async fn children(&self, sftp: &Sftp, path: &Path) -> Result<Vec<Entry>, Error> {
-        let mut entries = match self.spec.direction {
-            Direction::Upload => {
+    async fn children(&self, from: Endpoint<'_>, path: &Path) -> Result<Vec<Entry>, Error> {
+        let mut entries = match from {
+            Endpoint::Local => {
                 let path = path.to_owned();
                 let cancel = self.cancel.flag.clone();
                 tokio::task::spawn_blocking(move || local::transfer_entries(&path, &cancel))
                     .await
                     .map_err(io::Error::other)??
             }
-            Direction::Download => sftp::read_dir(sftp, path).await?,
+            Endpoint::Remote(sftp) => sftp::read_dir(sftp, path).await?,
         };
         entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         Ok(entries)
     }
 
-    async fn existing(&self, sftp: &Sftp, path: &Path) -> Result<Option<Entry>, Error> {
-        match self.spec.direction {
-            Direction::Download => match fs::symlink_metadata(path).await {
+    async fn existing(&self, to: Endpoint<'_>, path: &Path) -> Result<Option<Entry>, Error> {
+        match to {
+            Endpoint::Local => match fs::symlink_metadata(path).await {
                 Ok(info) => Ok(Some(local_entry(path, &info))),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
                 Err(error) => Err(error.into()),
             },
-            Direction::Upload => remote_existing(sftp, path).await,
+            Endpoint::Remote(sftp) => remote_existing(sftp, path).await,
         }
     }
 
     async fn copy(
         &self,
-        sftp: &Sftp,
+        (from, to): (Endpoint<'_>, Endpoint<'_>),
         source: &Path,
         mut target: PathBuf,
         entry: Entry,
         policy: &mut Option<Choice>,
-        bytes: &mut u64,
+        progress: &mut CopyProgress,
     ) -> Result<(Option<PathBuf>, ItemResult), Error> {
         let directory = entry.kind == EntryKind::Directory;
         let mut overwrite = None;
         let mtime = entry.mtime;
         let mode = entry.mode;
-        if let Some(existing) = self.existing(sftp, &target).await? {
+        if let Some(existing) = self.existing(to, &target).await? {
             if self.staging_limit.is_some() {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
@@ -617,7 +695,7 @@ impl Work {
                     for index in 1.. {
                         self.cancel.check()?;
                         target.set_file_name(numbered_name(&name, index));
-                        if self.existing(sftp, &target).await?.is_none() {
+                        if self.existing(to, &target).await?.is_none() {
                             break;
                         }
                     }
@@ -634,20 +712,25 @@ impl Work {
         }
         self.cancel.check()?;
         if directory {
-            match self.spec.direction {
-                Direction::Upload => sftp.fs().create_dir(&target).await?,
-                Direction::Download if self.staging_limit.is_some() => {
+            match to {
+                Endpoint::Remote(sftp) => sftp.fs().create_dir(&target).await?,
+                Endpoint::Local if self.staging_limit.is_some() => {
                     fs::DirBuilder::new().mode(0o700).create(&target).await?;
                 }
-                Direction::Download => fs::create_dir(&target).await?,
+                Endpoint::Local => fs::create_dir(&target).await?,
+            }
+            if self.spec.direction == Direction::Relay && (mode.is_some() || mtime.is_some()) {
+                progress.directories.push((target.clone(), mode, mtime));
+            } else if self.staging_limit.is_some() && mtime.is_some() {
+                progress.directories.push((target.clone(), None, mtime));
             }
             return Ok((Some(target), ItemResult::Directory));
         }
 
-        let start = *bytes;
-        let progress = Mutex::new((0, Instant::now()));
+        let start = progress.bytes;
+        let file_progress = Mutex::new((0, Instant::now()));
         let report = |current| {
-            let mut progress = progress.lock().expect("transfer progress");
+            let mut progress = file_progress.lock().expect("transfer progress");
             progress.0 = current;
             if progress.1.elapsed() >= Duration::from_millis(50) {
                 progress.1 = Instant::now();
@@ -656,8 +739,8 @@ impl Work {
                 });
             }
         };
-        let result = match self.spec.direction {
-            Direction::Upload => {
+        let result = match (from, to) {
+            (Endpoint::Local, Endpoint::Remote(sftp)) => {
                 self.upload(
                     sftp,
                     source,
@@ -669,16 +752,75 @@ impl Work {
                 )
                 .await
             }
-            Direction::Download => {
+            (Endpoint::Remote(sftp), Endpoint::Local) => {
                 self.download(
                     sftp, source, &target, overwrite, mode, mtime, &report, start,
                 )
                 .await
             }
+            (Endpoint::Remote(from), Endpoint::Remote(to)) => {
+                self.relay((from, to), source, &target, overwrite, mode, mtime, &report)
+                    .await
+            }
+            (Endpoint::Local, Endpoint::Local) => unreachable!("local transfers use the file pane"),
         };
-        *bytes = start.saturating_add(progress.into_inner().expect("transfer progress").0);
-        self.emit(Event::Progress { bytes: *bytes });
+        progress.bytes =
+            start.saturating_add(file_progress.into_inner().expect("transfer progress").0);
+        self.emit(Event::Progress {
+            bytes: progress.bytes,
+        });
         result.map(|result| (Some(target), result))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn relay(
+        &self,
+        (from, to): (&Sftp, &Sftp),
+        source: &Path,
+        target: &Path,
+        overwrite: Option<Option<u32>>,
+        mode: Option<u32>,
+        mtime: Option<SystemTime>,
+        progress: &(dyn Fn(u64) + Send + Sync),
+    ) -> Result<ItemResult, Error> {
+        if overwrite.is_some() && !to.support_posix_rename() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "The destination server doesn't support atomic overwrite",
+            )
+            .into());
+        }
+        let metadata = remote_metadata(overwrite.flatten().or(mode), mtime)?;
+        let source = from.open(source).await?;
+        let part = partial_path(target, true);
+        self.cancel.check()?;
+        let mut output = to
+            .options()
+            .write(true)
+            .create_new(true)
+            .open(&part)
+            .await?;
+        let streamed = sftp::relay_file(source, &mut output, progress, &self.cancel.flag).await;
+        let closed = output.close().await;
+        let result = async {
+            streamed?;
+            closed?;
+            self.cancel.check()?;
+            if let Some(metadata) = metadata {
+                to.fs().set_metadata(&part, metadata).await?;
+            }
+            if overwrite.is_none() {
+                ensure_remote_free(to, target).await?;
+            }
+            self.cancel.check()?;
+            to.fs().rename(&part, target).await?;
+            Ok::<_, Error>(())
+        }
+        .await;
+        match result {
+            Ok(()) => Ok(ItemResult::Copied),
+            Err(error) => Err(remove_partial(to, &part, error).await),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -693,14 +835,7 @@ impl Work {
         progress: &(dyn Fn(u64) + Send + Sync),
     ) -> Result<ItemResult, Error> {
         let mut source = fs::File::open(source).await?;
-        let mut metadata = MetaDataBuilder::new();
-        if let Some(mtime) = mtime {
-            let time = UnixTimeStamp::new(mtime).map_err(io::Error::other)?;
-            metadata.time(time, time);
-        }
-        if let Some(mode) = mode.filter(|_| !overwrite) {
-            metadata.permissions(((mode & 0o777) as u16).into());
-        }
+        let metadata = remote_metadata(mode.filter(|_| !overwrite), mtime)?;
         let part = if overwrite {
             target.to_path_buf()
         } else {
@@ -733,8 +868,8 @@ impl Work {
             result?;
             closed?;
             self.cancel.check()?;
-            if mode.is_some() && !overwrite || mtime.is_some() {
-                sftp.fs().set_metadata(&part, metadata.create()).await?;
+            if let Some(metadata) = metadata {
+                sftp.fs().set_metadata(&part, metadata).await?;
             }
             self.cancel.check()?;
             if !overwrite {
@@ -749,15 +884,7 @@ impl Work {
             Err(error) if overwrite => Ok(ItemResult::Incomplete(format!(
                 "Incomplete at destination: {error}"
             ))),
-            Err(error) => {
-                sftp.fs().remove_file(&part).await.map_err(|cleanup| {
-                    io::Error::other(format!(
-                        "{error}. Couldn't remove {}: {cleanup}",
-                        part.display()
-                    ))
-                })?;
-                Err(error)
-            }
+            Err(error) => Err(remove_partial(sftp, &part, error).await),
         }
     }
 
@@ -808,6 +935,35 @@ impl Work {
         }
         partial.0 = None;
         Ok(ItemResult::Copied)
+    }
+}
+
+fn remote_metadata(
+    mode: Option<u32>,
+    mtime: Option<SystemTime>,
+) -> Result<Option<MetaData>, Error> {
+    if mode.is_none() && mtime.is_none() {
+        return Ok(None);
+    }
+    let mut metadata = MetaDataBuilder::new();
+    if let Some(mtime) = mtime {
+        let time = UnixTimeStamp::new(mtime).map_err(io::Error::other)?;
+        metadata.time(time, time);
+    }
+    if let Some(mode) = mode {
+        metadata.permissions(((mode & 0o777) as u16).into());
+    }
+    Ok(Some(metadata.create()))
+}
+
+async fn remove_partial(sftp: &Sftp, part: &Path, error: Error) -> Error {
+    match sftp.fs().remove_file(part).await {
+        Ok(()) => error,
+        Err(cleanup) => io::Error::other(format!(
+            "{error}. Couldn't remove {}: {cleanup}",
+            part.display()
+        ))
+        .into(),
     }
 }
 

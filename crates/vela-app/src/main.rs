@@ -10,6 +10,7 @@ mod file_workspace;
 mod form;
 mod icons;
 mod keybindings;
+mod left_pane;
 mod move_paths;
 mod pane;
 #[cfg(target_os = "macos")]

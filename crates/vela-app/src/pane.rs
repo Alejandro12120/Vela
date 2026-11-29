@@ -55,8 +55,10 @@ actions!(
         ToggleHidden,
         SelectAll,
         SwitchPane,
+        OpenLeftSource,
         SubmitPath,
         CopyOther,
+        CopyForPane,
         FinderCopy,
         FinderPaste,
         StartRename,
@@ -75,12 +77,18 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("cmd-c", FinderCopy, Some("FileList")),
             KeyBinding::new("cmd-v", FinderPaste, Some("FileList")),
         ]);
+    } else {
+        cx.bind_keys([
+            KeyBinding::new("ctrl-c", FinderCopy, Some("FileList")),
+            KeyBinding::new("ctrl-v", FinderPaste, Some("FileList")),
+        ]);
     }
     cx.bind_keys([
         KeyBinding::new("tab", Next, Some("FileMenu")),
         KeyBinding::new("down", Next, Some("FileMenu")),
         KeyBinding::new("shift-tab", Previous, Some("FileMenu")),
         KeyBinding::new("up", Previous, Some("FileMenu")),
+        KeyBinding::new("f4", CopyForPane, Some("FileList")),
         KeyBinding::new("f5", CopyOther, Some("FileList")),
         KeyBinding::new("enter", StartRename, Some("FileList")),
         KeyBinding::new("enter", CommitRename, Some("FileRename > TextInput")),
@@ -106,6 +114,7 @@ pub fn bind_keys(cx: &mut App) {
         crate::keybindings::binding(cx, "secondary-r", Refresh, Some("FilePane")),
         crate::keybindings::binding(cx, "secondary-shift-.", ToggleHidden, Some("FilePane")),
         crate::keybindings::binding(cx, "secondary-a", SelectAll, Some("FileList")),
+        KeyBinding::new("alt-l", OpenLeftSource, Some("FilePane")),
         KeyBinding::new("tab", SwitchPane, Some("FilePane")),
         KeyBinding::new("shift-tab", SwitchPane, Some("FilePane")),
         KeyBinding::new("enter", SubmitPath, Some("PathBar > TextInput")),
@@ -255,6 +264,10 @@ pub struct MoveFiles {
 
 impl gpui::EventEmitter<MoveFiles> for Pane {}
 
+pub struct FilesChanged(pub Vec<PathBuf>);
+
+impl gpui::EventEmitter<FilesChanged> for Pane {}
+
 /// A double click on a file in the local pane.
 pub struct OpenLocalFile(pub PathBuf);
 
@@ -271,6 +284,9 @@ impl gpui::EventEmitter<RunRemote> for Pane {}
 
 pub struct Pane {
     source: Source,
+    server_name: Option<String>,
+    left_picker: Option<Entity<crate::left_pane::LeftPicker>>,
+    left_waiting: bool,
     tree: Tree,
     history: History,
     memory: ExpansionMemory,
@@ -329,6 +345,9 @@ impl Pane {
         Self {
             input: cx.new(|cx| TextInput::new(&root.to_string_lossy(), label, label, false, cx)),
             source,
+            server_name: None,
+            left_picker: None,
+            left_waiting: false,
             tree: Tree::new(root, false, expanded),
             history: History::default(),
             memory,
@@ -354,6 +373,28 @@ impl Pane {
             expansion: None,
             expansions: 0,
         }
+    }
+
+    pub fn set_left_picker(&mut self, picker: Entity<crate::left_pane::LeftPicker>) {
+        self.left_picker = Some(picker);
+        self.dev_file_drag = dev::file_drag(Side::Local);
+    }
+
+    pub fn set_left_waiting(&mut self, waiting: bool, cx: &mut Context<Self>) {
+        if self.left_waiting != waiting {
+            self.left_waiting = waiting;
+            cx.notify();
+        }
+    }
+
+    pub fn set_server_name(&mut self, name: String) {
+        self.server_name = Some(name);
+    }
+
+    fn title(&self) -> &str {
+        self.server_name
+            .as_deref()
+            .unwrap_or_else(|| self.source.label())
     }
 
     pub fn directory(&self) -> &Path {
@@ -680,9 +721,9 @@ impl Pane {
         }
     }
 
-    /// Arrow pointing at the other pane: local is on the left, remote on the right.
+    /// Arrow pointing at the other pane.
     fn copy_icon(&self) -> IconName {
-        if self.source.side() == operations::Side::Local {
+        if self.left_picker.is_some() {
             IconName::ArrowRight
         } else {
             IconName::ArrowLeft
@@ -930,7 +971,13 @@ impl Pane {
             .as_ref()
             .filter(|rename| rename.path == row.path().as_ref());
         let drag = if editing.is_none() {
-            self.drag(row.path(), selected_paths.clone(), &name, file_icon)
+            self.drag(
+                row.path(),
+                selected_paths.clone(),
+                &name,
+                file_icon,
+                cx.entity_id(),
+            )
         } else {
             None
         };
@@ -1106,12 +1153,69 @@ impl Pane {
     }
 }
 
+impl Pane {
+    fn footer(&self, theme: Theme, active: bool) -> Div {
+        let count = self.tree.count;
+        let selected = self.tree.selected.len();
+        div()
+            .h(px(28.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .when(theme.glassy, |footer| footer.bg(theme.content(theme.panel)))
+            .border_t_1()
+            .border_color(if active { theme.accent } else { theme.border })
+            .text_size(px(12.))
+            .text_color(theme.secondary_text)
+            .when_some(self.left_picker.clone(), |footer, picker| {
+                footer.child(picker)
+            })
+            .when(self.left_picker.is_none(), |footer| {
+                footer.child(div().font_weight(FontWeight::MEDIUM).child("Remote"))
+            })
+            .when(!self.left_waiting, |footer| {
+                footer
+                    .child(div().truncate().child(match (count, selected) {
+                        (1, 0) => "1 item".into(),
+                        (_, 0) => format!("{count} items"),
+                        (1, 1) => "1 item · 1 selected".into(),
+                        (_, 1) => format!("{count} items · 1 selected"),
+                        _ => format!("{count} items · {selected} selected"),
+                    }))
+                    .when(self.location.is_some(), |footer| footer.child("· Loading…"))
+            })
+    }
+}
+
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.update_drop_decoration(cx.has_active_drag());
         self.check_copy_selection();
         let theme = Theme::current(window, cx);
         let active = self.focus.contains_focused(window, cx);
+        if self.left_waiting {
+            return div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .track_focus(&self.focus)
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(motion::spin(
+                            icon(IconName::Spinner).text_color(theme.secondary_text),
+                            "left-connecting",
+                        )),
+                )
+                .child(self.footer(theme, active))
+                .into_any_element();
+        }
         let width = window.viewport_size().width
             - if self.sidebar.get() {
                 px(crate::sidebar::WIDTH)
@@ -1145,7 +1249,6 @@ impl Render for Pane {
             }))
         });
 
-        let count = self.tree.count;
         let selected = self.tree.selected.len();
         let empty = self.tree.rows.is_empty();
         div()
@@ -1161,6 +1264,11 @@ impl Render for Pane {
             .on_action(
                 cx.listener(|this, _: &SwitchPane, window, cx| this.other_focus.focus(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &OpenLeftSource, window, cx| {
+                if let Some(picker) = &this.left_picker {
+                    picker.update(cx, |picker, cx| picker.open(window, cx));
+                }
+            }))
             .on_action(cx.listener(|this, _: &SubmitPath, window, cx| this.submit_path(window, cx)))
             .on_action(
                 cx.listener(|this, _: &Parent, window, cx| {
@@ -1229,7 +1337,7 @@ impl Render for Pane {
                     div()
                         .id("file-tree")
                         .role(Role::Tree)
-                        .aria_label(self.source.label())
+                        .aria_label(self.title().to_owned())
                         .track_focus(&self.list_focus)
                         .key_context("FileList")
                         .flex_1()
@@ -1255,7 +1363,10 @@ impl Render for Pane {
                             }),
                         )
                         .on_action(cx.listener(|this, _: &FinderCopy, window, cx| {
-                            this.finder_copy(window, cx)
+                            this.finder_copy(true, window, cx)
+                        }))
+                        .on_action(cx.listener(|this, _: &CopyForPane, window, cx| {
+                            this.finder_copy(false, window, cx)
                         }))
                         .on_action(cx.listener(|this, _: &FinderPaste, window, cx| {
                             this.finder_paste(window, cx)
@@ -1347,33 +1458,8 @@ impl Render for Pane {
                     menu.render(selected, self.run_state(), self.copy_icon(), theme, cx)
                 }),
             )
-            .child(
-                div()
-                    .h(px(28.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .when(theme.glassy, |footer| footer.bg(theme.content(theme.panel)))
-                    .border_t_1()
-                    .border_color(if active { theme.accent } else { theme.border })
-                    .text_size(px(12.))
-                    .text_color(theme.secondary_text)
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(self.source.label()),
-                    )
-                    .child(div().truncate().child(match (count, selected) {
-                        (1, 0) => "1 item".into(),
-                        (_, 0) => format!("{count} items"),
-                        (1, 1) => "1 item · 1 selected".into(),
-                        (_, 1) => format!("{count} items · 1 selected"),
-                        _ => format!("{count} items · {selected} selected"),
-                    }))
-                    .when(self.location.is_some(), |footer| footer.child("· Loading…")),
-            )
+            .child(self.footer(theme, active))
+            .into_any_element()
     }
 }
 

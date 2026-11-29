@@ -46,6 +46,7 @@ impl Server {
             self.auth.clone(),
         );
         spec.display_name = Some(self.display_name().to_owned());
+        spec.server_id = Some(self.id.clone());
         spec
     }
 }

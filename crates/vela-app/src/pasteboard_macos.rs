@@ -32,6 +32,10 @@ fn file_path(url: &NSURL) -> PathBuf {
     PathBuf::from(OsStr::from_bytes(bytes))
 }
 
+pub fn change_count() -> isize {
+    NSPasteboard::generalPasteboard().changeCount()
+}
+
 pub fn paths() -> Vec<PathBuf> {
     read_paths(&NSPasteboard::generalPasteboard())
 }

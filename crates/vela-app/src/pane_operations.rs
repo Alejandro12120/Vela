@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, io};
 
-use gpui::{AppContext, DragMoveEvent, Point, WeakEntity};
+use gpui::{AppContext, DragMoveEvent, EntityId, Point, WeakEntity};
 use vela_core::transfer::{Direction, Spec};
 
 use super::*;
@@ -8,7 +8,7 @@ use super::*;
 use crate::{
     context_menu::{Action, Menu},
     rename::{self, InlineRename},
-    transfers_view::Transfers,
+    transfers_view::{TransferOrigin, Transfers},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -119,15 +119,14 @@ impl Source {
 }
 
 pub(super) struct Operations {
-    server: Arc<str>,
-    other: WeakEntity<Pane>,
+    pub(super) other: WeakEntity<Pane>,
     pub(super) transfers: Entity<Transfers>,
 }
 
 #[derive(Clone)]
 pub(super) struct Drag {
     pub side: Side,
-    server: Arc<str>,
+    pane: EntityId,
     pub(super) paths: Arc<[PathBuf]>,
     label: String,
     icon: IconName,
@@ -165,17 +164,8 @@ impl Render for DragChip {
 }
 
 impl Pane {
-    pub fn wire(
-        &mut self,
-        server: Arc<str>,
-        other: WeakEntity<Pane>,
-        transfers: Entity<Transfers>,
-    ) {
-        self.operations = Some(Operations {
-            server,
-            other,
-            transfers,
-        });
+    pub fn wire(&mut self, other: WeakEntity<Pane>, transfers: Entity<Transfers>) {
+        self.operations = Some(Operations { other, transfers });
     }
 
     pub fn root(&self) -> &Path {
@@ -192,8 +182,9 @@ impl Pane {
         selected: Arc<[PathBuf]>,
         name: &str,
         icon: IconName,
+        pane: EntityId,
     ) -> Option<Drag> {
-        let operations = self.operations.as_ref()?;
+        self.operations.as_ref()?;
         let paths = if self.tree.selected.contains(path) {
             selected
         } else {
@@ -206,7 +197,7 @@ impl Pane {
         };
         Some(Drag {
             side: self.source.side(),
-            server: operations.server.clone(),
+            pane,
             paths,
             label,
             icon,
@@ -246,10 +237,11 @@ impl Pane {
         )
     }
 
-    fn accepts_drag(&self, drag: &Drag) -> bool {
-        self.operations
-            .as_ref()
-            .is_some_and(|operations| operations.server == drag.server)
+    fn accepts_drag(&self, drag: &Drag, pane: EntityId) -> bool {
+        !self.left_waiting
+            && self.operations.as_ref().is_some_and(|operations| {
+                drag.pane == pane || operations.other.entity_id() == drag.pane
+            })
     }
 
     pub(super) fn drag_move(
@@ -259,7 +251,9 @@ impl Pane {
         cx: &mut Context<Self>,
     ) {
         let drag = event.drag(cx);
-        let next = if event.bounds.contains(&event.event.position) && self.accepts_drag(drag) {
+        let next = if event.bounds.contains(&event.event.position)
+            && self.accepts_drag(drag, cx.entity_id())
+        {
             // GPUI offsets rows upward by a negative Y as the list scrolls down.
             let scroll_offset_y = self.scroll.0.borrow().base_handle.offset().y;
             let y = event.event.position.y - event.bounds.top() - scroll_offset_y;
@@ -270,7 +264,7 @@ impl Pane {
                 self.root(),
                 hovered,
                 &drag.paths,
-                drag.side == self.source.side(),
+                drag.pane == cx.entity_id(),
             )
         } else {
             None
@@ -320,29 +314,64 @@ impl Pane {
         let target = self.drop_target.take();
         self.spring = None;
         cx.notify();
-        let Some(target) = target.filter(|_| self.accepts_drag(drag)) else {
+        let Some(target) = target.filter(|_| self.accepts_drag(drag, cx.entity_id())) else {
             return;
         };
         let sources = drag.paths.to_vec();
         let folder = target.folder;
-        if drag.side == self.source.side() {
+        if drag.pane == cx.entity_id() {
             let move_files = MoveFiles { sources, folder };
             match self.source {
                 Source::Local => self.move_files(move_files, window, cx),
                 Source::Remote(_) => cx.emit(move_files),
             }
-        } else if let Some(operations) = &self.operations {
-            let direction = match drag.side {
-                Side::Local => Direction::Upload,
-                Side::Remote => Direction::Download,
-            };
+        } else if let Some(operations) = &self.operations
+            && let Some(other) = operations.other.upgrade()
+        {
+            let (origin, direction) = other.read(cx).route_to(self);
+            self.enqueue_copy(origin, direction, sources, folder, window, cx);
+        }
+    }
+
+    pub(super) fn route_to(&self, destination: &Self) -> (TransferOrigin, Direction) {
+        match (&self.source, &destination.source) {
+            (Source::Local, Source::Remote(session)) => {
+                (TransferOrigin::Session(session.clone()), Direction::Upload)
+            }
+            (Source::Remote(session), Source::Local) => (
+                TransferOrigin::Session(session.clone()),
+                Direction::Download,
+            ),
+            (Source::Remote(from), Source::Remote(to)) => (
+                TransferOrigin::Relay {
+                    source: from.clone(),
+                    destination: to.clone(),
+                    label: format!("{} → {}", self.title(), destination.title()),
+                },
+                Direction::Relay,
+            ),
+            (Source::Local, Source::Local) => unreachable!("the right pane is always remote"),
+        }
+    }
+
+    pub(super) fn enqueue_copy(
+        &self,
+        origin: TransferOrigin,
+        direction: Direction,
+        sources: Vec<PathBuf>,
+        destination: PathBuf,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(operations) = &self.operations {
             let pane = cx.entity().downgrade();
             operations.transfers.update(cx, |queue, cx| {
-                queue.enqueue(
+                queue.enqueue_using(
+                    origin,
                     Spec {
                         direction,
                         sources,
-                        destination: folder,
+                        destination,
                     },
                     pane,
                     window,
@@ -387,23 +416,14 @@ impl Pane {
         let Some(other) = operations.other.upgrade() else {
             return;
         };
-        let destination = other.read(cx).root().to_owned();
-        let direction = if self.source.side() == Side::Local {
-            Direction::Upload
-        } else {
-            Direction::Download
-        };
-        operations.transfers.update(cx, |queue, cx| {
-            queue.enqueue(
-                Spec {
-                    direction,
-                    sources,
-                    destination,
-                },
-                other.downgrade(),
-                window,
-                cx,
-            );
+        let target = other.read(cx);
+        if target.left_waiting {
+            return;
+        }
+        let (origin, direction) = self.route_to(target);
+        let destination = target.root().to_owned();
+        other.update(cx, |pane, cx| {
+            pane.enqueue_copy(origin, direction, sources, destination, window, cx);
         });
     }
 
@@ -700,8 +720,9 @@ impl Pane {
             let pane = cx.entity().downgrade();
             let source = self.source.clone();
             let paths = self.selected_paths().to_vec();
+            let server = self.server_name.clone();
             operations.transfers.update(cx, |queue, cx| {
-                queue.confirm_delete(source, paths, pane, cx)
+                queue.confirm_delete(source, server, paths, pane, cx)
             });
         }
     }
@@ -713,7 +734,24 @@ impl Pane {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        let paths: Vec<_> = paths.into_iter().collect();
+        self.emit_changed(&paths, cx);
         self.refresh_changed_selecting(paths, rename, Vec::new(), window, cx);
+    }
+
+    pub fn refresh_peer(
+        &mut self,
+        changed: &FilesChanged,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.refresh_changed_selecting(changed.0.iter().cloned(), None, Vec::new(), window, cx);
+    }
+
+    fn emit_changed(&self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        if matches!(self.source, Source::Remote(_)) && !paths.is_empty() {
+            cx.emit(FilesChanged(paths.to_vec()));
+        }
     }
 
     pub fn refresh_after_move(
@@ -731,6 +769,8 @@ impl Pane {
                 .filter(|path| moved.iter().any(|(_, dest)| path.starts_with(dest)))
                 .map(|path| path.to_path_buf()),
         );
+        let parents: Vec<_> = parents.into_iter().collect();
+        self.emit_changed(&parents, cx);
         self.refresh_changed_selecting(parents, None, moved, window, cx);
     }
 
@@ -823,7 +863,7 @@ impl Pane {
                     };
                     let pane_width = (window.viewport_size().width - sidebar) / 2.;
                     let origin = sidebar
-                        + if self.source.side() == Side::Remote {
+                        + if self.left_picker.is_none() {
                             pane_width
                         } else {
                             px(0.)

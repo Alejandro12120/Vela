@@ -327,6 +327,41 @@ pub(crate) async fn read_file(
     check_cancel(cancel)
 }
 
+pub(crate) async fn relay_file(
+    mut source: openssh_sftp_client::file::File,
+    destination: &mut openssh_sftp_client::file::File,
+    progress: &(dyn Fn(u64) + Send + Sync),
+    cancel: &AtomicBool,
+) -> Result<(), Error> {
+    let mut done = 0;
+    let mut buffer = Default::default();
+    loop {
+        check_cancel(cancel)?;
+        let Some(mut chunk) = source.read(CHUNK_SIZE as u32, buffer).await? else {
+            break;
+        };
+        if chunk.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "SFTP server returned an empty data packet",
+            )
+            .into());
+        }
+        check_cancel(cancel)?;
+        destination.write_all(&chunk).await?;
+        done += chunk.len() as u64;
+        progress(done);
+        // The client advances by the request size, even on a short read.
+        if source.offset() != done {
+            source.seek(io::SeekFrom::Start(done)).await?;
+        }
+        chunk.clear();
+        buffer = chunk;
+    }
+    source.close().await?;
+    check_cancel(cancel)
+}
+
 pub(crate) async fn write_file(
     source: &mut fs::File,
     destination: &mut openssh_sftp_client::file::File,

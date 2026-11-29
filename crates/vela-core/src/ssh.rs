@@ -1,25 +1,33 @@
 use std::{
     ffi::OsString,
-    fs::{self, DirBuilder},
-    io,
-    os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt},
+    fs, io,
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
+#[cfg(unix)]
+use std::{
+    fs::DirBuilder,
+    os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt},
+    time::Instant,
+};
+
+#[cfg(unix)]
 use sha2::{Digest, Sha256};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::UnixStream,
+    io::AsyncReadExt,
     process::{Child, Command},
     task::JoinHandle,
-    time::{sleep, timeout},
+    time::timeout,
 };
+#[cfg(unix)]
+use tokio::{io::AsyncWriteExt, net::UnixStream, time::sleep};
 
 use crate::{Error, askpass};
 
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(unix)]
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 const EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -109,11 +117,17 @@ impl ConnectionSpec {
         }
         // Profiles may use different credentials or folders on the same SSH
         // endpoint. Keep their masters independent even when OpenSSH's %C matches.
-        let control = self.control_prefix().map_or_else(
-            || control_dir.join("%C"),
-            |prefix| control_dir.join(format!("{prefix}%C")),
-        );
-        args.extend(["-o".into(), option_path("ControlPath", &control)]);
+        #[cfg(unix)]
+        {
+            let control = self.control_prefix().map_or_else(
+                || control_dir.join("%C"),
+                |prefix| control_dir.join(format!("{prefix}%C")),
+            );
+            args.extend(["-o".into(), option_path("ControlPath", &control)]);
+        }
+        // Win32-OpenSSH has no reliable connection multiplexing.
+        #[cfg(windows)]
+        let _ = control_dir;
         args.extend(
             [
                 "-o",
@@ -135,6 +149,7 @@ impl ConnectionSpec {
         args
     }
 
+    #[cfg(unix)]
     fn control_prefix(&self) -> Option<String> {
         self.server_id.as_ref().map(|id| {
             let digest = Sha256::digest(id.as_bytes());
@@ -148,12 +163,47 @@ impl ConnectionSpec {
     /// Arguments for an interactive `ssh` that rides on the session's master
     /// connection through the same `ControlPath` as the SFTP channel, so it
     /// needs no new authentication. `remote_command` runs in a terminal.
+    #[cfg(unix)]
     pub fn terminal_command(&self, control_dir: &Path, remote_command: &str) -> Vec<OsString> {
         self.argv(
             control_dir,
             &["-o", "ControlMaster=no", "-o", "BatchMode=yes", "-t"],
             &[remote_command],
         )
+    }
+
+    /// Arguments for an interactive `ssh.exe` with its own connection. Without
+    /// multiplexing it authenticates again: prompts go to the session's
+    /// askpass server, which answers a password from its cache. Only an
+    /// agent-only login keeps `BatchMode`, since it never needs a prompt.
+    #[cfg(windows)]
+    pub fn terminal_command(&self, control_dir: &Path, remote_command: &str) -> Vec<OsString> {
+        let mode: &[&str] = match askpass::AuthContext::from(&self.auth) {
+            askpass::AuthContext::Agent => &["-o", "BatchMode=yes", "-t"],
+            _ => &["-t"],
+        };
+        self.argv(control_dir, mode, &[remote_command])
+    }
+}
+
+/// An interactive `ssh` for a terminal: the program, its arguments and the
+/// variables to add to its environment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalCommand {
+    pub program: PathBuf,
+    pub args: Vec<OsString>,
+    pub env: Vec<(String, String)>,
+}
+
+/// The system OpenSSH client. Windows uses the copy in `System32\OpenSSH`.
+pub fn ssh_program() -> PathBuf {
+    #[cfg(unix)]
+    {
+        PathBuf::from("/usr/bin/ssh")
+    }
+    #[cfg(windows)]
+    {
+        crate::platform::system_tool(r"OpenSSH\ssh.exe")
     }
 }
 
@@ -218,22 +268,41 @@ fn option_path(key: &str, path: &Path) -> OsString {
         .iter()
         .any(|byte| matches!(byte, b' ' | b'\t' | b'"' | b'\\' | b'#' | b'\''))
     {
-        use std::os::unix::ffi::OsStringExt;
-        let mut quoted = vec![b'"'];
-        for &byte in bytes {
-            if matches!(byte, b'"' | b'\\') {
-                quoted.push(b'\\');
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let mut quoted = vec![b'"'];
+            for &byte in bytes {
+                if matches!(byte, b'"' | b'\\') {
+                    quoted.push(b'\\');
+                }
+                quoted.push(byte);
             }
-            quoted.push(byte);
+            quoted.push(b'"');
+            option.push(OsString::from_vec(quoted));
         }
-        quoted.push(b'"');
-        option.push(OsString::from_vec(quoted));
+        // The same escapes on UTF-16, which keeps unpaired surrogates intact.
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::{OsStrExt, OsStringExt};
+            let (quote, backslash) = (u16::from(b'"'), u16::from(b'\\'));
+            let mut quoted = vec![quote];
+            for unit in path.as_os_str().encode_wide() {
+                if unit == quote || unit == backslash {
+                    quoted.push(backslash);
+                }
+                quoted.push(unit);
+            }
+            quoted.push(quote);
+            option.push(OsString::from_wide(&quoted));
+        }
     } else {
         option.push(path);
     }
     option
 }
 
+#[cfg(unix)]
 pub(crate) fn control_dir() -> io::Result<PathBuf> {
     // SAFETY: geteuid has no preconditions.
     let uid = unsafe { libc::geteuid() };
@@ -247,6 +316,21 @@ pub(crate) fn control_dir() -> io::Result<PathBuf> {
     Ok(path)
 }
 
+/// A folder for Vela's temporary SSH files inside the per-user `%TEMP%`.
+#[cfg(windows)]
+pub(crate) fn control_dir() -> io::Result<PathBuf> {
+    let path = std::env::temp_dir().join("vela");
+    fs::create_dir_all(&path)?;
+    if !fs::symlink_metadata(&path)?.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} must be a directory", path.display()),
+        ));
+    }
+    Ok(path)
+}
+
+#[cfg(unix)]
 fn validate_control_dir(path: &Path, uid: u32) -> io::Result<()> {
     let meta = fs::symlink_metadata(path)?;
     if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o7777 != 0o700 {
@@ -261,6 +345,7 @@ fn validate_control_dir(path: &Path, uid: u32) -> io::Result<()> {
     check_control_path(&path.canonicalize()?)
 }
 
+#[cfg(unix)]
 fn check_control_path(dir: &Path) -> io::Result<()> {
     // Reserve space for a profile prefix and OpenSSH's 40-character %C digest.
     if dir.join("0".repeat(57)).as_os_str().len() > 100 {
@@ -273,6 +358,7 @@ fn check_control_path(dir: &Path) -> io::Result<()> {
 }
 
 /// Existing Bitwarden agent sockets for the desktop package on this platform.
+#[cfg(unix)]
 pub fn bitwarden_agent_sockets() -> Vec<PathBuf> {
     // https://bitwarden.com/help/ssh-agent/
     let Some(home) = std::env::home_dir() else {
@@ -298,6 +384,25 @@ pub fn bitwarden_agent_sockets() -> Vec<PathBuf> {
         .collect()
 }
 
+/// The agent pipe that Bitwarden Desktop and the OpenSSH Authentication
+/// Agent service share on Windows, when one of them is serving it.
+#[cfg(windows)]
+pub fn bitwarden_agent_sockets() -> Vec<PathBuf> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn WaitNamedPipeW(name: *const u16, timeout: u32) -> i32;
+    }
+    const ERROR_SEM_TIMEOUT: i32 = 121;
+    use std::os::windows::ffi::OsStrExt;
+    let pipe = PathBuf::from(crate::agent::DEFAULT_WINDOWS_PIPE);
+    let name: Vec<u16> = pipe.as_os_str().encode_wide().chain([0]).collect();
+    // A pipe whose instances are all busy still exists. Waiting doesn't connect.
+    // SAFETY: `name` is NUL-terminated and outlives the call.
+    let available = unsafe { WaitNamedPipeW(name.as_ptr(), 1) } != 0
+        || io::Error::last_os_error().raw_os_error() == Some(ERROR_SEM_TIMEOUT);
+    if available { vec![pipe] } else { Vec::new() }
+}
+
 const ASKPASS_ENV: &[&str] = &[
     "SSH_ASKPASS",
     "SSH_ASKPASS_REQUIRE",
@@ -305,6 +410,8 @@ const ASKPASS_ENV: &[&str] = &[
     "VELA_ASKPASS_APP",
     "VELA_ASKPASS_SOCK",
     "VELA_ASKPASS_TOKEN",
+    "VELA_ASKPASS_ADDR",
+    askpass::MODE_ENV,
 ];
 
 pub(crate) fn command(
@@ -313,11 +420,13 @@ pub(crate) fn command(
     mode: &[&str],
     remote: &[&str],
 ) -> Command {
-    let mut cmd = Command::new("/usr/bin/ssh");
+    let mut cmd = Command::new(ssh_program());
     cmd.args(spec.argv(directory, mode, remote))
         .stdin(Stdio::null())
         .env("LC_ALL", "C")
         .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(crate::platform::CREATE_NO_WINDOW);
     for key in ASKPASS_ENV {
         cmd.env_remove(key);
     }
@@ -337,12 +446,20 @@ pub(crate) async fn identities(spec: &ConnectionSpec) -> Result<Vec<PathBuf>, Er
             String::from_utf8_lossy(&output.stderr).into(),
         ));
     }
+    #[cfg(unix)]
     use std::os::unix::ffi::OsStringExt;
     Ok(output
         .stdout
         .split(|&byte| byte == b'\n')
         .filter_map(|line| line.strip_prefix(b"identityfile "))
-        .map(|path| PathBuf::from(OsString::from_vec(path.to_vec())))
+        .map(|path| {
+            #[cfg(unix)]
+            let path = OsString::from_vec(path.to_vec());
+            // Win32-OpenSSH prints UTF-8 and may end lines with CRLF.
+            #[cfg(windows)]
+            let path = OsString::from(String::from_utf8_lossy(path.trim_ascii_end()).into_owned());
+            PathBuf::from(path)
+        })
         .collect())
 }
 
@@ -402,6 +519,7 @@ impl Drop for Process {
     }
 }
 
+#[cfg(unix)]
 /// Reads the expanded ControlPath from `ssh -G` output. `-G` reports the
 /// effective configuration as stable `key value` lines, unlike the localized
 /// prose of a failed `-O check`, so it is used to find the `%C` socket.
@@ -414,6 +532,7 @@ fn control_path_from_g(output: &[u8]) -> Option<PathBuf> {
         .filter(|path| !path.as_os_str().is_empty())
 }
 
+#[cfg(unix)]
 fn master_pid(output: &[u8]) -> Option<u32> {
     String::from_utf8_lossy(output).lines().find_map(|line| {
         line.trim()
@@ -424,12 +543,14 @@ fn master_pid(output: &[u8]) -> Option<u32> {
     })
 }
 
+#[cfg(unix)]
 /// A master is an orphan unless its parent is a live process named `vela`;
 /// in that case a second application instance owns the socket.
 fn is_orphan(parent_comm: Option<&str>) -> bool {
     parent_comm.and_then(|comm| comm.rsplit('/').next()) != Some("vela")
 }
 
+#[cfg(unix)]
 /// Removes a socket left by a killed master. Returns the effective path even
 /// when nothing needed removing, so the session can wait for orphan cleanup.
 async fn clear_stale_socket(spec: &ConnectionSpec, directory: &Path) -> Option<PathBuf> {
@@ -459,6 +580,7 @@ async fn clear_stale_socket(spec: &ConnectionSpec, directory: &Path) -> Option<P
     path
 }
 
+#[cfg(unix)]
 async fn effective_control_path(spec: &ConnectionSpec, directory: &Path) -> Option<PathBuf> {
     timeout(
         CONNECT_TIMEOUT,
@@ -471,6 +593,7 @@ async fn effective_control_path(spec: &ConnectionSpec, directory: &Path) -> Opti
     .and_then(|output| control_path_from_g(&output.stdout))
 }
 
+#[cfg(unix)]
 fn control_sockets(directory: &Path, prefix: Option<&str>) -> io::Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
     for entry in fs::read_dir(directory)? {
@@ -492,15 +615,23 @@ fn control_sockets(directory: &Path, prefix: Option<&str>) -> io::Result<Vec<Pat
     Ok(paths)
 }
 
+#[cfg(unix)]
 const MUX_HELLO: u32 = 1;
+#[cfg(unix)]
 const MUX_VERSION: u32 = 4;
+#[cfg(unix)]
 const MUX_ALIVE_CHECK: u32 = 0x10000004;
+#[cfg(unix)]
 const MUX_ALIVE: u32 = 0x80000005;
+#[cfg(unix)]
 const MUX_TERMINATE: u32 = 0x10000006;
+#[cfg(unix)]
 const MUX_OK: u32 = 0x80000001;
 
+#[cfg(unix)]
 struct Mux(UnixStream);
 
+#[cfg(unix)]
 impl Mux {
     async fn connect(path: &Path) -> io::Result<Self> {
         let mut mux = Self(UnixStream::connect(path).await?);
@@ -555,6 +686,7 @@ impl Mux {
     }
 }
 
+#[cfg(unix)]
 fn socket_missing(path: Option<&Path>) -> bool {
     path.is_some_and(|path| {
         fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
@@ -574,7 +706,7 @@ async fn parent_comm(pid: u32) -> Option<String> {
     (!comm.is_empty()).then_some(comm)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 async fn parent_comm(pid: u32) -> Option<String> {
     let output = timeout(
         EXIT_TIMEOUT,
@@ -605,6 +737,7 @@ async fn parent_comm(pid: u32) -> Option<String> {
     (!comm.is_empty()).then_some(comm)
 }
 
+#[cfg(unix)]
 pub(crate) struct Master {
     pub(crate) spec: ConnectionSpec,
     pub(crate) control_dir: PathBuf,
@@ -612,6 +745,7 @@ pub(crate) struct Master {
     control_path: Option<PathBuf>,
 }
 
+#[cfg(unix)]
 const MASTER_ARGS: [&str; 6] = [
     "-M",
     "-N",
@@ -621,6 +755,7 @@ const MASTER_ARGS: [&str; 6] = [
     "ControlPersist=no",
 ];
 
+#[cfg(unix)]
 fn spawn_master(
     spec: &ConnectionSpec,
     directory: &Path,
@@ -631,6 +766,7 @@ fn spawn_master(
     Process::spawn(cmd.stdout(Stdio::null()))
 }
 
+#[cfg(unix)]
 impl Master {
     pub(crate) async fn connect(
         spec: ConnectionSpec,
@@ -823,10 +959,49 @@ impl Master {
     }
 }
 
+/// Win32-OpenSSH has no dependable `ControlMaster`, so there is no master
+/// process. The SFTP channel's own `ssh.exe` is the connection, and the
+/// askpass server stays alive for the session so that a terminal's `ssh.exe`
+/// can ask its prompts, or reuse the cached password, the same way.
+#[cfg(windows)]
+pub(crate) struct Master {
+    pub(crate) spec: ConnectionSpec,
+    pub(crate) control_dir: PathBuf,
+    pub(crate) askpass: askpass::Server,
+    pub(crate) readiness_timeout: Duration,
+}
+
+#[cfg(windows)]
+impl Master {
+    pub(crate) async fn connect(
+        spec: ConnectionSpec,
+        askpass: askpass::Server,
+        readiness_timeout: Duration,
+        _stopping: &async_channel::Receiver<()>,
+        cancel: &async_channel::Receiver<()>,
+    ) -> Result<Self, Error> {
+        if cancel.is_closed() {
+            return Err(Error::Cancelled);
+        }
+        Ok(Self {
+            control_dir: askpass.directory().to_owned(),
+            spec,
+            askpass,
+            readiness_timeout,
+        })
+    }
+
+    /// The SFTP channel owns the connection; closing it disconnects.
+    pub(crate) async fn disconnect(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn mux_reports_pid_and_terminates_on_the_same_connection() {
         let directory = tempfile::tempdir().unwrap();
@@ -864,8 +1039,10 @@ mod tests {
         .await
         .unwrap();
     }
+    #[cfg(unix)]
     use std::os::unix::fs::{PermissionsExt, symlink};
 
+    #[cfg(unix)]
     #[test]
     fn agent_argv() {
         let spec = ConnectionSpec {
@@ -931,6 +1108,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn terminal_argv_reuses_the_master_connection() {
         let spec = ConnectionSpec::new("host".into(), 2200, "user".into(), Auth::Password);
@@ -963,6 +1141,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn shell_words_round_trip_in_available_login_shells() {
         for shell in ["sh", "bash", "zsh", "fish", "csh", "tcsh"] {
@@ -1007,6 +1186,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_run_script_command_handles_option_like_paths_and_filenames() {
         let dir = tempfile::tempdir().unwrap();
@@ -1041,6 +1221,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn password_argv() {
         let spec = ConnectionSpec::new("host".into(), 22, "user".into(), Auth::Password);
@@ -1075,6 +1256,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn control_dir_validation() {
         let temp = tempfile::Builder::new()
@@ -1094,6 +1276,7 @@ mod tests {
         assert!(validate_control_dir(&directory, uid).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn control_path_is_read_from_ssh_g_output() {
         let output =
@@ -1106,6 +1289,7 @@ mod tests {
         assert_eq!(control_path_from_g(b"controlpath \n"), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn master_pid_is_parsed_from_check_output() {
         assert_eq!(master_pid(b"Master running (pid=1234)\n"), Some(1234));
@@ -1116,6 +1300,7 @@ mod tests {
         assert_eq!(master_pid(b""), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn orphan_decision_requires_a_live_vela_parent() {
         assert!(is_orphan(None));
@@ -1127,9 +1312,102 @@ mod tests {
         assert!(is_orphan(Some("vela ")));
     }
 
+    #[cfg(unix)]
     #[test]
     fn control_path_maximum_counts_bytes() {
         assert!(check_control_path(Path::new(&format!("/a{}", "ñ".repeat(20)))).is_ok());
         assert!(check_control_path(Path::new(&format!("/a{}b", "ñ".repeat(20)))).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_argv_has_no_control_master() {
+        let spec = ConnectionSpec::new("host".into(), 22, "user".into(), Auth::Password);
+        assert_eq!(
+            spec.argv(Path::new("C:/unused"), &["-s"], &["sftp"]),
+            [
+                "-s",
+                "-o",
+                "PreferredAuthentications=password,keyboard-interactive",
+                "-o",
+                "PubkeyAuthentication=no",
+                "-o",
+                "StrictHostKeyChecking=ask",
+                "-o",
+                "ServerAliveInterval=15",
+                "-o",
+                "ServerAliveCountMax=3",
+                "-p",
+                "22",
+                "--",
+                "user@host",
+                "sftp",
+            ]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_paths_are_quoted_for_ssh_config_parsing() {
+        let spec = ConnectionSpec {
+            known_hosts: Some(r"C:\Users\Ana María\known_hosts".into()),
+            ..ConnectionSpec::new(
+                "host".into(),
+                22,
+                "user".into(),
+                Auth::Agent {
+                    identity_pub: r"C:\Users\Ana María\.ssh\id_ed25519.pub".into(),
+                    agent_socket: Some(r"\\.\pipe\openssh-ssh-agent".into()),
+                },
+            )
+        };
+        let argv = spec.argv(Path::new("C:/unused"), &[], &[]);
+        for expected in [
+            r#"UserKnownHostsFile="C:\\Users\\Ana María\\known_hosts""#,
+            r#"IdentityFile="C:\\Users\\Ana María\\.ssh\\id_ed25519.pub""#,
+            r#"IdentityAgent="\\\\.\\pipe\\openssh-ssh-agent""#,
+        ] {
+            assert!(
+                argv.iter().any(|arg| arg == expected),
+                "{expected}: {argv:?}"
+            );
+        }
+        assert!(
+            !argv
+                .iter()
+                .any(|arg| arg.to_string_lossy().contains("Control"))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_terminals_authenticate_through_askpass() {
+        let password = ConnectionSpec::new("host".into(), 2200, "user".into(), Auth::Password);
+        let argv = password.terminal_command(Path::new("C:/unused"), "exec sh");
+        assert_eq!(argv[..2], ["-t", "-o"]);
+        assert!(!argv.iter().any(|arg| arg == "BatchMode=yes"));
+        assert_eq!(argv.last().unwrap(), "exec sh");
+
+        let agent = ConnectionSpec::new(
+            "host".into(),
+            22,
+            "user".into(),
+            Auth::Agent {
+                identity_pub: r"C:\missing\agent-only.pub".into(),
+                agent_socket: None,
+            },
+        );
+        let argv = agent.terminal_command(Path::new("C:/unused"), "exec sh");
+        assert_eq!(argv[..3], ["-o", "BatchMode=yes", "-t"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_ssh_is_the_system_client_and_needs_no_unix_folders() {
+        let spec = ConnectionSpec::new("host".into(), 22, "user".into(), Auth::Password);
+        let ssh = command(&spec, Path::new("C:/unused"), &["-G"], &[]);
+        assert_eq!(Path::new(ssh.as_std().get_program()), ssh_program());
+        assert!(ssh_program().ends_with("ssh.exe"));
+        assert!(control_dir().unwrap().ends_with("vela"));
     }
 }

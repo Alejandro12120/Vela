@@ -45,7 +45,13 @@ jobs:
             os: ubuntu-latest
           - name: macOS
             os: macos-15
+          - name: Windows
+            os: windows-latest
     steps:
+      - name: Keep LF line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -91,4 +97,9 @@ jobs:
         run: cargo test --workspace --locked
 
       - name: Test installer script
+        if: runner.os != 'Windows'
         run: sh scripts/test-installer.sh
+
+      - name: Test Windows installer script
+        if: runner.os == 'Windows'
+        run: pwsh -NoProfile -File scripts/test-installer.ps1

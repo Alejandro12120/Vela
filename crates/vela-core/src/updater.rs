@@ -3,21 +3,23 @@
 //! Fetches `manifest.json` and release archives produced by
 //! `.github/workflows/release.yml` and `scripts/sign-release.py`, verifies
 //! OpenSSH Ed25519 (`ssh-keygen -Y verify`) signatures and SHA-256 checksums,
-//! installs atomically for Linux x86_64 and macOS Apple Silicon, and relaunches
-//! the updated application.
+//! installs atomically for Linux x86_64, macOS Apple Silicon and Windows
+//! x86_64, and relaunches the updated application. Windows uses its bundled
+//! `curl.exe`, `ssh-keygen.exe` and `tar.exe`.
 
 use std::{
     collections::HashMap,
     fs::{self, File},
     io::{self, Read, Write},
-    os::unix::{
-        fs::{MetadataExt, PermissionsExt},
-        process::CommandExt,
-    },
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     thread,
 };
+
+#[cfg(unix)]
+use std::os::unix::{fs::MetadataExt, process::CommandExt};
+
+use crate::platform;
 
 use flate2::read::GzDecoder;
 use serde::Deserialize;
@@ -43,6 +45,8 @@ const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_TAR_ENTRIES: usize = 4096;
 // Allow room for tar headers, alignment padding, and platform metadata.
 const MAX_TAR_BYTES: u64 = MAX_ARCHIVE_BYTES + 8 * 1024 * 1024;
+/// Appended to `vela.exe` for the copy a Windows update moves aside.
+const WINDOWS_OLD_SUFFIX: &str = ".old";
 const MIN_STABLE_RETURN: semver::Version = semver::Version::new(0, 1, 4);
 
 #[derive(Debug, thiserror::Error)]
@@ -141,6 +145,10 @@ pub enum InstallTarget {
         app_bundle: PathBuf,
     },
     BinaryOnly {
+        binary_path: PathBuf,
+    },
+    /// `vela.exe` in a folder such as `%LOCALAPPDATA%\Programs\Vela`.
+    Windows {
         binary_path: PathBuf,
     },
 }
@@ -254,6 +262,8 @@ pub fn current_platform() -> Option<&'static str> {
         Some("macos-aarch64")
     } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         Some("linux-x86_64")
+    } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        Some("windows-x86_64")
     } else {
         None
     }
@@ -263,6 +273,10 @@ impl InstallTarget {
     /// Detects the installation target for the currently running binary.
     pub fn detect_current() -> io::Result<Self> {
         let exe = std::env::current_exe()?;
+        // `canonicalize` would add a `\\?\` prefix that then shows up in errors.
+        if cfg!(target_os = "windows") {
+            return Ok(Self::Windows { binary_path: exe });
+        }
         let resolved = fs::canonicalize(&exe).unwrap_or(exe);
         Ok(Self::from_exe_path(resolved, cfg!(target_os = "macos")))
     }
@@ -722,7 +736,11 @@ pub fn download_and_install(
 
     let extract_dir = tmp.path().join("extract");
     fs::create_dir(&extract_dir)?;
-    extract_tar_gz(&archive_path, &extract_dir)?;
+    if release.asset.ends_with(".zip") {
+        extract_zip(&archive_path, &extract_dir)?;
+    } else {
+        extract_tar_gz(&archive_path, &extract_dir)?;
+    }
 
     on_progress(Progress {
         stage: Stage::Installing,
@@ -740,6 +758,7 @@ pub fn download_and_install(
         InstallTarget::BinaryOnly { binary_path } => {
             install_binary_only(&extract_dir, binary_path)?
         }
+        InstallTarget::Windows { binary_path } => install_windows(&extract_dir, binary_path)?,
     };
 
     on_progress(Progress {
@@ -760,15 +779,31 @@ pub fn relaunch(target: &RelaunchTarget) -> io::Result<()> {
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
             // SAFETY: `setsid()` is async-signal-safe per POSIX.
+            #[cfg(unix)]
             unsafe {
                 command.pre_exec(|| {
                     let _ = libc::setsid();
                     Ok(())
                 });
             }
+            // Detach from this process and its console so the new copy keeps
+            // running once this one exits.
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                const DETACHED_PROCESS: u32 = 0x0000_0008;
+                const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+                command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+            }
             command.spawn()?;
             Ok(())
         }
+        #[cfg(windows)]
+        RelaunchTarget::MacAppBundle(_) => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "App bundles only exist on macOS",
+        )),
+        #[cfg(unix)]
         RelaunchTarget::MacAppBundle(app_bundle) => {
             let pid = std::process::id().to_string();
             let mut command = Command::new("/bin/sh");
@@ -798,20 +833,37 @@ pub fn relaunch(target: &RelaunchTarget) -> io::Result<()> {
 
 fn private_tempdir(prefix: &str) -> io::Result<tempfile::TempDir> {
     let dir = tempfile::Builder::new().prefix(prefix).tempdir()?;
-    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
+    platform::set_mode(dir.path(), 0o700)?;
     Ok(dir)
 }
 
 fn write_allowed_signers(dir: &Path, pubkey: &str) -> io::Result<PathBuf> {
     let path = dir.join("allowed_signers");
     let mut file = File::create(&path)?;
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    platform::set_mode(&path, 0o600)?;
     writeln!(file, "{SIGNER_IDENTITY} {}", pubkey.trim())?;
     Ok(path)
 }
 
+/// A tool from `PATH` on Unix, or the copy that ships with Windows, such as
+/// `OpenSSH\ssh-keygen` for `System32\OpenSSH\ssh-keygen.exe`.
+fn tool_command(unix: &str, windows: &str) -> Command {
+    #[cfg(unix)]
+    let mut command = {
+        let _ = windows;
+        Command::new(unix)
+    };
+    #[cfg(windows)]
+    let mut command = {
+        let _ = unix;
+        Command::new(platform::system_tool(&format!("{windows}.exe")))
+    };
+    platform::hide_console(&mut command);
+    command
+}
+
 fn curl_command(strict_https: bool, max_time: &str) -> Command {
-    let mut cmd = Command::new("curl");
+    let mut cmd = tool_command("curl", "curl");
     cmd.args([
         "-q",
         "--globoff",
@@ -982,7 +1034,7 @@ fn verify_sshsig(
     label: &str,
 ) -> Result<(), UpdateError> {
     let input = File::open(file_path)?;
-    let output = Command::new("ssh-keygen")
+    let output = tool_command("ssh-keygen", r"OpenSSH\ssh-keygen")
         .args(["-Y", "verify", "-f"])
         .arg(allowed_signers)
         .args(["-I", SIGNER_IDENTITY, "-n", SIGNER_NAMESPACE, "-s"])
@@ -1080,7 +1132,7 @@ fn extract_tar(reader: impl Read, extract_dir: &Path) -> io::Result<()> {
             return Err(invalid("unsafe path in the archive"));
         }
         let target = extract_dir.join(path);
-        let mode = fs::Permissions::from_mode(entry.header().mode()? & 0o777);
+        let mode = entry.header().mode()? & 0o777;
         bytes = bytes.saturating_add(entry.size());
         if bytes > MAX_ARCHIVE_BYTES {
             return Err(invalid("archive exceeds the extracted size limit"));
@@ -1096,7 +1148,7 @@ fn extract_tar(reader: impl Read, extract_dir: &Path) -> io::Result<()> {
                 if io::copy(&mut entry, &mut output)? != entry.size() {
                     return Err(invalid("incomplete file in the archive"));
                 }
-                output.set_permissions(mode)?;
+                platform::set_file_mode(&output, mode)?;
             }
             _ => return Err(invalid("unsupported entry type in the archive")),
         }
@@ -1109,7 +1161,7 @@ fn extract_tar(reader: impl Read, extract_dir: &Path) -> io::Result<()> {
     // Apply directory modes after writing children, deepest first.
     directories.sort_unstable_by_key(|(path, _)| std::cmp::Reverse(path.components().count()));
     for (path, mode) in directories {
-        fs::set_permissions(path, mode)?;
+        platform::set_mode(path, mode)?;
     }
     Ok(())
 }
@@ -1136,7 +1188,12 @@ fn atomic_replace_binary(src_bin: &Path, dest_bin: &Path) -> Result<(), UpdateEr
     let tmp_bin = bin_dir.join(format!(".vela.update.{}", std::process::id()));
     let _ = fs::remove_file(&tmp_bin);
     let stage = fs::symlink_metadata(src_bin).and_then(|metadata| {
-        if metadata.is_file() && metadata.nlink() == 1 {
+        // Stable Rust has no link count on Windows, which stages a copy.
+        #[cfg(unix)]
+        let single_link = metadata.nlink() == 1;
+        #[cfg(windows)]
+        let single_link = false;
+        if metadata.is_file() && single_link {
             match fs::rename(src_bin, &tmp_bin) {
                 Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {}
                 result => return result,
@@ -1150,7 +1207,7 @@ fn atomic_replace_binary(src_bin: &Path, dest_bin: &Path) -> Result<(), UpdateEr
             bin_dir.display()
         ))
     })?;
-    fs::set_permissions(&tmp_bin, fs::Permissions::from_mode(0o755))?;
+    platform::set_mode(&tmp_bin, 0o755)?;
     if let Err(err) = fs::rename(&tmp_bin, dest_bin) {
         let _ = fs::remove_file(&tmp_bin);
         return Err(UpdateError::InstallFailed(format!(
@@ -1194,7 +1251,7 @@ fn refresh_linux_desktop_assets(
             fs::create_dir_all(&svg_dir)?;
             let svg_dst = svg_dir.join("vela.svg");
             fs::copy(&svg_src, &svg_dst)?;
-            fs::set_permissions(&svg_dst, fs::Permissions::from_mode(0o644))?;
+            platform::set_mode(&svg_dst, 0o644)?;
         }
         for entry in fs::read_dir(&src_icons)? {
             let entry = entry?;
@@ -1205,7 +1262,7 @@ fn refresh_linux_desktop_assets(
                 fs::create_dir_all(&png_dir)?;
                 let png_dst = png_dir.join("vela.png");
                 fs::copy(&png_src, &png_dst)?;
-                fs::set_permissions(&png_dst, fs::Permissions::from_mode(0o644))?;
+                platform::set_mode(&png_dst, 0o644)?;
             }
         }
         let _ = Command::new("gtk-update-icon-cache")
@@ -1235,7 +1292,7 @@ fn refresh_linux_desktop_assets(
         }
         let tmp_desktop = apps_dir.join(format!(".vela.desktop.tmp.{}", std::process::id()));
         fs::write(&tmp_desktop, updated)?;
-        fs::set_permissions(&tmp_desktop, fs::Permissions::from_mode(0o644))?;
+        platform::set_mode(&tmp_desktop, 0o644)?;
         fs::rename(&tmp_desktop, apps_dir.join("vela.desktop"))?;
         let _ = Command::new("update-desktop-database")
             .arg(&apps_dir)
@@ -1376,6 +1433,234 @@ fn install_binary_only(
     };
     atomic_replace_binary(&src_bin, binary_path)?;
     Ok(RelaunchTarget::Binary(binary_path.to_owned()))
+}
+
+/// Checks every entry of a `.zip` before anything is extracted: at most
+/// [`MAX_TAR_ENTRIES`] stored or deflated files and folders, relative names
+/// without `..`, drive letters or links, and [`MAX_ARCHIVE_BYTES`] in total.
+/// Returns the entry names.
+fn validate_zip(bytes: &[u8]) -> io::Result<Vec<String>> {
+    let invalid = |message| io::Error::new(io::ErrorKind::InvalidData, message);
+    let u16_at = |offset: usize| -> io::Result<u16> {
+        bytes
+            .get(offset..offset + 2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .ok_or_else(|| invalid("truncated zip archive"))
+    };
+    let u32_at = |offset: usize| -> io::Result<u32> {
+        bytes
+            .get(offset..offset + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .ok_or_else(|| invalid("truncated zip archive"))
+    };
+    // The end of central directory record is 22 bytes plus a comment of up to 64 KiB.
+    const END: u32 = 0x0605_4b50;
+    const CENTRAL: u32 = 0x0201_4b50;
+    let earliest = bytes.len().saturating_sub(22 + usize::from(u16::MAX));
+    let end = (earliest..=bytes.len().saturating_sub(22))
+        .rev()
+        .find(|&offset| u32_at(offset).is_ok_and(|signature| signature == END))
+        .ok_or_else(|| invalid("not a zip archive"))?;
+    let count = usize::from(u16_at(end + 10)?);
+    let mut offset = u32_at(end + 16)? as usize;
+    if count > MAX_TAR_ENTRIES || offset == u32::MAX as usize {
+        return Err(invalid("too many entries in the archive"));
+    }
+    let mut names = Vec::with_capacity(count);
+    let mut total: u64 = 0;
+    for _ in 0..count {
+        if u32_at(offset)? != CENTRAL {
+            return Err(invalid("corrupt zip central directory"));
+        }
+        let made_by_unix = u16_at(offset + 4)? >> 8 == 3;
+        let flags = u16_at(offset + 8)?;
+        let method = u16_at(offset + 10)?;
+        let size = u32_at(offset + 24)?;
+        let name_len = usize::from(u16_at(offset + 28)?);
+        let extra_len = usize::from(u16_at(offset + 30)?);
+        let comment_len = usize::from(u16_at(offset + 32)?);
+        let external = u32_at(offset + 38)?;
+        let name = bytes
+            .get(offset + 46..offset + 46 + name_len)
+            .ok_or_else(|| invalid("truncated zip archive"))?;
+        let name = std::str::from_utf8(name)
+            .map_err(|_| invalid("unsupported file name in the archive"))?
+            .to_owned();
+        if flags & 1 != 0 {
+            return Err(invalid("encrypted zip entries are unsupported"));
+        }
+        if !matches!(method, 0 | 8) || size == u32::MAX {
+            return Err(invalid("unsupported entry type in the archive"));
+        }
+        // Unix tools store the file type in the high bits of the attributes.
+        let unix_type = (external >> 16) & 0o170000;
+        if made_by_unix && !matches!(unix_type, 0 | 0o100000 | 0o040000) {
+            return Err(invalid("unsupported entry type in the archive"));
+        }
+        if !safe_archive_name(&name) {
+            return Err(invalid("unsafe path in the archive"));
+        }
+        total = total.saturating_add(u64::from(size));
+        if total > MAX_ARCHIVE_BYTES {
+            return Err(invalid("archive exceeds the extracted size limit"));
+        }
+        names.push(name);
+        offset += 46 + name_len + extra_len + comment_len;
+    }
+    Ok(names)
+}
+
+/// A relative name with only ordinary components on every platform. The
+/// separators are `/` and `\`; `:` would name a drive or an alternate stream.
+fn safe_archive_name(name: &str) -> bool {
+    let trimmed = name.trim_end_matches(['/', '\\']);
+    !trimmed.is_empty()
+        && !name.starts_with(['/', '\\'])
+        && !name.contains([':', '\0'])
+        && trimmed
+            .split(['/', '\\'])
+            .all(|part| !matches!(part, "" | "." | ".."))
+}
+
+/// Extracts a validated `.zip` with Windows' bundled `tar.exe` (bsdtar), then
+/// checks that it produced only regular files and folders.
+fn extract_zip(archive: &Path, extract_dir: &Path) -> Result<(), UpdateError> {
+    let invalid = |error: io::Error| UpdateError::InvalidArchive(error.to_string());
+    validate_zip(&fs::read(archive)?).map_err(invalid)?;
+    let output = tool_command("bsdtar", "tar")
+        .arg("-xf")
+        .arg(archive)
+        .arg("-C")
+        .arg(extract_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|err| UpdateError::InstallFailed(format!("tar: {err}")))?;
+    if !output.status.success() {
+        return Err(UpdateError::InvalidArchive(
+            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        ));
+    }
+    check_extracted_tree(extract_dir).map_err(invalid)
+}
+
+fn check_extracted_tree(dir: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let kind = fs::symlink_metadata(entry.path())?.file_type();
+        if kind.is_dir() {
+            check_extracted_tree(&entry.path())?;
+        } else if !kind.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unsupported entry type in the archive",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `vela.exe` at the root of the package or inside its `vela-*` folder.
+fn find_windows_binary(extract_dir: &Path) -> Result<PathBuf, UpdateError> {
+    let root = extract_dir.join("vela.exe");
+    if root.is_file() {
+        return Ok(root);
+    }
+    for entry in fs::read_dir(extract_dir)? {
+        let path = entry?.path();
+        let binary = path.join("vela.exe");
+        if path.is_dir()
+            && path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("vela-"))
+            && binary.is_file()
+        {
+            return Ok(binary);
+        }
+    }
+    Err(UpdateError::InvalidArchive(
+        "the package doesn't contain 'vela.exe'".into(),
+    ))
+}
+
+/// `vela.exe.old` beside the installed binary.
+fn windows_old_binary(binary_path: &Path) -> PathBuf {
+    let mut name = binary_path.as_os_str().to_owned();
+    name.push(WINDOWS_OLD_SUFFIX);
+    PathBuf::from(name)
+}
+
+/// Windows can't overwrite or delete a running `.exe`, but it can rename one
+/// within its volume. The running copy becomes `vela.exe.old`, the new one
+/// takes its name, and a failure renames the old copy back.
+fn install_windows(extract_dir: &Path, binary_path: &Path) -> Result<RelaunchTarget, UpdateError> {
+    let source = find_windows_binary(extract_dir)?;
+    replace_windows_binary(&source, binary_path)?;
+    let license = source.with_file_name("LICENSE");
+    if license.is_file()
+        && let Some(folder) = binary_path.parent()
+    {
+        let _ = fs::copy(license, folder.join("LICENSE"));
+    }
+    Ok(RelaunchTarget::Binary(binary_path.to_owned()))
+}
+
+fn replace_windows_binary(source: &Path, binary_path: &Path) -> Result<(), UpdateError> {
+    let old = windows_old_binary(binary_path);
+    match fs::remove_file(&old) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound && old.exists() => {
+            return Err(UpdateError::InstallFailed(format!(
+                "couldn't remove {}: {error}",
+                old.display()
+            )));
+        }
+        _ => {}
+    }
+    let had_existing = binary_path.exists();
+    if had_existing && let Err(err) = fs::rename(binary_path, &old) {
+        return Err(UpdateError::InstallFailed(format!(
+            "couldn't move {} aside: {err}",
+            binary_path.display()
+        )));
+    }
+    if let Err(err) = fs::copy(source, binary_path) {
+        let _ = fs::remove_file(binary_path);
+        if had_existing {
+            let _ = fs::rename(&old, binary_path);
+        }
+        return Err(UpdateError::InstallFailed(format!(
+            "couldn't replace {}: {err}",
+            binary_path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Removes the `vela.exe.old` an earlier update left beside this binary. The
+/// previous process may still be exiting, so a background thread retries.
+pub fn remove_previous_binary() {
+    if !cfg!(target_os = "windows") {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let old = windows_old_binary(&exe);
+    if !old.exists() {
+        return;
+    }
+    thread::spawn(move || {
+        for _ in 0..20 {
+            match fs::remove_file(&old) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                    thread::sleep(std::time::Duration::from_millis(500));
+                }
+                _ => return,
+            }
+        }
+    });
 }
 
 fn hex_lower(bytes: &[u8]) -> String {
@@ -1532,6 +1817,7 @@ echo hidden
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn extracts_only_ordinary_permission_bits() {
         let mut tar = tar::Builder::new(Vec::new());
@@ -1586,7 +1872,7 @@ echo hidden
 
     fn sign_sshsig(key_path: &Path, target: &Path) {
         let file = File::open(target).unwrap();
-        let out = Command::new("ssh-keygen")
+        let out = test_tool("ssh-keygen")
             .args(["-Y", "sign", "-f"])
             .arg(key_path)
             .args(["-n", SIGNER_NAMESPACE])
@@ -1612,7 +1898,7 @@ echo hidden
         fs::create_dir_all(&stage).unwrap();
 
         let key_path = tmp.path().join("test_ed25519");
-        let status = Command::new("ssh-keygen")
+        let status = test_tool("ssh-keygen")
             .args(["-q", "-t", "ed25519", "-N", "", "-f"])
             .arg(&key_path)
             .status()
@@ -1626,16 +1912,38 @@ echo hidden
             .join(" ");
 
         let platform = current_platform().unwrap_or("linux-x86_64");
-        let asset = format!("vela-{version}-{platform}.tar.gz");
+        let extension = if platform == "windows-x86_64" {
+            "zip"
+        } else {
+            "tar.gz"
+        };
+        let asset = format!("vela-{version}-{platform}.{extension}");
         let archive_path = dist.join(&asset);
 
-        if platform == "macos-aarch64" {
+        if platform == "windows-x86_64" {
+            let pkg_name = format!("vela-{version}-{platform}");
+            let pkg = stage.join(&pkg_name);
+            fs::create_dir_all(&pkg).unwrap();
+            fs::write(pkg.join("vela.exe"), format!("vela-{version}")).unwrap();
+            fs::write(pkg.join("LICENSE"), "GPL").unwrap();
+            // bsdtar picks the format from the `.zip` extension.
+            let status = test_tool("tar")
+                .arg("-a")
+                .arg("-cf")
+                .arg(&archive_path)
+                .arg("-C")
+                .arg(&stage)
+                .arg(&pkg_name)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        } else if platform == "macos-aarch64" {
             let app = stage.join("Vela.app");
             fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
             let bin = app.join("Contents/MacOS/vela");
             fs::write(&bin, format!("#!/bin/sh\necho vela-{version}\n")).unwrap();
-            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
-            let status = Command::new("tar")
+            platform::set_mode(&bin, 0o755).unwrap();
+            let status = test_tool("tar")
                 .arg("-C")
                 .arg(&stage)
                 .arg("-czf")
@@ -1650,8 +1958,8 @@ echo hidden
             fs::create_dir_all(&pkg).unwrap();
             let bin = pkg.join("vela");
             fs::write(&bin, format!("#!/bin/sh\necho vela-{version}\n")).unwrap();
-            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
-            let status = Command::new("tar")
+            platform::set_mode(&bin, 0o755).unwrap();
+            let status = test_tool("tar")
                 .arg("-C")
                 .arg(&stage)
                 .arg("-czf")
@@ -1706,7 +2014,7 @@ echo hidden
         let config = Config {
             current_version: "0.1.0".into(),
             platform: Some(platform.clone()),
-            base_url: Some(format!("file://{}", dist.display())),
+            base_url: Some(file_url(&dist)),
             pubkey: pubkey.clone(),
             ..Config::default()
         };
@@ -1727,12 +2035,20 @@ echo hidden
         assert_eq!(check(&same_config).unwrap(), CheckOutcome::UpToDate);
 
         // Install into a mock binary target and verify monotonic progress + replacement.
+        #[cfg(unix)]
         let dest_bin = tmp.path().join("installed/vela");
+        #[cfg(windows)]
+        let dest_bin = tmp.path().join("installed/vela.exe");
         fs::create_dir_all(dest_bin.parent().unwrap()).unwrap();
         fs::write(&dest_bin, "#!/bin/sh\necho vela-0.1.0\n").unwrap();
-        fs::set_permissions(&dest_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        platform::set_mode(&dest_bin, 0o755).unwrap();
 
+        #[cfg(unix)]
         let target = InstallTarget::BinaryOnly {
+            binary_path: dest_bin.clone(),
+        };
+        #[cfg(windows)]
+        let target = InstallTarget::Windows {
             binary_path: dest_bin.clone(),
         };
         let mut fractions = Vec::new();
@@ -1745,9 +2061,24 @@ echo hidden
         assert!((fractions.last().copied().unwrap() - 1.0).abs() < f32::EPSILON);
         assert!(fractions.windows(2).all(|w| w[0] <= w[1]));
 
-        let out = Command::new(&dest_bin).output().unwrap();
-        assert!(out.status.success());
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "vela-0.2.0");
+        #[cfg(unix)]
+        {
+            let out = Command::new(&dest_bin).output().unwrap();
+            assert!(out.status.success());
+            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "vela-0.2.0");
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(fs::read_to_string(&dest_bin).unwrap(), "vela-0.2.0");
+            assert_eq!(
+                fs::read_to_string(windows_old_binary(&dest_bin)).unwrap(),
+                "#!/bin/sh\necho vela-0.1.0\n"
+            );
+            assert_eq!(
+                fs::read_to_string(dest_bin.with_file_name("LICENSE")).unwrap(),
+                "GPL"
+            );
+        }
     }
 
     #[test]
@@ -1759,7 +2090,7 @@ echo hidden
             let outcome = check(&Config {
                 current_version: "0.1.0".into(),
                 platform: Some(platform),
-                base_url: Some(format!("file://{}", dist.display())),
+                base_url: Some(file_url(&dist)),
                 include_prereleases: true,
                 pubkey,
                 ..Config::default()
@@ -1777,7 +2108,7 @@ echo hidden
         let (_tmp, pubkey, dist, platform) = create_signed_fixture("0.2.0", None);
         let mut config = Config {
             platform: Some(platform),
-            base_url: Some(format!("file://{}", dist.display())),
+            base_url: Some(file_url(&dist)),
             pubkey,
             ..Config::default()
         };
@@ -1813,7 +2144,7 @@ echo hidden
             let (_tmp, pubkey, dist, platform) = create_signed_fixture(remote, None);
             let config = Config {
                 platform: Some(platform),
-                base_url: Some(format!("file://{}", dist.display())),
+                base_url: Some(file_url(&dist)),
                 pubkey,
                 current_version: current.into(),
                 ..Config::default()
@@ -1844,7 +2175,7 @@ echo hidden
     fn write_release_list(dir: &Path, releases: &[serde_json::Value]) -> String {
         let path = dir.join("releases.json");
         fs::write(&path, serde_json::to_vec(releases).unwrap()).unwrap();
-        format!("file://{}", path.display())
+        file_url(&path)
     }
 
     #[test]
@@ -1867,7 +2198,7 @@ echo hidden
                     release_listing("v6.0.0-rc.01", missing, false, MANIFEST_ASSETS),
                     release_listing(
                         &format!("v{wanted}"),
-                        &format!("file://{}", dist.display()),
+                        &file_url(&dist),
                         false,
                         MANIFEST_ASSETS,
                     ),
@@ -1931,7 +2262,7 @@ echo hidden
     #[test]
     fn prerelease_channel_rejects_tampered_signatures_and_mismatched_tags() {
         let (tmp, pubkey, dist, platform) = create_signed_fixture("0.2.0-rc.1", None);
-        let base = format!("file://{}", dist.display());
+        let base = file_url(&dist);
         let mut config = Config {
             current_version: "0.1.3".into(),
             platform: Some(platform),
@@ -1974,7 +2305,7 @@ echo hidden
 
         // 1. Wrong key fails closed.
         let wrong_key = tmp.path().join("wrong_key");
-        let status = Command::new("ssh-keygen")
+        let status = test_tool("ssh-keygen")
             .args(["-q", "-t", "ed25519", "-N", "", "-f"])
             .arg(&wrong_key)
             .status()
@@ -1989,7 +2320,7 @@ echo hidden
         let bad_key_cfg = Config {
             current_version: "0.1.0".into(),
             platform: Some(platform.clone()),
-            base_url: Some(format!("file://{}", dist.display())),
+            base_url: Some(file_url(&dist)),
             pubkey: wrong_pub,
             ..Config::default()
         };
@@ -2002,7 +2333,7 @@ echo hidden
         let valid_cfg = Config {
             current_version: "0.1.0".into(),
             platform: Some(platform),
-            base_url: Some(format!("file://{}", dist.display())),
+            base_url: Some(file_url(&dist)),
             pubkey,
             ..Config::default()
         };
@@ -2030,6 +2361,7 @@ echo hidden
         assert_eq!(fs::read_to_string(&dest_bin).unwrap(), "original");
     }
 
+    #[cfg(unix)]
     #[test]
     fn installs_macos_app_bundle_atomically() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2038,7 +2370,7 @@ echo hidden
         fs::create_dir_all(src_app.join("Contents/MacOS")).unwrap();
         let src_bin = src_app.join("Contents/MacOS/vela");
         fs::write(&src_bin, "#!/bin/sh\necho new-bundle\n").unwrap();
-        fs::set_permissions(&src_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        platform::set_mode(&src_bin, 0o755).unwrap();
 
         let apps_dir = tmp.path().join("Applications");
         let dest_app = apps_dir.join("Vela.app");
@@ -2049,5 +2381,236 @@ echo hidden
         assert_eq!(relaunch, RelaunchTarget::MacAppBundle(dest_app.clone()));
         let installed = fs::read_to_string(dest_app.join("Contents/MacOS/vela")).unwrap();
         assert!(installed.contains("new-bundle"));
+    }
+
+    /// A test tool from `PATH`, or the copy bundled with Windows. Git for
+    /// Windows' GNU tar can't write zip archives.
+    fn test_tool(name: &str) -> Command {
+        #[cfg(unix)]
+        {
+            Command::new(name)
+        }
+        #[cfg(windows)]
+        {
+            let relative = match name {
+                "ssh-keygen" => r"OpenSSH\ssh-keygen.exe",
+                _ => "tar.exe",
+            };
+            Command::new(platform::system_tool(relative))
+        }
+    }
+
+    /// A `file:` URL for curl. Windows needs `file:///C:/...`.
+    fn file_url(path: &Path) -> String {
+        #[cfg(unix)]
+        {
+            format!("file://{}", path.display())
+        }
+        #[cfg(windows)]
+        {
+            format!("file:///{}", path.display().to_string().replace('\\', "/"))
+        }
+    }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for &byte in data {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb8_8320 & (crc & 1).wrapping_neg());
+            }
+        }
+        !crc
+    }
+
+    /// A stored zip archive with the given entries: name, Unix mode (0 for
+    /// DOS attributes) and contents.
+    fn zip(entries: &[(&str, u32, &[u8])]) -> Vec<u8> {
+        let mut archive = Vec::new();
+        let mut central = Vec::new();
+        for &(name, mode, data) in entries {
+            let offset = archive.len() as u32;
+            let made_by: u16 = if mode == 0 { 20 } else { (3 << 8) | 20 };
+            archive.extend(0x0403_4b50u32.to_le_bytes());
+            archive.extend([20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            archive.extend(crc32(data).to_le_bytes());
+            archive.extend((data.len() as u32).to_le_bytes());
+            archive.extend((data.len() as u32).to_le_bytes());
+            archive.extend((name.len() as u16).to_le_bytes());
+            archive.extend([0, 0]);
+            archive.extend(name.as_bytes());
+            archive.extend(data);
+            central.extend(0x0201_4b50u32.to_le_bytes());
+            central.extend(made_by.to_le_bytes());
+            // Version needed, flags, method, time and date, then the CRC.
+            central.extend([20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            central.extend(crc32(data).to_le_bytes());
+            central.extend((data.len() as u32).to_le_bytes());
+            central.extend((data.len() as u32).to_le_bytes());
+            central.extend((name.len() as u16).to_le_bytes());
+            central.extend([0, 0, 0, 0, 0, 0, 0, 0]);
+            central.extend((mode << 16).to_le_bytes());
+            central.extend(offset.to_le_bytes());
+            central.extend(name.as_bytes());
+        }
+        let central_offset = archive.len() as u32;
+        let central_len = central.len() as u32;
+        archive.extend(central);
+        archive.extend(0x0605_4b50u32.to_le_bytes());
+        archive.extend([0, 0, 0, 0]);
+        archive.extend((entries.len() as u16).to_le_bytes());
+        archive.extend((entries.len() as u16).to_le_bytes());
+        archive.extend(central_len.to_le_bytes());
+        archive.extend(central_offset.to_le_bytes());
+        archive.extend([0, 0]);
+        archive
+    }
+
+    #[test]
+    fn zip_validation_accepts_a_windows_package() {
+        let archive = zip(&[
+            ("vela-1.0.0-windows-x86_64/", 0o040755, b""),
+            ("vela-1.0.0-windows-x86_64/vela.exe", 0o100755, b"MZ"),
+            ("vela-1.0.0-windows-x86_64\\LICENSE", 0, b"GPL"),
+        ]);
+        assert_eq!(validate_zip(&archive).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn zip_validation_rejects_unsafe_entries() {
+        for (name, mode, expected) in [
+            ("../escape.exe", 0, "unsafe path"),
+            ("dir/../../escape.exe", 0, "unsafe path"),
+            ("..\\escape.exe", 0, "unsafe path"),
+            ("/absolute.exe", 0, "unsafe path"),
+            ("\\absolute.exe", 0, "unsafe path"),
+            ("C:/Windows/vela.exe", 0, "unsafe path"),
+            ("vela.exe:stream", 0, "unsafe path"),
+            ("link", 0o120777, "unsupported entry type"),
+            ("fifo", 0o010644, "unsupported entry type"),
+        ] {
+            let error = validate_zip(&zip(&[(name, mode, b"x")])).unwrap_err();
+            assert!(error.to_string().contains(expected), "{name}: {error}");
+        }
+        assert!(validate_zip(b"not a zip").is_err());
+        let mut truncated = zip(&[("vela.exe", 0, b"MZ")]);
+        truncated.truncate(truncated.len() - 30);
+        assert!(validate_zip(&truncated).is_err());
+    }
+
+    #[test]
+    fn finds_vela_exe_at_the_root_or_in_the_package_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(find_windows_binary(tmp.path()).is_err());
+        let folder = tmp.path().join("vela-1.0.0-windows-x86_64");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("vela.exe"), "MZ").unwrap();
+        assert_eq!(
+            find_windows_binary(tmp.path()).unwrap(),
+            folder.join("vela.exe")
+        );
+        fs::write(tmp.path().join("vela.exe"), "MZ").unwrap();
+        assert_eq!(
+            find_windows_binary(tmp.path()).unwrap(),
+            tmp.path().join("vela.exe")
+        );
+    }
+
+    #[test]
+    fn windows_install_moves_the_running_copy_aside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let extract = tmp.path().join("extract/vela-2.0.0-windows-x86_64");
+        fs::create_dir_all(&extract).unwrap();
+        fs::write(extract.join("vela.exe"), "new").unwrap();
+        fs::write(extract.join("LICENSE"), "GPL").unwrap();
+        let folder = tmp.path().join("Programs/Vela");
+        fs::create_dir_all(&folder).unwrap();
+        let binary = folder.join("vela.exe");
+        fs::write(&binary, "current").unwrap();
+        // A stale copy from an earlier update is replaced.
+        fs::write(windows_old_binary(&binary), "stale").unwrap();
+
+        let relaunch = install_windows(&tmp.path().join("extract"), &binary).unwrap();
+        assert_eq!(relaunch, RelaunchTarget::Binary(binary.clone()));
+        assert_eq!(fs::read_to_string(&binary).unwrap(), "new");
+        assert_eq!(
+            fs::read_to_string(folder.join("vela.exe.old")).unwrap(),
+            "current"
+        );
+        assert_eq!(fs::read_to_string(folder.join("LICENSE")).unwrap(), "GPL");
+
+        // A first install has nothing to move aside.
+        let fresh = tmp.path().join("fresh/vela.exe");
+        fs::create_dir_all(fresh.parent().unwrap()).unwrap();
+        install_windows(&tmp.path().join("extract"), &fresh).unwrap();
+        assert_eq!(fs::read_to_string(&fresh).unwrap(), "new");
+        assert!(!windows_old_binary(&fresh).exists());
+    }
+
+    #[test]
+    fn windows_install_rolls_back_when_the_copy_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let binary = tmp.path().join("vela.exe");
+        fs::write(&binary, "current").unwrap();
+        // The running copy is moved aside before the copy fails.
+        let missing = tmp.path().join("extract/vela.exe");
+        assert!(matches!(
+            replace_windows_binary(&missing, &binary),
+            Err(UpdateError::InstallFailed(_))
+        ));
+        assert_eq!(fs::read_to_string(&binary).unwrap(), "current");
+        assert!(!windows_old_binary(&binary).exists());
+        // A package without vela.exe changes nothing.
+        let empty = tmp.path().join("empty");
+        fs::create_dir(&empty).unwrap();
+        assert!(install_windows(&empty, &binary).is_err());
+        assert_eq!(fs::read_to_string(&binary).unwrap(), "current");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_extracts_a_validated_zip_with_the_system_tar() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("package.zip");
+        fs::write(
+            &archive,
+            zip(&[
+                ("vela-1.0.0-windows-x86_64/vela.exe", 0, b"MZ"),
+                ("vela-1.0.0-windows-x86_64/LICENSE", 0, b"GPL"),
+            ]),
+        )
+        .unwrap();
+        let extract = tmp.path().join("extract");
+        fs::create_dir(&extract).unwrap();
+        extract_zip(&archive, &extract).unwrap();
+        assert_eq!(
+            fs::read(find_windows_binary(&extract).unwrap()).unwrap(),
+            b"MZ"
+        );
+
+        fs::write(&archive, zip(&[("../escape.exe", 0, b"MZ")])).unwrap();
+        let rejected = tmp.path().join("rejected");
+        fs::create_dir(&rejected).unwrap();
+        assert!(matches!(
+            extract_zip(&archive, &rejected),
+            Err(UpdateError::InvalidArchive(_))
+        ));
+        assert_eq!(fs::read_dir(&rejected).unwrap().count(), 0);
+        assert!(!tmp.path().join("escape.exe").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_detects_its_platform_and_install_target() {
+        assert_eq!(current_platform(), Some("windows-x86_64"));
+        let InstallTarget::Windows { binary_path } = InstallTarget::detect_current().unwrap()
+        else {
+            panic!("expected a Windows target");
+        };
+        assert_eq!(binary_path, std::env::current_exe().unwrap());
+        assert_eq!(
+            windows_old_binary(Path::new(r"C:\Programs\Vela\vela.exe")),
+            Path::new(r"C:\Programs\Vela\vela.exe.old")
+        );
     }
 }

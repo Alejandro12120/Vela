@@ -2,12 +2,11 @@ use std::{
     env,
     ffi::OsString,
     io,
-    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
-use vela_core::settings::TerminalConfigSource;
+use vela_core::{TerminalCommand, settings::TerminalConfigSource};
 
 const SSH: &str = "/usr/bin/ssh";
 const MISSING: &str = "No supported external terminal was found. Install one to open this session.";
@@ -55,12 +54,16 @@ const GNOME: Preset = preset(
 );
 const XTERM: Preset = preset("xterm", "xterm", "xterm", &["-e"], "");
 const APPLE_TERMINAL: Preset = preset("terminal", "Terminal", "", &[], "Terminal.app");
+/// `ssh.exe` in a new console, which Windows opens in the default terminal
+/// application (Windows Terminal on Windows 11).
+const WINDOWS_CONSOLE: Preset = preset("console", "Terminal", "ssh.exe", &[], "");
 const ITERM: Preset = preset("iterm2", "iTerm2", "", &[], "iTerm.app");
 
 const LINUX: &[Preset] = &[
     KITTY, GHOSTTY, WEZTERM, ALACRITTY, FOOT, KONSOLE, GNOME, XTERM,
 ];
 const MAC: &[Preset] = &[KITTY, APPLE_TERMINAL, ITERM, GHOSTTY, WEZTERM, ALACRITTY];
+const WINDOWS: &[Preset] = &[WINDOWS_CONSOLE];
 
 const fn preset(
     id: &'static str,
@@ -122,6 +125,12 @@ pub fn detect() -> Vec<Installed> {
     let mac = cfg!(target_os = "macos");
     let roots = if let Some(root) = crate::dev::terminal_root() {
         vec![root]
+    } else if cfg!(windows) {
+        vela_core::ssh_program()
+            .parent()
+            .map(Path::to_owned)
+            .into_iter()
+            .collect()
     } else if mac {
         env::home_dir()
             .into_iter()
@@ -153,7 +162,13 @@ pub fn detect() -> Vec<Installed> {
 }
 
 fn detect_in(roots: &[PathBuf], mac: bool) -> Vec<Installed> {
-    let presets = if mac { MAC } else { LINUX };
+    let presets = if cfg!(windows) {
+        WINDOWS
+    } else if mac {
+        MAC
+    } else {
+        LINUX
+    };
     presets
         .iter()
         .filter_map(|&preset| {
@@ -171,10 +186,16 @@ fn detect_in(roots: &[PathBuf], mac: bool) -> Vec<Installed> {
         .collect()
 }
 
+#[cfg(unix)]
 fn executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     path.metadata()
         .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(windows)]
+fn executable(path: &Path) -> bool {
+    path.is_file()
 }
 
 pub fn action_label(action: &str, terminal: Option<&Installed>) -> String {
@@ -182,13 +203,13 @@ pub fn action_label(action: &str, terminal: Option<&Installed>) -> String {
     format!("{action} in {name}")
 }
 
-pub async fn launch(terminal: Option<Installed>, args: &[OsString]) -> Result<(), String> {
+pub async fn launch(terminal: Option<Installed>, command: &TerminalCommand) -> Result<(), String> {
     if crate::dev::launches_suppressed() {
         return Ok(());
     }
     let terminal = terminal.ok_or_else(|| MISSING.to_owned())?;
     terminal
-        .run(args)
+        .run(command)
         .await
         .map_err(|err| format!("Couldn't open {}: {err}", terminal.preset.name))
 }
@@ -236,7 +257,13 @@ impl Installed {
         command
     }
 
-    async fn run(&self, args: &[OsString]) -> io::Result<()> {
+    async fn run(&self, command: &TerminalCommand) -> io::Result<()> {
+        #[cfg(windows)]
+        if self.preset == WINDOWS_CONSOLE {
+            return self.run_console(command);
+        }
+        let args = &command.args;
+        #[cfg(unix)]
         if cfg!(target_os = "macos") && matches!(self.preset.id, "terminal" | "iterm2") {
             return self.run_command_file(args).await;
         }
@@ -251,6 +278,21 @@ impl Installed {
         status(self.command(args, cfg!(target_os = "macos"))).await
     }
 
+    /// Starts `ssh.exe` in its own console window with the session's askpass
+    /// variables. It isn't awaited: the window lasts as long as the session.
+    #[cfg(windows)]
+    fn run_console(&self, command: &TerminalCommand) -> io::Result<()> {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+        Command::new(&self.path)
+            .args(&command.args)
+            .envs(command.env.iter().map(|(key, value)| (key, value)))
+            .creation_flags(CREATE_NEW_CONSOLE)
+            .spawn()
+            .map(drop)
+    }
+
+    #[cfg(unix)]
     async fn run_command_file(&self, args: &[OsString]) -> io::Result<()> {
         let (dir, script) = command_file(args)?;
         let result = status(self.command_file_launcher(&script)).await;
@@ -261,6 +303,7 @@ impl Installed {
         result
     }
 
+    #[cfg(unix)]
     fn command_file_launcher(&self, path: &Path) -> Command {
         if self.preset == APPLE_TERMINAL {
             let mut command = Command::new("/usr/bin/open");
@@ -274,6 +317,7 @@ impl Installed {
     }
 }
 
+#[cfg(unix)]
 const ITERM_SCRIPT: &str = r#"
 on run argv
     set launcher to item 1 of argv
@@ -291,6 +335,7 @@ end run
 // The only command text that Apple Terminal or iTerm2 receives is a generated
 // path under /tmp. SSH arguments live in a private NUL-delimited file and are
 // passed by Bash as individual arguments, including non-UTF-8 bytes.
+#[cfg(unix)]
 fn command_file(args: &[OsString]) -> io::Result<(tempfile::TempDir, PathBuf)> {
     use std::{
         fs,
@@ -339,10 +384,15 @@ exec /usr/bin/ssh "${args[@]}"
 async fn status(mut command: Command) -> io::Result<()> {
     // A new process group avoids propagating terminal signals from Vela.
     // async-process reaps children even if the UI task is dropped.
-    command
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP);
+    }
+    command.stdin(Stdio::null()).stdout(Stdio::null());
     let status = async_process::Command::from(command).status().await?;
     if status.success() {
         Ok(())
@@ -354,11 +404,13 @@ async fn status(mut command: Command) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::{
         fs,
         os::unix::{ffi::OsStringExt, fs::PermissionsExt},
     };
 
+    #[cfg(unix)]
     #[test]
     fn detection_prefers_kitty_and_falls_back_for_unknown_or_missing_ids() {
         let root = tempfile::tempdir().unwrap();
@@ -384,6 +436,7 @@ mod tests {
         assert!(select(&[], None).is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn mac_detection_preserves_bundle_paths() {
         let root = tempfile::tempdir().unwrap();
@@ -393,6 +446,7 @@ mod tests {
         assert_eq!(found[0].path, root.path().join("WezTerm.app"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn launch_commands_preserve_every_ssh_argument() {
         let args = [
@@ -476,6 +530,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn ghostty_passes_ssh_arguments_to_its_tab_action() {
         let terminal = Installed {
@@ -491,6 +546,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn mac_command_file_keeps_ssh_arguments_out_of_the_script() {
         let args = [
@@ -530,5 +586,19 @@ mod tests {
                 &script
             ]
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_offers_a_console_for_the_system_ssh() {
+        let installed = detect();
+        assert_eq!(installed.len(), 1);
+        assert_eq!(installed[0].preset, WINDOWS_CONSOLE);
+        assert_eq!(installed[0].path, vela_core::ssh_program());
+        assert_eq!(
+            select(&installed, Some("kitty")).unwrap().preset,
+            WINDOWS_CONSOLE
+        );
+        assert_eq!(installed[0].preset.config_source(), None);
     }
 }

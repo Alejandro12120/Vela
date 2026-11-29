@@ -143,7 +143,6 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn prereleases_default_to_off_and_round_trip() {
@@ -338,12 +337,13 @@ mod tests {
         .save(path)
         .unwrap();
         assert_eq!(Settings::load(path).unwrap().editor, Some(editor));
+        #[cfg(unix)]
         assert_eq!(
-            fs::metadata(path.join("settings.toml"))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
+            std::os::unix::fs::PermissionsExt::mode(
+                &fs::metadata(path.join("settings.toml"))
+                    .unwrap()
+                    .permissions()
+            ) & 0o777,
             0o600
         );
         Settings::default().save(path).unwrap();

@@ -111,6 +111,20 @@ impl Entry {
     }
 }
 
+/// Size of the pipes to the `ssh` child. The default 64 KiB makes `ssh` and
+/// this process wait for each other every few packets; 1 MiB (the usual
+/// unprivileged maximum) lets them run apart. Measured at 15-45 % more
+/// throughput on loopback.
+#[cfg(target_os = "linux")]
+const PIPE_SIZE: libc::c_int = 1024 * 1024;
+
+#[cfg(target_os = "linux")]
+fn enlarge_pipe(pipe: &impl std::os::fd::AsRawFd) {
+    // SAFETY: `pipe` owns a valid descriptor for the duration of the call. A
+    // refusal only leaves the pipe at its default size.
+    unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETPIPE_SZ, PIPE_SIZE) };
+}
+
 pub(crate) async fn open(master: &Master) -> Result<(Sftp, Process), Error> {
     let mut process = Process::spawn(
         ssh::command(
@@ -124,6 +138,11 @@ pub(crate) async fn open(master: &Master) -> Result<(Sftp, Process), Error> {
     )?;
     let stdin = process.child.stdin.take().expect("piped stdin");
     let stdout = process.child.stdout.take().expect("piped stdout");
+    #[cfg(target_os = "linux")]
+    {
+        enlarge_pipe(&stdin);
+        enlarge_pipe(&stdout);
+    }
     let err = match timeout(
         ssh::CONNECT_TIMEOUT,
         // Flush lone requests promptly and allow concurrent requests to share

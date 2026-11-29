@@ -75,6 +75,10 @@ fn write_paths(board: &NSPasteboard, paths: &[(PathBuf, bool)]) -> io::Result<()
     Ok(())
 }
 
+pub fn available() -> bool {
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

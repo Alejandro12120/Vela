@@ -28,6 +28,7 @@ vela-core = { path = "../vela-core", features = ["dev"] }
 dev = ["vela-core/dev"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
+wl-clipboard-rs = "=0.9.5"
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.11", features = ["wayland"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

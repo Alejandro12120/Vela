@@ -6194,6 +6194,7 @@ version = "0.1.5"
 dependencies = [
  "async-channel",
  "base64",
+ "bytes",
  "flate2",
  "futures-lite",
  "getrandom 0.4.3",

@@ -32,6 +32,10 @@ use crate::{
 
 /// Tall enough for the history list and its button.
 const HISTORY_HEIGHT: f32 = 240.;
+/// Height of a one-line strip notice, set by its dismiss button.
+const NOTICE_HEIGHT: f32 = 30.;
+/// Line height of notice text, as the window sets it.
+const NOTICE_LINE: f32 = 18.;
 
 struct Row {
     id: JobId,
@@ -1005,21 +1009,34 @@ impl Transfers {
                 },
             )
             .when_some(self.error.clone(), |strip, error| {
+                // The 30 px dismiss button sets the height of a one-line notice. The
+                // icon is centred in that height and the text sits half a line
+                // below its top, so a wrapped message keeps both on its first line.
                 strip.child(
                     div()
                         .flex()
-                        .items_center()
-                        .justify_between()
+                        .items_start()
                         .gap_2()
-                        .p_2()
+                        .px_2()
+                        .py_1()
                         .text_color(theme.danger)
                         .child(
-                            icon(IconName::Error)
-                                .mt(px(2.))
-                                .self_start()
-                                .text_color(theme.danger),
+                            div()
+                                .h(px(NOTICE_HEIGHT))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .child(icon(IconName::Error).text_color(theme.danger)),
                         )
-                        .child(div().flex_1().min_w_0().whitespace_normal().child(error))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .py(px((NOTICE_HEIGHT - NOTICE_LINE) / 2.))
+                                .line_height(px(NOTICE_LINE))
+                                .whitespace_normal()
+                                .child(error),
+                        )
                         .child(
                             icon_button(
                                 "dismiss-error",
@@ -1032,7 +1049,6 @@ impl Transfers {
                                     cx.notify();
                                 }),
                             )
-                            .self_start()
                             .w(px(28.))
                             .px_0(),
                         ),

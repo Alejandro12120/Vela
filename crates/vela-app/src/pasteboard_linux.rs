@@ -35,7 +35,25 @@ pub fn available() -> bool {
 }
 
 pub fn change_count() -> isize {
-    GENERATION.load(Ordering::SeqCst)
+    let generation = GENERATION.load(Ordering::SeqCst);
+    let published = OWNED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .map(|(g, _)| *g);
+    match published {
+        Some(g) if g == generation || published_marker_matches(g) => g,
+        _ => GENERATION.load(Ordering::SeqCst),
+    }
+}
+
+fn marker_matches(bytes: &[u8], pid: u32, generation: isize) -> bool {
+    bytes == format!("{pid}:{generation}").as_bytes()
+}
+
+fn published_marker_matches(generation: isize) -> bool {
+    read_mime("application/x-vela-clipboard")
+        .is_some_and(|bytes| marker_matches(&bytes, std::process::id(), generation))
 }
 
 fn file_uri(path: &Path) -> String {
@@ -71,8 +89,10 @@ pub fn write(paths: &[(PathBuf, bool)]) -> io::Result<()> {
         .spawn(move || {
             // Hold the lock through publication so a previous server cannot retire
             // this selection, and readers cannot observe partially published paths.
-            let mut owned = OWNED.lock().unwrap();
-            let generation = change_count().wrapping_add(1);
+            let mut owned = OWNED
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let generation = GENERATION.load(Ordering::SeqCst).wrapping_add(1);
             let uris: Vec<_> = paths.iter().map(|path| file_uri(path)).collect();
             let plain = paths
                 .iter()
@@ -88,7 +108,10 @@ pub fn write(paths: &[(PathBuf, bool)]) -> io::Result<()> {
                 ("application/x-kde-cutselection", "0".into()),
                 ("text/plain;charset=utf-8", plain.clone()),
                 ("text/plain", plain),
-                ("application/x-vela-clipboard", generation.to_string()),
+                (
+                    "application/x-vela-clipboard",
+                    format!("{}:{generation}", std::process::id()),
+                ),
             ]
             .into_iter()
             .map(|(mime, data)| copy::MimeSource {
@@ -108,7 +131,9 @@ pub fn write(paths: &[(PathBuf, bool)]) -> io::Result<()> {
                     drop(owned);
                     let _ = tx.send(Ok(()));
                     let result = prepared.serve();
-                    let _owned = OWNED.lock().unwrap();
+                    let _owned = OWNED
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     if GENERATION
                         .compare_exchange(
                             generation,
@@ -131,38 +156,53 @@ pub fn write(paths: &[(PathBuf, bool)]) -> io::Result<()> {
                 }
             }
         })?;
-    rx.recv().map_err(io::Error::other)?
+    // The serving thread may still publish after this timeout; it updates
+    // OWNED and GENERATION itself, keeping that late publication coherent.
+    rx.recv_timeout(Duration::from_secs(2))
+        .map_err(|error| match error {
+            mpsc::RecvTimeoutError::Timeout => {
+                io::Error::new(io::ErrorKind::TimedOut, "The clipboard didn't respond")
+            }
+            mpsc::RecvTimeoutError::Disconnected => io::Error::other(error),
+        })?
 }
 
 pub fn paths() -> Vec<PathBuf> {
     if !available() {
         return Vec::new();
     }
-    if let Some((generation, paths)) = &*OWNED.lock().unwrap()
-        && *generation == change_count()
+    let owned = OWNED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    if let Some((generation, paths)) = owned
+        && (generation == GENERATION.load(Ordering::SeqCst) || published_marker_matches(generation))
     {
-        return paths.clone();
+        return paths;
     }
+    read_mime("text/uri-list").map_or_else(Vec::new, |bytes| parse_uri_list(&bytes))
+}
+
+fn read_mime(mime: &'static str) -> Option<Vec<u8>> {
     let (tx, rx) = mpsc::sync_channel(1);
     let spawned = std::thread::Builder::new()
         .name("vela-clipboard-read".into())
         .spawn(move || {
-            let paths = paste::get_contents(
+            let bytes = paste::get_contents(
                 paste::ClipboardType::Regular,
                 paste::Seat::Unspecified,
-                paste::MimeType::Specific("text/uri-list"),
+                paste::MimeType::Specific(mime),
             )
             .ok()
             .and_then(|(mut reader, _)| {
                 let mut bytes = Vec::new();
                 reader.read_to_end(&mut bytes).ok()?;
-                Some(parse_uri_list(&bytes))
-            })
-            .unwrap_or_default();
-            let _ = tx.send(paths);
+                Some(bytes)
+            });
+            let _ = tx.send(bytes);
         });
     if spawned.is_err() {
-        return Vec::new();
+        return None;
     }
     rx.recv_timeout(Duration::from_millis(500))
         .unwrap_or_default()
@@ -210,6 +250,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn marker_requires_exact_process_and_generation() {
+        assert!(marker_matches(b"42:7", 42, 7));
+        for bytes in [b"43:7".as_slice(), b"42:8", b"42:7\n", b"42:07", b"7", b""] {
+            assert!(!marker_matches(bytes, 42, 7));
+        }
+        // Ownership loss advances the counter; only our persisted marker
+        // restores the published value. External text cannot match it.
+        assert!(!marker_matches(b"hola", 42, 7));
+        assert!(!marker_matches(b"42:7", 42, 8));
+    }
+
+    #[test]
     fn encodes_file_uri_bytes() {
         assert_eq!(
             file_uri(Path::new("/tmp/un archivo # ñ.txt")),
@@ -238,11 +290,20 @@ mod tests {
         write(&paths).unwrap();
         assert_eq!(self::paths(), vec![paths[0].0.clone()]);
         let before = change_count();
+        // Give clipboard managers time to take ownership and persist all MIME types.
+        std::thread::sleep(Duration::from_millis(250));
+        assert_eq!(change_count(), before);
+        assert_eq!(self::paths(), vec![paths[0].0.clone()]);
         write(&[(PathBuf::from("/tmp/second"), true)]).unwrap();
         assert_ne!(before, change_count());
         // A clipboard manager may already have persisted our selection and
         // cancelled its source. Compare against the generation we published.
-        let before = OWNED.lock().unwrap().as_ref().unwrap().0;
+        let before = OWNED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .unwrap()
+            .0;
         let mut child = std::process::Command::new("wl-copy")
             .args(["--type", "text/uri-list"])
             .stdin(std::process::Stdio::piped())

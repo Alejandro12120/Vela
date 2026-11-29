@@ -142,7 +142,7 @@ impl Global for FinderClipboard {}
 
 pub fn initialize(cx: &mut App) {
     cx.set_global(FinderClipboard::default());
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     if pasteboard::available() {
         match staging::root() {
             Ok(root) if root.is_dir() => {
@@ -159,6 +159,27 @@ pub fn initialize(cx: &mut App) {
             Ok(_) => {}
             Err(error) => dev::log(format_args!("Finder cache: {error}")),
         }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let cutoff = std::time::SystemTime::now();
+        cx.background_executor()
+            .spawn(async move {
+                if !pasteboard::available() {
+                    return;
+                }
+                match staging::root() {
+                    Ok(root) if root.is_dir() => {
+                        let paths = pasteboard::paths();
+                        if let Err(error) = staging::cleanup_before(&root, &paths, cutoff) {
+                            dev::log(format_args!("Finder cache: {error}"));
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => dev::log(format_args!("Finder cache: {error}")),
+                }
+            })
+            .detach();
     }
 }
 
@@ -502,6 +523,7 @@ impl Pane {
         if let Some(copy) = relay
             && let Some(other) = operations.other.upgrade()
         {
+            dev::log("Finder paste: relay");
             let (origin, direction) = other.read(cx).route_to(self);
             self.enqueue_copy(
                 origin,
@@ -525,8 +547,12 @@ impl Pane {
                 .as_ref()
                 .filter(|copy| staging::referenced(copy.staged.directory.path(), &paths))
                 .map_or_else(
-                    || TransferOrigin::Session(session.clone()),
+                    || {
+                        dev::log("Finder paste: upload");
+                        TransferOrigin::Session(session.clone())
+                    },
                     |copy| {
+                        dev::log("Finder paste: staged upload");
                         TransferOrigin::StagedUpload(session.clone(), copy.staged.directory.clone())
                     },
                 );

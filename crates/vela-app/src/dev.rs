@@ -233,7 +233,7 @@ pub fn transfer() -> Option<vela_core::transfer::Spec> {
     };
     let source = PathBuf::from(parts.next()?);
     let destination = PathBuf::from(parts.next()?);
-    (source.is_absolute() && destination.is_absolute()).then(|| Spec {
+    (source.has_root() && destination.has_root()).then(|| Spec {
         direction,
         sources: vec![source],
         destination,
@@ -488,13 +488,32 @@ pub fn open_file(path: &std::path::Path, editor: Option<&std::path::Path>) -> io
         }
         run(command.arg(path), "Couldn't open the file")
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         let _ = editor;
         run(
             std::process::Command::new("xdg-open").arg(path),
             "Couldn't open the file",
         )
+    }
+    // Like xdg-open, Windows uses the file's associated application. Text
+    // without an association opens in Notepad instead of the "Open with" list.
+    #[cfg(windows)]
+    {
+        let _ = editor;
+        match windows_shell::open(path) {
+            Err(error)
+                if error.raw_os_error() == Some(windows_shell::NO_ASSOCIATION)
+                    && vela_core::local::is_text(path)? =>
+            {
+                let notepad = vela_core::platform::system_tool("notepad.exe");
+                std::process::Command::new(notepad)
+                    .arg(path)
+                    .spawn()
+                    .map(drop)
+            }
+            result => result,
+        }
     }
 }
 
@@ -510,12 +529,78 @@ pub fn open_default(path: &std::path::Path) -> io::Result<()> {
             "Couldn't open the file",
         )
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         run(
             std::process::Command::new("xdg-open").arg(path),
             "Couldn't open the file",
         )
+    }
+    #[cfg(windows)]
+    {
+        windows_shell::open(path)
+    }
+}
+
+#[cfg(windows)]
+pub mod windows_shell {
+    use std::{ffi::c_void, io, os::windows::ffi::OsStrExt, path::Path};
+
+    /// `SE_ERR_NOASSOC`: no application is associated with the file type.
+    pub const NO_ASSOCIATION: i32 = 31;
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            window: *mut c_void,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show: i32,
+        ) -> isize;
+    }
+
+    fn wide(text: &std::ffi::OsStr) -> Vec<u16> {
+        text.encode_wide().chain([0]).collect()
+    }
+
+    /// Opens `path` the way a double click in Explorer would.
+    pub fn open(path: &Path) -> io::Result<()> {
+        const SW_SHOWNORMAL: i32 = 1;
+        let operation = wide("open".as_ref());
+        let file = wide(path.as_os_str());
+        // SAFETY: both strings are NUL-terminated and outlive the call; the
+        // other pointers may be null.
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                operation.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        // Values above 32 mean success; lower ones are error codes.
+        if result > 32 {
+            Ok(())
+        } else {
+            Err(io::Error::from_raw_os_error(result as i32))
+        }
+    }
+
+    /// Opens an Explorer window on the folder with `path` selected. Explorer
+    /// exits with 1 even when it succeeds, so only the launch is checked.
+    pub fn reveal(path: &Path) -> io::Result<()> {
+        use std::os::windows::process::CommandExt;
+        let mut argument = std::ffi::OsString::from("/select,\"");
+        argument.push(path.as_os_str());
+        argument.push("\"");
+        std::process::Command::new("explorer.exe")
+            .raw_arg(argument)
+            .spawn()
+            .map(drop)
     }
 }
 
@@ -525,6 +610,7 @@ pub fn launches_suppressed() -> bool {
 
 // Reap the child and check Launch Services' exit status on the caller's
 // background executor.
+#[cfg(unix)]
 fn run(command: &mut std::process::Command, failure: &str) -> io::Result<()> {
     if command.status()?.success() {
         Ok(())

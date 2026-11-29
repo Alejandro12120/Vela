@@ -585,10 +585,10 @@ impl Pane {
                         return;
                     }
                 };
-                let args = session.terminal_command(&command);
+                let ssh = session.terminal_command(&command);
                 let terminal = crate::external_terminal::ExternalTerminals::selected(cx).cloned();
                 executor
-                    .spawn(async move { crate::external_terminal::launch(terminal, &args).await })
+                    .spawn(async move { crate::external_terminal::launch(terminal, &ssh).await })
             }
         };
         cx.spawn_in(window, async move |pane, cx| {

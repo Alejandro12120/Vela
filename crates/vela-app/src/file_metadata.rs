@@ -40,8 +40,14 @@ fn local_time(time: SystemTime) -> Option<libc::tm> {
     };
     let mut local = std::mem::MaybeUninit::uninit();
     // localtime_r writes the complete tm when it returns a non-null pointer.
+    #[cfg(unix)]
     unsafe {
         (!libc::localtime_r(&seconds, local.as_mut_ptr()).is_null()).then(|| local.assume_init())
+    }
+    // The CRT's _localtime64_s writes the complete tm when it returns 0.
+    #[cfg(windows)]
+    unsafe {
+        (libc::localtime_s(local.as_mut_ptr(), &seconds) == 0).then(|| local.assume_init())
     }
 }
 

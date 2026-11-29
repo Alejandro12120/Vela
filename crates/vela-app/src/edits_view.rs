@@ -1400,7 +1400,11 @@ pub(super) fn reveal(path: &Path) -> io::Result<()> {
             Err(io::Error::other("Couldn't show the copy in Finder"))
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        crate::dev::windows_shell::reveal(path)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         let folder = path.parent().unwrap_or(path);
         if std::process::Command::new("xdg-open")

@@ -872,6 +872,8 @@ mod tests {
         assert_eq!(read_config(Alacritty, &[invalid]).path, None);
     }
 
+    // Foot only exists on Unix and only follows `/` and `~/` includes.
+    #[cfg(unix)]
     #[test]
     fn foot_processes_includes_in_place_and_preserves_the_callers_section() {
         let dir = tempfile::tempdir().unwrap();

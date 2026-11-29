@@ -4,13 +4,18 @@ use std::{
     collections::HashSet,
     env, fs,
     io::{self, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
 };
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Auth, ConnectionSpec, askpass::random_hex, edit, settings::Settings};
+use crate::{
+    Auth, ConnectionSpec,
+    askpass::random_hex,
+    edit,
+    platform::{self, symlink},
+    settings::Settings,
+};
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Server {
@@ -84,38 +89,74 @@ struct Config {
 }
 
 pub fn default_directory() -> io::Result<PathBuf> {
-    #[cfg(not(target_os = "macos"))]
-    if let Some(dir) = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
-        && dir.is_absolute()
+    #[cfg(windows)]
     {
-        return Ok(dir.join("vela"));
+        windows_app_data("Vela")
     }
+    #[cfg(not(windows))]
+    {
+        #[cfg(not(target_os = "macos"))]
+        if let Some(dir) = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
+            && dir.is_absolute()
+        {
+            return Ok(dir.join("vela"));
+        }
 
-    let home = env::home_dir()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Home directory is unavailable"))?;
-    #[cfg(target_os = "macos")]
-    let relative = "Library/Application Support/Vela";
-    #[cfg(not(target_os = "macos"))]
-    let relative = ".config/vela";
-    Ok(home.join(relative))
+        let home = env::home_dir().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "Home directory is unavailable")
+        })?;
+        #[cfg(target_os = "macos")]
+        let relative = "Library/Application Support/Vela";
+        #[cfg(not(target_os = "macos"))]
+        let relative = ".config/vela";
+        Ok(home.join(relative))
+    }
 }
 
 /// The configuration directory vSCP used before Vela.
 pub fn legacy_directory() -> io::Result<PathBuf> {
-    #[cfg(not(target_os = "macos"))]
-    if let Some(dir) = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
+    #[cfg(windows)]
+    {
+        windows_app_data("vSCP")
+    }
+    #[cfg(not(windows))]
+    {
+        #[cfg(not(target_os = "macos"))]
+        if let Some(dir) = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
+            && dir.is_absolute()
+        {
+            return Ok(dir.join("vscp"));
+        }
+
+        let home = env::home_dir().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "Home directory is unavailable")
+        })?;
+        #[cfg(target_os = "macos")]
+        let relative = "Library/Application Support/vSCP";
+        #[cfg(not(target_os = "macos"))]
+        let relative = ".config/vscp";
+        Ok(home.join(relative))
+    }
+}
+
+/// `%APPDATA%\<name>`, the roaming per-user configuration folder.
+#[cfg(windows)]
+fn windows_app_data(name: &str) -> io::Result<PathBuf> {
+    windows_known_folder("APPDATA", "AppData/Roaming").map(|dir| dir.join(name))
+}
+
+/// A per-user folder from its environment variable, or its usual location
+/// under the profile when the variable is missing or relative.
+#[cfg(windows)]
+pub(crate) fn windows_known_folder(variable: &str, fallback: &str) -> io::Result<PathBuf> {
+    if let Some(dir) = env::var_os(variable).map(PathBuf::from)
         && dir.is_absolute()
     {
-        return Ok(dir.join("vscp"));
+        return Ok(dir);
     }
-
-    let home = env::home_dir()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Home directory is unavailable"))?;
-    #[cfg(target_os = "macos")]
-    let relative = "Library/Application Support/vSCP";
-    #[cfg(not(target_os = "macos"))]
-    let relative = ".config/vscp";
-    Ok(home.join(relative))
+    env::home_dir()
+        .map(|home| home.join(fallback))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Home directory is unavailable"))
 }
 
 pub fn load(dir: &Path) -> io::Result<Vec<Server>> {
@@ -215,8 +256,7 @@ pub(crate) fn save_private(dir: &Path, name: &str, text: &str) -> io::Result<()>
 fn save_private_bytes(dir: &Path, name: &str, contents: &[u8]) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-    temp.as_file()
-        .set_permissions(fs::Permissions::from_mode(0o600))?;
+    platform::set_file_mode(temp.as_file(), 0o600)?;
     temp.write_all(contents)?;
     temp.as_file().sync_all()?;
     temp.persist(dir.join(name))?;
@@ -271,8 +311,7 @@ fn migrate_with_cache(
         ));
     }
     // Two new Vela instances must not import and remove the same source at once.
-    let migration_lock = fs::File::open(legacy)?;
-    migration_lock.try_lock().map_err(io::Error::from)?;
+    let _migration_lock = lock_migration(legacy)?;
 
     // Validate source and target before writing anything.
     let previous = load(target)?;
@@ -334,6 +373,26 @@ fn migrate_with_cache(
     Ok(true)
 }
 
+/// Locks the legacy directory itself on Unix. Windows can't lock a folder,
+/// and a lock file inside it would keep the folder from being removed, so it
+/// locks a file beside it.
+fn lock_migration(legacy: &Path) -> io::Result<fs::File> {
+    #[cfg(unix)]
+    let lock = fs::File::open(legacy)?;
+    #[cfg(windows)]
+    let lock = {
+        let mut name = legacy.file_name().unwrap_or_default().to_owned();
+        name.push(".migration-lock");
+        fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(legacy.with_file_name(name))?
+    };
+    lock.try_lock().map_err(io::Error::from)?;
+    Ok(lock)
+}
+
 fn rewrite_path(path: &mut PathBuf, before: &Path, after: &Path) {
     if let Ok(relative) = path.strip_prefix(before) {
         *path = after.join(relative);
@@ -369,9 +428,8 @@ fn merge_known_hosts(legacy: &Path, target: &Path) -> io::Result<Option<Vec<u8>>
 }
 
 fn private_directory(path: &Path) -> io::Result<()> {
-    fs::DirBuilder::new()
+    platform::private_dir_builder()
         .recursive(true)
-        .mode(0o700)
         .create(path)?;
     if !fs::symlink_metadata(path)?.is_dir() {
         return Err(io::Error::other("Configuration path isn't a directory"));
@@ -415,7 +473,7 @@ fn copy_entries(from: &Path, to: &Path, legacy: &Path, target: &Path) -> io::Res
             } else if kind.is_symlink() {
                 let mut link = fs::read_link(&source)?;
                 rewrite_path(&mut link, legacy, target);
-                symlink(link, &destination)?;
+                symlink(&link, &destination)?;
             } else {
                 return Err(io::Error::other(format!(
                     "Can't migrate {}",
@@ -428,10 +486,7 @@ fn copy_entries(from: &Path, to: &Path, legacy: &Path, target: &Path) -> io::Res
 }
 
 pub(crate) fn copy_file(source: &Path, destination: &Path) -> io::Result<()> {
-    let mut source = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(source)?;
+    let mut source = platform::no_follow(fs::OpenOptions::new().read(true)).open(source)?;
     let metadata = source.metadata()?;
     if !metadata.is_file() {
         return Err(io::Error::other("Expected a regular file"));
@@ -532,8 +587,12 @@ mod tests {
         ];
         save(dir.path(), servers.clone()).unwrap();
         assert_eq!(load(dir.path()).unwrap(), servers);
-        let metadata = fs::metadata(dir.path().join("servers.toml")).unwrap();
-        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let metadata = fs::metadata(dir.path().join("servers.toml")).unwrap();
+            assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+        }
         assert_eq!(servers[0].connection_spec().destination(), "Pruebas");
     }
 
@@ -769,19 +828,15 @@ mod tests {
         let target = root.path().join("vela");
 
         fs::create_dir_all(legacy.join("keys")).unwrap();
-        fs::set_permissions(legacy.join("keys"), fs::Permissions::from_mode(0o700)).unwrap();
+        platform::set_mode(legacy.join("keys"), 0o700).unwrap();
         let key = legacy.join("keys").join("identity.pub");
         fs::write(&key, "ssh-ed25519 AAAA").unwrap();
-        fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
+        platform::set_mode(&key, 0o600).unwrap();
 
         fs::create_dir_all(legacy.join("themes")).unwrap();
-        fs::set_permissions(legacy.join("themes"), fs::Permissions::from_mode(0o700)).unwrap();
+        platform::set_mode(legacy.join("themes"), 0o700).unwrap();
         fs::write(legacy.join("themes/aurora.toml"), "name = 'Aurora'").unwrap();
-        fs::set_permissions(
-            legacy.join("themes/aurora.toml"),
-            fs::Permissions::from_mode(0o600),
-        )
-        .unwrap();
+        platform::set_mode(legacy.join("themes/aurora.toml"), 0o600).unwrap();
         fs::write(legacy.join("settings.toml"), format!(
             "editor = '/usr/bin/nano'\nagent_socket = '{}'\n[appearance]\ntheme = 'vscp'\nlight_theme = 'aurora'\n",
             legacy.join("agent.sock").display(),
@@ -835,12 +890,16 @@ mod tests {
             fs::read(target.join("keys/identity.pub")).unwrap(),
             b"ssh-ed25519 AAAA"
         );
-        let mode = |path: PathBuf| fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(target.join("keys")), 0o700);
-        assert_eq!(mode(target.join("keys/identity.pub")), 0o600);
-        assert_eq!(mode(target.join("themes")), 0o700);
-        assert_eq!(mode(target.join("themes/aurora.toml")), 0o600);
-        assert_eq!(mode(target.join("known_hosts")), 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |path: PathBuf| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(target.join("keys")), 0o700);
+            assert_eq!(mode(target.join("keys/identity.pub")), 0o600);
+            assert_eq!(mode(target.join("themes")), 0o700);
+            assert_eq!(mode(target.join("themes/aurora.toml")), 0o600);
+            assert_eq!(mode(target.join("known_hosts")), 0o600);
+        }
 
         let migrated = load(&target).unwrap();
         assert_eq!(ids(&migrated), ["internal", "external", "password"]);

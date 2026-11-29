@@ -4,11 +4,13 @@ use std::{
     ffi::OsString,
     fs::{self, FileType},
     io::{self, Read},
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
+use std::os::unix::fs::MetadataExt;
+
+#[cfg(all(unix, not(target_os = "macos")))]
 use std::{
     ffi::OsStr,
     fs::{DirBuilder, OpenOptions},
@@ -93,7 +95,7 @@ fn metadata_entry(name: OsString, metadata: fs::Metadata) -> Entry {
         symlink_target_kind: None,
         size: Some(metadata.len()),
         mtime: metadata.modified().ok(),
-        mode: Some(metadata.mode()),
+        mode: crate::platform::mode(&metadata),
     }
 }
 
@@ -169,12 +171,30 @@ pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
     match fs::symlink_metadata(to) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => fs::rename(from, to),
         Err(error) => Err(error),
         Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+    }
+}
+
+/// Rename without replacing an existing item. `MoveFileExW` without
+/// `MOVEFILE_REPLACE_EXISTING` fails when the destination exists.
+#[cfg(windows)]
+pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+    }
+    let from = windows::wide(from)?;
+    let to = windows::wide(to)?;
+    // Both buffers are NUL-terminated and outlive the call.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } != 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
     }
 }
 
@@ -216,25 +236,118 @@ pub fn trash(path: &Path) -> io::Result<Option<PathBuf>> {
     })
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub fn trash(path: &Path) -> io::Result<Option<PathBuf>> {
     TrashBatch::default().trash(path)
+}
+
+/// Move the item to the Recycle Bin of its drive. Explorer doesn't report the
+/// recycled path. A drive without a Recycle Bin asks before deleting for good.
+#[cfg(windows)]
+pub fn trash(path: &Path) -> io::Result<Option<PathBuf>> {
+    if !path.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "An absolute path is required",
+        ));
+    }
+    // Report a missing item like the other platforms instead of a shell code.
+    fs::symlink_metadata(path)?;
+    windows::recycle(path)?;
+    Ok(None)
+}
+
+#[cfg(windows)]
+mod windows {
+    use std::{ffi::c_void, io, os::windows::ffi::OsStrExt, path::Path};
+
+    /// A NUL-terminated UTF-16 copy of `path`.
+    pub(super) fn wide(path: &Path) -> io::Result<Vec<u16>> {
+        let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        if wide.contains(&0) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "The path contains NUL",
+            ));
+        }
+        wide.push(0);
+        Ok(wide)
+    }
+
+    // shellapi.h only packs this structure on 32-bit Windows.
+    #[repr(C)]
+    struct FileOperation {
+        window: *mut c_void,
+        function: u32,
+        from: *const u16,
+        to: *const u16,
+        flags: u16,
+        aborted: i32,
+        name_mappings: *mut c_void,
+        progress_title: *const u16,
+    }
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SHFileOperationW(operation: *mut FileOperation) -> i32;
+    }
+
+    const FO_DELETE: u32 = 3;
+    const FOF_SILENT: u16 = 0x0004;
+    const FOF_NOCONFIRMATION: u16 = 0x0010;
+    const FOF_ALLOWUNDO: u16 = 0x0040;
+    const FOF_NOERRORUI: u16 = 0x0400;
+    const FOF_WANTNUKEWARNING: u16 = 0x4000;
+
+    pub(super) fn recycle(path: &Path) -> io::Result<()> {
+        // The source list ends with an empty string: two NULs.
+        let mut from = wide(path)?;
+        from.push(0);
+        let mut operation = FileOperation {
+            window: std::ptr::null_mut(),
+            function: FO_DELETE,
+            from: from.as_ptr(),
+            to: std::ptr::null(),
+            flags: FOF_ALLOWUNDO
+                | FOF_NOCONFIRMATION
+                | FOF_SILENT
+                | FOF_NOERRORUI
+                | FOF_WANTNUKEWARNING,
+            aborted: 0,
+            name_mappings: std::ptr::null_mut(),
+            progress_title: std::ptr::null(),
+        };
+        // `from` outlives the call and the structure matches SHFILEOPSTRUCTW.
+        let result = unsafe { SHFileOperationW(&mut operation) };
+        if result != 0 {
+            return Err(io::Error::other(format!(
+                "Couldn't move the item to the Recycle Bin (error {result:#x})"
+            )));
+        }
+        if operation.aborted != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "The item stayed in place",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Resolve a disk's Trash once while processing a selection.
 #[derive(Default)]
 pub struct TrashBatch {
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(unix, not(target_os = "macos")))]
     locations: std::collections::HashMap<u64, TrashLocation>,
 }
 
 impl TrashBatch {
     pub fn trash(&mut self, path: &Path) -> io::Result<Option<PathBuf>> {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             trash(path)
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(all(unix, not(target_os = "macos")))]
         {
             trash_in(
                 path,
@@ -246,7 +359,7 @@ impl TrashBatch {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn home_trash_dir() -> io::Result<PathBuf> {
     if let Some(base) = std::env::var_os("XDG_DATA_HOME")
         && !base.is_empty()
@@ -261,13 +374,13 @@ fn home_trash_dir() -> io::Result<PathBuf> {
     Ok(PathBuf::from(home).join(".local/share/Trash"))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 struct TrashLocation {
     root: PathBuf,
     relative_to: Option<PathBuf>,
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn trash_in(
     path: &Path,
     home_trash: &Path,
@@ -422,7 +535,7 @@ fn trash_in(
 
 /// Copy a file, folder or symlink across disks, keeping permissions and
 /// never following symlinks.
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn copy_tree(from: &Path, to: &Path, meta: fs::Metadata) -> io::Result<()> {
     let kind = meta.file_type();
     if kind.is_symlink() {
@@ -449,7 +562,7 @@ fn copy_tree(from: &Path, to: &Path, meta: fs::Metadata) -> io::Result<()> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn remove_tree(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
@@ -463,13 +576,13 @@ fn remove_tree(path: &Path) -> io::Result<()> {
 /// device (`/dev/...`), read from `/proc/self/mountinfo`. Unknown devices,
 /// such as tmpfs, overlays or btrfs subvolumes that are not mount points,
 /// count as not being one.
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn mount_source_is_block_device(dev: u64) -> bool {
     fs::read_to_string("/proc/self/mountinfo")
         .is_ok_and(|mountinfo| mountinfo_source_is_block_device(&mountinfo, dev))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn mountinfo_source_is_block_device(mountinfo: &str, dev: u64) -> bool {
     // glibc's encoding of `major:minor` in `st_dev`.
     let major = ((dev >> 32) & 0xffff_f000) | ((dev >> 8) & 0x0fff);
@@ -487,7 +600,7 @@ fn mountinfo_source_is_block_device(mountinfo: &str, dev: u64) -> bool {
         .is_some_and(|source| source.starts_with("/dev/"))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn mount_topdir(path: &Path, dev: u64) -> io::Result<PathBuf> {
     let mut top = path.parent().unwrap_or(path).to_owned();
     while let Some(parent) = top.parent() {
@@ -499,7 +612,7 @@ fn mount_topdir(path: &Path, dev: u64) -> io::Result<PathBuf> {
     Ok(top)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn volume_trash(topdir: &Path, uid: u32) -> io::Result<TrashLocation> {
     let dot_trash = topdir.join(".Trash");
     if let Ok(meta) = fs::symlink_metadata(&dot_trash)
@@ -525,12 +638,12 @@ fn volume_trash(topdir: &Path, uid: u32) -> io::Result<TrashLocation> {
     })
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn prepare_trash_root(root: &Path, uid: u32) -> bool {
     prepare_trash_dirs(root, uid, 0o077)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn prepare_trash_dirs(root: &Path, uid: u32, forbidden_bits: u32) -> bool {
     [root.to_owned(), root.join("files"), root.join("info")]
         .iter()
@@ -546,7 +659,7 @@ fn prepare_trash_dirs(root: &Path, uid: u32, forbidden_bits: u32) -> bool {
         })
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn trash_unavailable() -> io::Error {
     io::Error::new(
         io::ErrorKind::Unsupported,
@@ -554,7 +667,7 @@ fn trash_unavailable() -> io::Error {
     )
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn numbered_name(original: &OsStr, number: u32) -> OsString {
     let bytes = original.as_bytes();
     let split = bytes
@@ -574,7 +687,7 @@ fn numbered_name(original: &OsStr, number: u32) -> OsString {
     OsString::from_vec(result)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn percent_encode(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     const KEEP: &[u8] =
@@ -592,7 +705,7 @@ fn percent_encode(bytes: &[u8]) -> String {
     encoded
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn deletion_date() -> io::Result<String> {
     let mut seconds: libc::time_t = 0;
     if unsafe { libc::time(&mut seconds) } == -1 {
@@ -633,7 +746,6 @@ fn sends_a_test_file_to_trash() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
 
     #[test]
     fn known_extensions_are_text_without_reading() {
@@ -674,8 +786,10 @@ mod tests {
         assert!(looks_like_text(&emoji[..3]));
     }
 
+    #[cfg(unix)]
     #[test]
     fn lists_metadata_and_symbolic_links() {
+        use std::os::unix::fs::symlink;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path();
         fs::write(path.join("espa cio # ñ"), b"abc").unwrap();
@@ -701,9 +815,72 @@ mod tests {
         );
         assert!(list_dir(&path.join("broken")).is_err());
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn lists_metadata_without_posix_modes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        fs::write(path.join("espa cio # ñ"), b"abc").unwrap();
+        fs::create_dir(path.join("folder")).unwrap();
+        let entries = list_dir(path).unwrap();
+        let find = |name: &str| entries.iter().find(|entry| entry.name == name).unwrap();
+        let file = find("espa cio # ñ");
+        assert_eq!(
+            (file.kind, file.size, file.mode),
+            (EntryKind::File, Some(3), None)
+        );
+        assert!(file.mtime.is_some());
+        assert_eq!(find("folder").kind, EntryKind::Directory);
+    }
+
+    #[test]
+    fn rename_never_replaces_an_existing_item() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("origen ñ"), dir.path().join("destino"));
+        fs::write(&from, b"nuevo").unwrap();
+        fs::write(&to, b"viejo").unwrap();
+        assert_eq!(
+            rename(&from, &to).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(&to).unwrap(), b"viejo");
+        fs::remove_file(&to).unwrap();
+        rename(&from, &to).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"nuevo");
+        assert!(!from.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn recycling_requires_an_existing_absolute_path() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            trash(Path::new("relativo.txt")).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            trash(&dir.path().join("fantasma.txt")).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+    }
+
+    /// Leaves one small file in the real Recycle Bin.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "writes to the user's Recycle Bin"]
+    fn sends_a_test_file_to_the_recycle_bin() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir
+            .path()
+            .join(format!("Vela Trash test {}", std::process::id()));
+        fs::write(&file, b"Vela test").unwrap();
+        assert_eq!(trash(&file).unwrap(), None);
+        assert!(!file.exists());
+    }
 }
 
-#[cfg(all(test, not(target_os = "macos")))]
+#[cfg(all(test, unix, not(target_os = "macos")))]
 mod trash_tests {
     use super::*;
     use std::fs::Permissions;

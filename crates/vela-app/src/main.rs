@@ -1,3 +1,10 @@
+// Release builds open no console window. Console handles that a parent such
+// as ssh.exe passes to the askpass helper still work for its reply.
+#![cfg_attr(
+    all(not(debug_assertions), target_os = "windows"),
+    windows_subsystem = "windows"
+)]
+
 mod accessibility;
 mod appearance;
 mod components;
@@ -42,12 +49,17 @@ actions!(vela, [Quit]);
 const MACOS_TITLEBAR_HEIGHT: f32 = 32.;
 
 fn main() {
+    // On Windows, ssh.exe runs vela.exe itself as SSH_ASKPASS with the prompt
+    // as its only argument, so the helper mode comes from the environment.
     if std::env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == "askpass")
+        || std::env::var_os(vela_core::askpass::MODE_ENV).is_some()
     {
         std::process::exit(vela_core::askpass::client_main());
     }
+    // A previous update may have left the replaced vela.exe beside this one.
+    vela_core::updater::remove_previous_binary();
 
     let started_at = Instant::now();
     let trace_startup = std::env::var("VELA_TRACE_STARTUP")

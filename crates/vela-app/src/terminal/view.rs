@@ -1,6 +1,6 @@
 // Adapted from Zed crates/terminal_view/src/terminal_view.rs (v1.27.0), GPL-3.0-or-later.
 
-use std::{borrow::Cow, cell::RefCell, ffi::OsString, ops::Range, rc::Rc};
+use std::{borrow::Cow, cell::RefCell, ops::Range, rc::Rc};
 
 use alacritty_terminal::{
     grid::{Dimensions, Scroll},
@@ -111,7 +111,7 @@ pub struct TerminalView {
     external_launch_error: Option<String>,
     pending: Vec<String>,
     startup: Option<Task<()>>,
-    ready_to_spawn: Option<Vec<OsString>>,
+    ready_to_spawn: Option<vela_core::TerminalCommand>,
     redraw: Option<Task<()>>,
     activation: Option<Subscription>,
     scroll_remainder: f32,
@@ -239,7 +239,12 @@ impl TerminalView {
         }
     }
 
-    pub fn start(&mut self, args: Vec<OsString>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn start(
+        &mut self,
+        command: vela_core::TerminalCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.idle() {
             return;
         }
@@ -272,7 +277,7 @@ impl TerminalView {
         } else {
             self.set_palette(Theme::current(window, cx).terminal, self.color_source);
         }
-        self.ready_to_spawn = Some(args);
+        self.ready_to_spawn = Some(command);
         cx.notify();
     }
 
@@ -284,14 +289,14 @@ impl TerminalView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(args) = self.ready_to_spawn.take() else {
+        let Some(command) = self.ready_to_spawn.take() else {
             return;
         };
         let mut settings = self.settings.clone();
         settings.palette = self.palette;
         let task = cx
             .background_executor()
-            .spawn(async move { Terminal::spawn("/usr/bin/ssh", args, &settings, size) });
+            .spawn(async move { Terminal::spawn_command(command, &settings, size) });
         self.startup = Some(cx.spawn_in(window, async move |view, cx| {
             let result = task.await;
             let _ = view.update_in(cx, |view, window, cx| {
@@ -972,11 +977,52 @@ mod tests {
         (host, terminal, sink, cx)
     }
 
+    /// A program that keeps the PTY open: `cat` on Unix, an idle `cmd.exe`
+    /// on Windows.
+    fn idle_shell() -> (String, Vec<std::ffi::OsString>) {
+        #[cfg(unix)]
+        {
+            ("/bin/cat".into(), Vec::new())
+        }
+        #[cfg(windows)]
+        {
+            let cmd = vela_core::platform::system_tool("cmd.exe");
+            (
+                cmd.to_string_lossy().into_owned(),
+                vec!["/D".into(), "/Q".into(), "/K".into()],
+            )
+        }
+    }
+
+    /// Prints `hola` and stays open for a moment.
+    fn hola_shell() -> (String, Vec<std::ffi::OsString>) {
+        #[cfg(unix)]
+        {
+            (
+                "/bin/sh".into(),
+                vec!["-c".into(), "printf 'hola\\n'; sleep 0.5".into()],
+            )
+        }
+        #[cfg(windows)]
+        {
+            let cmd = vela_core::platform::system_tool("cmd.exe");
+            (
+                cmd.to_string_lossy().into_owned(),
+                vec![
+                    "/D".into(),
+                    "/C".into(),
+                    "echo hola& ping -n 2 127.0.0.1 >NUL".into(),
+                ],
+            )
+        }
+    }
+
     #[gpui::test]
     fn changing_colors_updates_a_running_pty_palette(cx: &mut TestAppContext) {
         let (_, terminal, _, cx) = open(cx);
         let grid = terminal.update(cx, |view, _| {
-            let child = Terminal::spawn("/bin/cat", Vec::new(), &view.settings, GridSize::INITIAL)
+            let (program, args) = idle_shell();
+            let child = Terminal::spawn(&program, args, &view.settings, GridSize::INITIAL)
                 .expect("start an isolated PTY");
             let grid = child.grid.clone();
             view.terminal = Some(child);
@@ -1201,9 +1247,10 @@ mod tests {
     fn dragging_over_output_copies_it_when_enabled(cx: &mut TestAppContext) {
         let (_, terminal, _, cx) = open(cx);
         cx.update(|_, cx| copy_on_select::set(Some(true), cx));
+        let (program, args) = hola_shell();
         let child = Terminal::spawn(
-            "/bin/sh",
-            vec!["-c".into(), "printf 'hola\\n'; sleep 0.5".into()],
+            &program,
+            args,
             &ImportedConfig::default(),
             GridSize::INITIAL,
         )

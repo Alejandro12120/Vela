@@ -158,6 +158,9 @@ detect_platform() {
                     ;;
             esac
             ;;
+        MINGW*|MSYS*|CYGWIN*)
+            die "On Windows, install Vela from PowerShell instead: irm https://raw.githubusercontent.com/Alejandro12120/Vela/main/install.ps1 | iex"
+            ;;
         *)
             die "Unsupported operating system: $os (Vela supports macOS Apple Silicon and Linux x86_64)."
             ;;

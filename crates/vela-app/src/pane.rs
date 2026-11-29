@@ -1250,7 +1250,14 @@ impl Render for Pane {
         .w_full()
         .track_scroll(&self.scroll)
         .when(self.menu.is_some(), |list| {
-            list.on_scroll(cx.listener(|this, _, window, cx| {
+            list.on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, window, cx| {
+                // A physical two-finger click on a macOS trackpad also emits
+                // scroll events without movement (MayBegin/Cancelled) as the
+                // fingers land and lift. Only an actual scroll dismisses.
+                let delta = event.delta.pixel_delta(window.line_height());
+                if delta.x.abs() < px(1.) && delta.y.abs() < px(1.) {
+                    return;
+                }
                 this.dismiss_menu(cx);
                 this.list_focus.focus(window, cx);
             }))

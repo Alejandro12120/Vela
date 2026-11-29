@@ -1316,6 +1316,168 @@ async fn queued_cancellation_cleans_parts_and_keeps_completed_files() {
     disconnect(&session).await;
 }
 
+async fn relay_sessions(fixture: &Fixture, client: &Client) -> (Session, Session) {
+    let mut spec = fixture.spec("b.pub");
+    spec.server_id = Some("from".into());
+    let from = trust_first(client, spec.clone()).await;
+    spec.server_id = Some("to".into());
+    let to = connect(client, spec, unexpected).await.unwrap();
+    assert!(!from.same_connection(&to));
+    (from, to)
+}
+
+#[tokio::test]
+async fn relay_copies_a_file_and_nested_tree_with_metadata() {
+    let fixture = Fixture::start();
+    let client = client();
+    let (from, to) = relay_sessions(&fixture, &client).await;
+    let tree = fixture.path("tree");
+    let loose = fixture.path("loose");
+    let nested = tree.join("nested");
+    let file = nested.join("file");
+    let dest = fixture.path("dest");
+    let mtime = std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(&file, vec![42; 180_009]).unwrap();
+    fs::write(&loose, b"").unwrap();
+    for (path, mode) in [
+        (&file, 0o640),
+        (&loose, 0o644),
+        (&nested, 0o750),
+        (&tree, 0o755),
+    ] {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        File::open(path).unwrap().set_modified(mtime).unwrap();
+    }
+
+    let job = within(to.enqueue_relay(
+        from.clone(),
+        vec![loose.clone(), tree.clone()],
+        dest.clone(),
+    ))
+    .await;
+    let (summary, results) = collect(&job, &[]).await;
+    assert_eq!(
+        (
+            summary.status,
+            summary.copied,
+            summary.totals.files,
+            summary.totals.bytes
+        ),
+        (Status::Completed, 2, 2, 180_009),
+        "{results:?}"
+    );
+    for path in [file, loose] {
+        let copied = dest.join(path.strip_prefix(fixture.temp.path()).unwrap());
+        assert_eq!(sha256(&copied), sha256(&path));
+        assert_eq!(fs::metadata(copied).unwrap().modified().unwrap(), mtime);
+    }
+    for (path, mode) in [
+        ("tree/nested/file", 0o640),
+        ("loose", 0o644),
+        ("tree/nested", 0o750),
+        ("tree", 0o755),
+    ] {
+        let info = fs::metadata(dest.join(path)).unwrap();
+        assert_eq!(info.mode() & 0o777, mode);
+        assert_eq!(info.modified().unwrap(), mtime);
+    }
+    disconnect(&from).await;
+    disconnect(&to).await;
+}
+
+#[tokio::test]
+async fn relay_uses_destination_conflict_policy_and_preserves_the_source() {
+    let fixture = Fixture::start();
+    let client = client();
+    let (from, to) = relay_sessions(&fixture, &client).await;
+    let source = fixture.path("file.txt");
+    let dest = fixture.path("dest");
+    fs::create_dir(&dest).unwrap();
+    fs::write(&source, b"source contents").unwrap();
+    let target = dest.join("file.txt");
+    fs::write(&target, b"original target").unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o604)).unwrap();
+
+    for (choice, status, copied) in [
+        (Choice::Skip, Status::Completed, 0),
+        (Choice::Rename, Status::Completed, 1),
+        (Choice::Cancel, Status::Cancelled, 0),
+        (Choice::Overwrite, Status::Completed, 1),
+    ] {
+        let job = within(to.enqueue_relay(from.clone(), vec![source.clone()], dest.clone())).await;
+        let (summary, items) = collect(
+            &job,
+            &[Answer {
+                choice,
+                apply_to_all: false,
+            }],
+        )
+        .await;
+        assert_eq!(
+            (summary.status, summary.copied),
+            (status, copied),
+            "{items:?}"
+        );
+        let expected: &[u8] = if choice == Choice::Overwrite {
+            b"source contents"
+        } else {
+            b"original target"
+        };
+        assert_eq!(fs::read(&target).unwrap(), expected);
+    }
+    assert_eq!(
+        fs::read(dest.join("file (1).txt")).unwrap(),
+        b"source contents"
+    );
+    assert_eq!(fs::metadata(target).unwrap().mode() & 0o777, 0o604);
+    assert_eq!(fs::read(&source).unwrap(), b"source contents");
+    disconnect(&from).await;
+    disconnect(&to).await;
+}
+
+#[tokio::test]
+async fn cancelled_relay_removes_the_partial_and_keeps_the_existing_target() {
+    let fixture = Fixture::start();
+    let client = client();
+    let (from, to) = relay_sessions(&fixture, &client).await;
+    let source = fixture.path("large");
+    let dest = fixture.path("dest");
+    let size = 100 * 1024 * 1024;
+    File::create(&source).unwrap().set_len(size).unwrap();
+    fs::create_dir(&dest).unwrap();
+    let target = dest.join("large");
+    fs::write(&target, b"original target").unwrap();
+
+    let job = within(to.enqueue_relay(from.clone(), vec![source], dest.clone())).await;
+    loop {
+        match event(&job).await {
+            Event::Conflict(request) => request.answer(Answer {
+                choice: Choice::Overwrite,
+                apply_to_all: false,
+            }),
+            Event::Progress { bytes } if bytes > 0 => {
+                assert!(bytes < size, "finished before cancellation");
+                assert_eq!(fs::read(&target).unwrap(), b"original target");
+                job.cancel.cancel();
+                break;
+            }
+            Event::Finished(summary) => panic!("job ended early: {summary:?}"),
+            _ => {}
+        }
+    }
+    let (summary, items) = collect(&job, &[]).await;
+    assert_eq!(
+        (summary.status, summary.copied),
+        (Status::Cancelled, 0),
+        "{items:?}"
+    );
+    assert_eq!(fs::read(&target).unwrap(), b"original target");
+    assert_eq!(fs::read_dir(dest).unwrap().count(), 1);
+    disconnect(&from).await;
+    disconnect(&to).await;
+}
+
 #[tokio::test]
 async fn queue_continues_after_a_source_cannot_be_read() {
     let fixture = Fixture::start();

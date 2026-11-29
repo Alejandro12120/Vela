@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::BTreeSet,
     path::PathBuf,
     rc::Rc,
@@ -35,6 +36,7 @@ const HISTORY_HEIGHT: f32 = 240.;
 struct Row {
     id: JobId,
     direction: Direction,
+    relay: Option<String>,
     staging: Option<Purpose>,
     status: Status,
     totals: Totals,
@@ -122,6 +124,7 @@ fn status_label(status: Status, errors: usize) -> String {
 
 struct Deletion {
     source: Source,
+    server: Option<String>,
     paths: Vec<PathBuf>,
     pane: WeakEntity<Pane>,
 }
@@ -134,13 +137,17 @@ struct PendingConflict {
 
 pub(crate) enum TransferOrigin {
     Pane,
-    RemoteCopy(Session),
-    StagedUpload(Rc<crate::staging::Directory>),
+    Session(Session),
+    StagedUpload(Session, Rc<crate::staging::Directory>),
+    Relay {
+        source: Session,
+        destination: Session,
+        label: String,
+    },
 }
 
 pub struct Transfers {
     session: Session,
-    server: String,
     rows: Vec<Row>,
     expanded: bool,
     conflicts: Vec<PendingConflict>,
@@ -154,10 +161,9 @@ pub struct Transfers {
 }
 
 impl Transfers {
-    pub fn new(session: Session, server: String, cx: &mut Context<Self>) -> Self {
+    pub fn new(session: Session, cx: &mut Context<Self>) -> Self {
         Self {
             session,
-            server,
             rows: Vec::new(),
             expanded: dev::transfer_expanded(),
             conflicts: Vec::new(),
@@ -189,16 +195,32 @@ impl Transfers {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let (session, staging) = match origin {
-            TransferOrigin::Pane => (self.session.clone(), None),
-            TransferOrigin::RemoteCopy(session) => (session, None),
-            TransferOrigin::StagedUpload(staging) => (self.session.clone(), Some(staging)),
-        };
+        let default_session = self.session.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let _staging = staging;
             let direction = spec.direction;
             let mut changed = BTreeSet::from([spec.destination.clone()]);
-            let job = match session.enqueue_transfer(spec).await {
+            let mut staging = None;
+            let (job, relay) = match origin {
+                TransferOrigin::Pane => (default_session.enqueue_transfer(spec).await, None),
+                TransferOrigin::Session(session) => (session.enqueue_transfer(spec).await, None),
+                TransferOrigin::StagedUpload(session, directory) => {
+                    staging = Some(directory);
+                    (session.enqueue_transfer(spec).await, None)
+                }
+                TransferOrigin::Relay {
+                    source,
+                    destination,
+                    label,
+                } => (
+                    destination
+                        .enqueue_relay(source, spec.sources, spec.destination)
+                        .await,
+                    Some(label),
+                ),
+            };
+            // The queued upload owns the staged paths until it stops using them.
+            let _staging = staging;
+            let job = match job {
                 Ok(job) => job,
                 Err(error) => {
                     let _ = this.update_in(cx, |this, _, cx| {
@@ -214,6 +236,7 @@ impl Transfers {
                     this.rows.push(Row {
                         id,
                         direction,
+                        relay,
                         staging: None,
                         status: Status::Queued,
                         totals: Totals::default(),
@@ -300,6 +323,7 @@ impl Transfers {
         self.rows.push(Row {
             id: job.id,
             direction: Direction::Download,
+            relay: None,
             staging: Some(purpose),
             status: Status::Queued,
             totals: Totals::default(),
@@ -350,6 +374,7 @@ impl Transfers {
     pub fn confirm_delete(
         &mut self,
         source: Source,
+        server: Option<String>,
         paths: Vec<PathBuf>,
         pane: WeakEntity<Pane>,
         cx: &mut Context<Self>,
@@ -357,6 +382,7 @@ impl Transfers {
         if !paths.is_empty() && self.deletion.is_none() {
             self.deletion = Some(Deletion {
                 source,
+                server,
                 paths,
                 pane,
             });
@@ -619,7 +645,10 @@ impl Transfers {
             };
             let remote = matches!(deletion.source, Source::Remote(_));
             let title = if remote {
-                format!("Delete {items} from {}?", self.server)
+                format!(
+                    "Delete {items} from {}?",
+                    deletion.server.as_deref().unwrap_or("the server")
+                )
             } else {
                 format!("Move {items} to the Trash?")
             };
@@ -694,8 +723,12 @@ impl Transfers {
                 match &row.file {
                     Some((index, file)) => {
                         let verb = match row.direction {
-                            Direction::Upload => "Uploading",
-                            Direction::Download => "Downloading",
+                            Direction::Upload => Cow::Borrowed("Uploading"),
+                            Direction::Download => Cow::Borrowed("Downloading"),
+                            Direction::Relay => Cow::Owned(format!(
+                                "Copying {}",
+                                row.relay.as_deref().unwrap_or_default()
+                            )),
                         };
                         let name = file
                             .file_name()
@@ -708,7 +741,12 @@ impl Transfers {
                             progress * 100.
                         )
                     }
-                    None => status_label(row.status, row.errors),
+                    None => row.relay.as_ref().map_or_else(
+                        || status_label(row.status, row.errors),
+                        |relay| {
+                            format!("Copying {relay} · {}", status_label(row.status, row.errors))
+                        },
+                    ),
                 }
             },
         );
@@ -810,8 +848,19 @@ impl Transfers {
                             .px_2()
                             .children(self.rows.iter().map(|row| {
                                 let (direction, direction_icon) = match row.direction {
-                                    Direction::Upload => ("Upload", IconName::Upload),
-                                    Direction::Download => ("Download", IconName::Download),
+                                    Direction::Upload => {
+                                        (Cow::Borrowed("Upload"), IconName::Upload)
+                                    }
+                                    Direction::Download => {
+                                        (Cow::Borrowed("Download"), IconName::Download)
+                                    }
+                                    Direction::Relay => (
+                                        Cow::Owned(format!(
+                                            "Copy {}",
+                                            row.relay.as_deref().unwrap_or_default()
+                                        )),
+                                        IconName::Copy,
+                                    ),
                                 };
                                 let (status_icon, status_color) = match row.status {
                                     Status::Completed => (Some(IconName::Check), theme.success),

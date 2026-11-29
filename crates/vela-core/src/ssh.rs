@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use sha2::{Digest, Sha256};
 use tokio::{
     io::AsyncReadExt,
     process::{Child, Command},
@@ -39,6 +40,8 @@ pub struct ConnectionSpec {
     pub auth: Auth,
     pub display_name: Option<String>,
     #[doc(hidden)]
+    pub server_id: Option<String>,
+    #[doc(hidden)]
     pub ssh_config: Option<PathBuf>,
     #[doc(hidden)]
     pub known_hosts: Option<PathBuf>,
@@ -52,6 +55,7 @@ impl ConnectionSpec {
             user,
             auth,
             display_name: None,
+            server_id: None,
             ssh_config: None,
             known_hosts: None,
         }
@@ -92,10 +96,17 @@ impl ConnectionSpec {
                 .map(OsString::from),
             ),
         }
-        args.extend([
-            "-o".into(),
-            option_path("ControlPath", &control_dir.join("%C")),
-        ]);
+        // Profiles may use different credentials or folders on the same SSH
+        // endpoint. Keep their masters independent even when OpenSSH's %C matches.
+        let control = self.server_id.as_ref().map_or_else(
+            || control_dir.join("%C"),
+            |id| {
+                let digest = Sha256::digest(id.as_bytes());
+                let prefix = u64::from_be_bytes(digest[..8].try_into().expect("8 digest bytes"));
+                control_dir.join(format!("{prefix:016x}-%C"))
+            },
+        );
+        args.extend(["-o".into(), option_path("ControlPath", &control)]);
         args.extend(
             [
                 "-o",
@@ -207,8 +218,8 @@ fn validate_control_dir(path: &Path, uid: u32) -> io::Result<()> {
 }
 
 fn check_control_path(dir: &Path) -> io::Result<()> {
-    // OpenSSH expands %C to a 40-character SHA-1 digest.
-    if dir.join("0".repeat(40)).as_os_str().len() > 100 {
+    // Reserve space for a profile prefix and OpenSSH's 40-character %C digest.
+    if dir.join("0".repeat(57)).as_os_str().len() > 100 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "SSH ControlPath exceeds 100 bytes",
@@ -621,6 +632,7 @@ mod tests {
                 agent_socket: Some("/tmp/agent.sock".into()),
             },
             display_name: None,
+            server_id: None,
             ssh_config: Some("/tmp/config".into()),
             known_hosts: Some("/tmp/test hosts".into()),
         };
@@ -812,7 +824,7 @@ mod tests {
 
     #[test]
     fn control_path_maximum_counts_bytes() {
-        assert!(check_control_path(Path::new(&format!("/{}", "ñ".repeat(29)))).is_ok());
-        assert!(check_control_path(Path::new(&format!("/{}a", "ñ".repeat(29)))).is_err());
+        assert!(check_control_path(Path::new(&format!("/a{}", "ñ".repeat(20)))).is_ok());
+        assert!(check_control_path(Path::new(&format!("/a{}b", "ñ".repeat(20)))).is_err());
     }
 }

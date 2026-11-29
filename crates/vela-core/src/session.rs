@@ -456,7 +456,37 @@ impl Session {
     }
 
     pub async fn enqueue_transfer(&self, spec: transfer::Spec) -> Result<transfer::Job, Error> {
-        self.queue_transfer(spec, None).await
+        if spec.direction == transfer::Direction::Relay {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "A relay needs a source session",
+            )
+            .into());
+        }
+        self.queue_transfer(spec, None, None).await
+    }
+
+    /// Stream files from another SFTP session through this session's transfer queue.
+    pub async fn enqueue_relay(
+        &self,
+        source: Session,
+        sources: Vec<PathBuf>,
+        destination: PathBuf,
+    ) -> Result<transfer::Job, Error> {
+        self.queue_transfer(
+            transfer::Spec {
+                direction: transfer::Direction::Relay,
+                sources,
+                destination,
+            },
+            None,
+            Some(source),
+        )
+        .await
+    }
+
+    pub(crate) async fn sftp(&self) -> Result<Arc<Sftp>, Error> {
+        self.run(|sftp| async move { Ok(sftp) }).await
     }
 
     /// Download into a private staging directory with exact names and a byte limit.
@@ -473,6 +503,7 @@ impl Session {
                 destination,
             },
             Some(limit),
+            None,
         )
         .await
     }
@@ -481,8 +512,9 @@ impl Session {
         &self,
         spec: transfer::Spec,
         staging_limit: Option<u64>,
+        relay_source: Option<Session>,
     ) -> Result<transfer::Job, Error> {
-        let (job, work) = transfer::Work::new(spec, staging_limit);
+        let (job, work) = transfer::Work::new(spec, staging_limit, relay_source);
         self.commands
             .send(Command::Transfer(work))
             .await

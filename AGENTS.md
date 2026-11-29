@@ -32,6 +32,13 @@ Set `VELA_TRACE_STARTUP=1` on the executable command to print the first-frame st
 
 Run the core SSH/SFTP tests as a regular user with `cargo test -p vela-core` and the same disposable target settings. The integration fixture starts `/usr/sbin/sshd` on loopback and uses temporary keys, a private `ssh-agent`, and isolated client configuration and known hosts. The password case is ignored by default and takes `VELA_TEST_PW_HOST`, `VELA_TEST_PW_PORT`, `VELA_TEST_PW_USER` and `VELA_TEST_PW_PASSWORD` for the Linux password-enabled fixture.
 
+Benchmark large-file SFTP transfers (upload, download, relay and in-place overwrite, with optional latency and rate emulation) against the same loopback fixture. They are ignored by default and take `VELA_BENCH_MIB`, `VELA_BENCH_DIR` and `VELA_BENCH_SCENARIOS`; see [docs/PERFORMANCE.md](docs/PERFORMANCE.md). Remove `VELA_BENCH_DIR` when the task is done.
+
+```sh
+VELA_BENCH_DIR=/var/tmp/vela-bench-sftp VELA_BENCH_MIB=1024 \
+    cargo test --release -p vela-core --test sshd benchmark_large_file_throughput -- --ignored --nocapture
+```
+
 Run the local PTY test without loading the user's terminal configuration or starting SSH. Use the same disposable Cargo target settings as above.
 
 ```sh

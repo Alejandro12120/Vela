@@ -84,7 +84,7 @@ Vela carries forward indexed remote-edit copies, including pending changes and c
 - **macOS.** Apple Silicon, macOS 14 or newer, and system OpenSSH.
 - **Linux.** An x86_64 machine running a Wayland compositor, a Vulkan driver such as `vulkan-intel` or `vulkan-radeon` or Mesa EGL, system OpenSSH, and `xdg-open`.
 
-Vela does not support Windows. On Linux, outbound file drag and file clipboard support for Dolphin are still pending.
+Vela does not support Windows. On Wayland, file copy/paste works with Dolphin and other file managers when the compositor supports `ext-data-control-v1` or `zwlr-data-control-v1` (such as Hyprland and KWin). Other compositors retain internal pane copy/paste. Outbound file drag on Linux is still pending.
 
 ## Keyboard shortcuts
 

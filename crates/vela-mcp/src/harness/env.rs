@@ -1,8 +1,10 @@
 use std::{
     env, fs, io,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
+
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 
 use super::HarnessId;
 
@@ -10,6 +12,7 @@ use super::HarnessId;
 pub enum TargetOs {
     Linux,
     MacOs,
+    Windows,
 }
 
 #[derive(Clone, Debug)]
@@ -27,6 +30,8 @@ impl HarnessEnv {
     pub fn from_process() -> io::Result<Self> {
         let os = if cfg!(target_os = "macos") {
             TargetOs::MacOs
+        } else if cfg!(windows) {
+            TargetOs::Windows
         } else {
             TargetOs::Linux
         };
@@ -158,10 +163,31 @@ impl HarnessEnv {
             ambiguous,
         }
     }
+    fn binary(&self, dir: &Path, bin: &str) -> bool {
+        if self.os != TargetOs::Windows {
+            return executable(&dir.join(bin));
+        }
+        let extensions = env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".into());
+        let names: Vec<String> = extensions
+            .split(';')
+            .map(|ext| format!("{bin}{ext}"))
+            .collect();
+        fs::read_dir(dir).is_ok_and(|entries| {
+            entries.flatten().any(|entry| {
+                names.iter().any(|name| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .eq_ignore_ascii_case(name)
+                }) && entry.path().is_file()
+            })
+        })
+    }
+
     fn has_binary(&self, binaries: &[&str]) -> bool {
         self.path_dirs
             .iter()
-            .any(|dir| binaries.iter().any(|bin| executable(&dir.join(bin))))
+            .any(|dir| binaries.iter().any(|bin| self.binary(dir, bin)))
     }
 }
 
@@ -186,8 +212,16 @@ fn env_path(name: &str) -> Option<PathBuf> {
 }
 
 fn executable(path: &Path) -> bool {
-    fs::metadata(path)
-        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+    fs::metadata(path).is_ok_and(|metadata| {
+        #[cfg(unix)]
+        {
+            metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+        }
+        #[cfg(windows)]
+        {
+            metadata.is_file()
+        }
+    })
 }
 
 pub(super) struct Config {

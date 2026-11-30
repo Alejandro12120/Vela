@@ -156,7 +156,7 @@ pub trait McpBackend {
     /// Directorio de configuración de Vela (siempre bloqueado para el agente).
     fn vela_config_dir(&self) -> Option<PathBuf>;
     fn home_dir(&self) -> Option<PathBuf> {
-        std::env::var_os("HOME").map(PathBuf::from)
+        std::env::home_dir()
     }
     /// GUI providers can re-read policy after resolving remote paths and diffs.
     fn live_policy(&self) -> Option<PolicyEngine> {
@@ -288,12 +288,15 @@ impl<B: McpBackend> Executor<B> {
         if value.as_bytes().contains(&0) {
             return Err(ExecutorError::InvalidPath(value.to_owned()));
         }
-        if value == "~" || value.starts_with("~/") {
+        if value == "~" || (value.starts_with("~/") || cfg!(windows) && value.starts_with("~\\")) {
             let home = self
                 .backend
                 .home_dir()
                 .ok_or_else(|| ExecutorError::InvalidPath(value.to_owned()))?;
-            let rest = value.strip_prefix("~/").unwrap_or("");
+            let rest = value
+                .strip_prefix("~/")
+                .or_else(|| value.strip_prefix("~\\"))
+                .unwrap_or("");
             return Ok(home.join(rest));
         }
         Ok(PathBuf::from(value))
@@ -314,35 +317,27 @@ impl<B: McpBackend> Executor<B> {
             Err(error) if !must_exist && error.io_kind() == Some(io::ErrorKind::NotFound) => {}
             Err(error) => return Err(error.into()),
         }
-        let requested = Path::new(&normalized);
-        let parent = requested
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or(Path::new("/"));
-        let parent = normalize_lexical(&parent.to_string_lossy())
-            .map_err(|err| ExecutorError::InvalidPath(format!("{err}")))?;
-        let parent = session.realpath(PathBuf::from(&parent)).await?;
-        let name = requested
-            .file_name()
+        let (parent, name) = normalized
+            .rsplit_once('/')
             .ok_or_else(|| ExecutorError::InvalidPath(normalized.clone()))?;
-        let name = name.to_string_lossy();
+        let parent = session
+            .realpath(PathBuf::from(if parent.is_empty() { "/" } else { parent }))
+            .await?;
         if name.is_empty() || name == "." || name == ".." || name.contains('/') {
             return Err(ExecutorError::InvalidPath(normalized));
         }
-        Ok(parent.join(name.as_ref()).to_string_lossy().into_owned())
+        Ok(join_remote(&parent.to_string_lossy(), name))
     }
 
     async fn move_destination(session: &Session, value: &str) -> Result<String, ExecutorError> {
         let normalized = normalize_lexical(value)
             .map_err(|err| ExecutorError::InvalidPath(format!("{value}: {err}")))?;
-        let requested = Path::new(&normalized);
-        let Some(parent) = requested.parent() else {
-            return Ok(normalized); // The root exists and will be rejected as occupied.
-        };
-        let parent = session
-            .realpath(parent.to_owned())
-            .await
-            .map_err(destination_parent)?;
+        if normalized == "/" {
+            return Ok(normalized);
+        }
+        let (parent, name) = normalized.rsplit_once('/').expect("absolute path");
+        let parent = PathBuf::from(if parent.is_empty() { "/" } else { parent });
+        let parent = session.realpath(parent).await.map_err(destination_parent)?;
         let entry = session
             .stat(parent.clone())
             .await
@@ -352,8 +347,7 @@ impl<B: McpBackend> Executor<B> {
         }
         // Resolve parent symlinks for policy checks, preserving the exact name
         // the rename would create. An existing symlink also occupies that name.
-        let name = requested.file_name().expect("normalized non-root path");
-        Ok(parent.join(name).to_string_lossy().into_owned())
+        Ok(join_remote(&parent.to_string_lossy(), name))
     }
 
     /// Ruta local canónica, con el mismo criterio para destinos nuevos.
@@ -365,7 +359,7 @@ impl<B: McpBackend> Executor<B> {
         let expanded = self.expand_local(value)?;
         if expanded.exists() {
             let canonical = std::fs::canonicalize(&expanded)?;
-            return Ok((canonical.to_string_lossy().into_owned(), expanded));
+            return Ok((local_display(&canonical), expanded));
         }
         if must_exist {
             return Err(ExecutorError::NotFound(value.to_owned()));
@@ -373,20 +367,20 @@ impl<B: McpBackend> Executor<B> {
         let parent = expanded
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or(Path::new("/"));
+            .ok_or_else(|| ExecutorError::InvalidPath(value.to_owned()))?;
         let parent =
             std::fs::canonicalize(parent).map_err(|_| ExecutorError::NotFound(value.to_owned()))?;
         let name = expanded
             .file_name()
             .ok_or_else(|| ExecutorError::InvalidPath(value.to_owned()))?;
-        Ok((parent.join(name).to_string_lossy().into_owned(), expanded))
+        Ok((local_display(&parent.join(name)), expanded))
     }
 
     fn transfer_context(
         &self,
         server_id: &str,
         dirty: bool,
-        canonical_path: &str,
+        _canonical_path: &str,
     ) -> crate::EvalContext {
         let mut context = self.context(server_id, dirty);
         // Protect the configured spelling and its real location when Vela's
@@ -395,9 +389,8 @@ impl<B: McpBackend> Executor<B> {
             .vela_config_dir
             .as_ref()
             .and_then(|dir| dir.canonicalize().ok())
-            && Path::new(canonical_path).starts_with(&dir)
         {
-            context.vela_config_dir = Some(dir);
+            context.vela_config_dir = Some(PathBuf::from(local_display(&dir)));
         }
         context
     }
@@ -606,7 +599,7 @@ impl<B: McpBackend> Executor<B> {
         .await?;
         if let Some(pattern) = &input.pattern {
             entries.retain(|entry| {
-                let full = root.join(&entry.path).to_string_lossy().into_owned();
+                let full = join_remote(&root.to_string_lossy(), &entry.path);
                 glob_match(pattern, &full) || glob_match(pattern, &entry.path)
             });
         }
@@ -1197,7 +1190,10 @@ async fn collect_entries(
     let mut listed = session.list_dir(directory.to_path_buf()).await?;
     listed.sort_by(|a, b| a.name.cmp(&b.name));
     for entry in listed {
-        let full = directory.join(&entry.name);
+        let full = PathBuf::from(join_remote(
+            &directory.to_string_lossy(),
+            &entry.name.to_string_lossy(),
+        ));
         // Ni se listan ni se recorren rutas de la denylist crítica, del perfil
         // o del servidor (por ejemplo `.ssh` o `.env`).
         let access = path::check_remote_path(&full.to_string_lossy(), None, allowed, denied);
@@ -1205,11 +1201,12 @@ async fn collect_entries(
             continue;
         }
         let can_descend = matches!(access, PathAccess::Allowed { .. });
-        let relative = full
-            .strip_prefix(root)
-            .unwrap_or(&full)
-            .to_string_lossy()
-            .into_owned();
+        let relative = full.to_string_lossy();
+        let root_prefix = format!("{}/", root.to_string_lossy().trim_end_matches('/'));
+        let relative = relative
+            .strip_prefix(&root_prefix)
+            .unwrap_or(&relative)
+            .to_owned();
         output.push(FsEntry {
             path: relative,
             name: entry.name.to_string_lossy().into_owned(),
@@ -1530,6 +1527,19 @@ pub struct TransferOutput {
     pub local_path: String,
     pub remote_path: String,
     pub bytes: u64,
+}
+
+fn join_remote(parent: &str, name: &str) -> String {
+    format!("{}/{}", parent.trim_end_matches('/'), name)
+}
+
+fn local_display(path: &Path) -> String {
+    let value = path.to_string_lossy();
+    if cfg!(windows) {
+        crate::path::clean_windows_path(&value)
+    } else {
+        value.into_owned()
+    }
 }
 
 #[cfg(test)]

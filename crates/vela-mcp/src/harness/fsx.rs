@@ -1,11 +1,15 @@
 use std::{
     ffi::OsString,
-    fs::{DirBuilder, File, Metadata, OpenOptions, Permissions},
+    fs::{File, Metadata, OpenOptions},
     io::{self, Read, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     time::SystemTime,
 };
+
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+#[cfg(windows)]
+use std::os::windows::fs::MetadataExt;
 
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
@@ -28,18 +32,32 @@ pub(super) fn resolve(path: &Path) -> io::Result<PathBuf> {
 struct Stamp {
     len: u64,
     modified: SystemTime,
+    #[cfg(unix)]
     device: u64,
+    #[cfg(unix)]
     inode: u64,
+    #[cfg(unix)]
     mode: u32,
+    #[cfg(windows)]
+    attributes: u32,
+    #[cfg(windows)]
+    created: u64,
 }
 
 impl Stamp {
     fn new(metadata: Metadata) -> io::Result<Self> {
         Ok(Self {
+            #[cfg(windows)]
+            attributes: metadata.file_attributes(),
+            #[cfg(windows)]
+            created: metadata.creation_time(),
             len: metadata.len(),
             modified: metadata.modified()?,
+            #[cfg(unix)]
             device: metadata.dev(),
+            #[cfg(unix)]
             inode: metadata.ino(),
+            #[cfg(unix)]
             mode: metadata.permissions().mode() & 0o7777,
         })
     }
@@ -57,19 +75,24 @@ pub(super) enum ReadResult {
 }
 
 pub(super) fn read(path: &Path) -> io::Result<ReadResult> {
-    let mut file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-    {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    vela_core::platform::no_follow(&mut options);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let mut file = match options.open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Ok(ReadResult::Stable(None));
         }
+        #[cfg(unix)]
         Err(error) if error.raw_os_error() == Some(libc::ELOOP) => return Ok(ReadResult::Changed),
         Err(error) => return Err(error),
     };
     let metadata = file.metadata()?;
+    if metadata.file_type().is_symlink() {
+        return Ok(ReadResult::Changed);
+    }
     if !metadata.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -103,16 +126,27 @@ pub(super) fn write(
     still_selected: impl FnOnce() -> bool,
 ) -> io::Result<WriteResult> {
     let parent = target.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    let mut builder = DirBuilder::new();
-    builder.recursive(true).mode(0o700).create(parent)?;
-    let directory = File::open(parent)?;
+    vela_core::platform::private_dir_builder()
+        .recursive(true)
+        .create(parent)?;
+    let directory = harness_lock(parent)?;
     // Serialize Vela writers, including those addressing a symlink to this directory.
     directory.lock()?;
 
     let updated = stage(
         target,
         updated,
-        original.map_or(0o600, |snapshot| snapshot.stamp.mode),
+        original.map_or(0o600, |snapshot| {
+            #[cfg(unix)]
+            {
+                snapshot.stamp.mode
+            }
+            #[cfg(windows)]
+            {
+                let _ = snapshot;
+                0o600
+            }
+        }),
     )?;
     let backup = original
         .map(|snapshot| stage(target, &snapshot.bytes, 0o600))
@@ -147,6 +181,7 @@ pub(super) fn write(
         }
         None
     };
+    #[cfg(unix)]
     directory.sync_all()?;
     Ok(WriteResult::Written { backup })
 }
@@ -164,8 +199,7 @@ fn stage(target: &Path, bytes: &[u8], mode: u32) -> io::Result<NamedTempFile> {
         .prefix(&prefix)
         .tempfile_in(target.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
     temp.write_all(bytes)?;
-    temp.as_file()
-        .set_permissions(Permissions::from_mode(mode))?;
+    vela_core::platform::set_file_mode(temp.as_file(), mode)?;
     temp.as_file().sync_all()?;
     Ok(temp)
 }
@@ -174,4 +208,43 @@ fn backup_path(path: &Path) -> PathBuf {
     let mut name = OsString::from(path.as_os_str());
     name.push(".vela.bak");
     name.into()
+}
+
+// The caller holds this file for the whole read/compare/publish transaction.
+pub(crate) fn lock_directory(parent: &Path, name: &str) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        let _ = name;
+        File::open(parent)
+    }
+    #[cfg(windows)]
+    {
+        vela_core::platform::no_follow(OpenOptions::new().write(true).create(true).truncate(false))
+            .open(parent.join(name))
+    }
+}
+
+fn harness_lock(parent: &Path) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        File::open(parent)
+    }
+    #[cfg(windows)]
+    {
+        let root = std::env::temp_dir().join("vela-harness-locks");
+        vela_core::platform::private_dir_builder()
+            .recursive(true)
+            .create(&root)?;
+        let key = format!(
+            "{:x}",
+            Sha256::digest(
+                parent
+                    .canonicalize()?
+                    .to_string_lossy()
+                    .to_lowercase()
+                    .as_bytes()
+            )
+        );
+        lock_directory(&root, &key)
+    }
 }

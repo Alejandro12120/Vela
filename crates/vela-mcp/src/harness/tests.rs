@@ -1,7 +1,7 @@
-use std::{
-    fs,
-    os::unix::fs::{PermissionsExt, symlink},
-};
+use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+use vela_core::platform::symlink;
 
 use super::*;
 
@@ -63,6 +63,7 @@ impl Fixture {
     }
 }
 
+#[cfg(unix)]
 fn mode(path: &Path) -> u32 {
     fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
@@ -128,6 +129,7 @@ fn creates_missing_config_and_private_directories() {
             expected(id, &f.cmd),
             "{id:?}"
         );
+        #[cfg(unix)]
         assert_eq!(mode(&f.path), 0o600);
         for dir in f
             .path
@@ -135,6 +137,7 @@ fn creates_missing_config_and_private_directories() {
             .skip(1)
             .take_while(|dir| *dir != f.dir.path())
         {
+            #[cfg(unix)]
             assert_eq!(mode(dir), 0o700, "{dir:?}");
         }
         assert_eq!(f.state(id), EntryState::Installed);
@@ -182,11 +185,14 @@ fn preserves_other_servers_order_bytes_permissions_and_mtime() {
         let f = Fixture::new(id);
         let initial = original(id);
         f.put(initial);
+        #[cfg(unix)]
         fs::set_permissions(&f.path, fs::Permissions::from_mode(0o644)).unwrap();
         let first = f.install(id, &DEFAULT).unwrap();
+        #[cfg(unix)]
         assert_eq!(mode(&f.path), 0o644);
         let copy = backup(&fs::canonicalize(&f.path).unwrap());
         assert_eq!(first.backup.as_deref(), Some(copy.as_path()));
+        #[cfg(unix)]
         assert_eq!(mode(&copy), 0o600);
         assert_eq!(fs::read_to_string(&copy).unwrap(), initial);
         let bytes = fs::read_to_string(&f.path).unwrap();
@@ -205,6 +211,7 @@ fn preserves_other_servers_order_bytes_permissions_and_mtime() {
         f.uninstall(id, &DEFAULT).unwrap();
         assert_eq!(fs::read_to_string(&f.path).unwrap(), initial, "{id:?}");
         assert_eq!(fs::read_to_string(&copy).unwrap(), bytes);
+        #[cfg(unix)]
         assert_eq!(mode(&f.path), 0o644);
     }
 }
@@ -439,7 +446,12 @@ fn config_symlinks_remain_links_and_backup_is_by_target() {
         fs::create_dir_all(f.path.parent().unwrap()).unwrap();
         let target = f.dir.path().join("dotfiles");
         fs::write(&target, original(id)).unwrap();
-        symlink(&target, &f.path).unwrap();
+        if let Err(error) = symlink(&target, &f.path) {
+            if error.kind() == io::ErrorKind::PermissionDenied {
+                return;
+            }
+            panic!("{error}");
+        }
         let report = f.install(id, &DEFAULT).unwrap();
         assert_eq!(report.config_path, f.path);
         let resolved = target.canonicalize().unwrap();
@@ -735,6 +747,7 @@ fn supports_overrides_path_binaries_and_mac_app_bundles() {
         let executable = bin.join(name);
         fs::write(&executable, "").unwrap();
         assert_eq!(detect(id, &env, &f.cmd), HarnessStatus::NotDetected);
+        #[cfg(unix)]
         fs::set_permissions(executable, fs::Permissions::from_mode(0o700)).unwrap();
         assert!(matches!(
             detect(id, &env, &f.cmd),
@@ -825,6 +838,7 @@ fn antigravity_prefers_the_current_file_for_agy_and_preserves_existing_legacy_co
     let bin = f.dir.path().join("bin");
     fs::create_dir(&bin).unwrap();
     fs::write(bin.join("agy"), "").unwrap();
+    #[cfg(unix)]
     fs::set_permissions(bin.join("agy"), fs::Permissions::from_mode(0o700)).unwrap();
     f.env.path_dirs.push(bin);
     assert_eq!(f.install(id, &DEFAULT).unwrap().config_path, f.path);
@@ -844,12 +858,13 @@ fn cursor_detects_the_official_agent_alias_without_accepting_an_unrelated_agent(
     f.env.path_dirs.push(bin.clone());
     let alias = bin.join("agent");
     fs::write(&alias, "").unwrap();
+    #[cfg(unix)]
     fs::set_permissions(&alias, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(detect(id, &f.env, &f.cmd), HarnessStatus::NotDetected);
 
     let target = versions.join("cursor-agent");
     fs::rename(&alias, &target).unwrap();
-    symlink(target, alias).unwrap();
+    symlink(&target, &alias).unwrap();
     assert!(matches!(
         detect(id, &f.env, &f.cmd),
         HarnessStatus::Detected { .. }
@@ -882,5 +897,34 @@ fn codex_preserves_other_records_with_crlf_and_no_final_newline() {
         assert!(updated.contains(&format!("[mcp_servers.vela]{newline}")));
         f.uninstall(id, &DEFAULT).unwrap();
         assert_eq!(fs::read_to_string(&f.path).unwrap(), original);
+    }
+}
+
+#[test]
+fn windows_paths_and_command_extensions() {
+    let f = Fixture::new(HarnessId::Codex);
+    let mut env = HarnessEnv::isolated(f.env.home.clone(), TargetOs::Windows);
+    let bin = f.dir.path().join("windows-bin");
+    fs::create_dir(&bin).unwrap();
+    env.path_dirs.push(bin.clone());
+    for (id, name, relative) in [
+        (HarnessId::ClaudeCode, "claude.CMD", ".claude.json"),
+        (HarnessId::Codex, "codex.exe", ".codex/config.toml"),
+        (HarnessId::Cursor, "cursor.cmd", ".cursor/mcp.json"),
+        (
+            HarnessId::OpenCode,
+            "opencode.EXE",
+            ".config/opencode/opencode.json",
+        ),
+        (
+            HarnessId::Antigravity,
+            "agy.cmd",
+            ".gemini/config/mcp_config.json",
+        ),
+    ] {
+        fs::write(bin.join(name), "").unwrap();
+        let config = env.config(id);
+        assert!(config.detected, "{id:?}");
+        assert_eq!(config.path, env.home.join(relative));
     }
 }

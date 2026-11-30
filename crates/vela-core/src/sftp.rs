@@ -10,7 +10,6 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-#[cfg(unix)]
 use std::path::PathBuf;
 
 use futures_lite::StreamExt;
@@ -22,13 +21,11 @@ use tokio::{
     task::JoinSet,
     time::timeout,
 };
-#[cfg(unix)]
 use tokio::{
     io::{self as tokio_io, AsyncRead, AsyncReadExt, AsyncWrite},
     process::Command,
 };
 
-#[cfg(unix)]
 use crate::ssh::ConnectionSpec;
 use crate::{
     Error,
@@ -308,19 +305,27 @@ pub(crate) async fn remove_dir(sftp: &Sftp, path: &Path) -> Result<(), Error> {
     Err(error.into())
 }
 
-#[cfg(unix)]
 pub(crate) async fn rename_exclusive(
     sftp: &Sftp,
     spec: &ConnectionSpec,
     control_dir: &Path,
     from: PathBuf,
     to: PathBuf,
+    #[cfg(windows)] channels: &crate::askpass::Channels,
 ) -> Result<(), Error> {
     crate::transfer::ensure_remote_free(sftp, &to).await?;
     // The library picks the overwriting POSIX extension whenever advertised.
     // Open a channel that negotiates plain SFTP v3 for this operation only.
     let result = if sftp.support_posix_rename() {
-        rename_v3(spec, control_dir, &from, &to).await
+        rename_v3(
+            spec,
+            control_dir,
+            &from,
+            &to,
+            #[cfg(windows)]
+            channels,
+        )
+        .await
     } else {
         sftp.fs()
             .rename(remote(&from), remote(&to))
@@ -339,21 +344,31 @@ pub(crate) async fn rename_exclusive(
     result
 }
 
-#[cfg(unix)]
 async fn rename_v3(
     spec: &ConnectionSpec,
     control_dir: &Path,
     from: &Path,
     to: &Path,
+    #[cfg(windows)] channels: &crate::askpass::Channels,
 ) -> Result<(), Error> {
-    let mut process = Process::spawn(
-        Command::new(ssh::ssh_program())
-            .arg("-s")
-            .args(spec.exec_command(control_dir, "sftp"))
-            .kill_on_drop(true)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped()),
-    )?;
+    let mut command = Command::new(ssh::ssh_program());
+    command
+        .arg("-s")
+        .args(spec.exec_command(control_dir, "sftp"))
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    for key in crate::ssh::ASKPASS_ENV {
+        command.env_remove(key);
+    }
+    #[cfg(unix)]
+    command.env_remove("SSH_AUTH_SOCK");
+    #[cfg(windows)]
+    {
+        command.creation_flags(crate::platform::CREATE_NO_WINDOW);
+        command.envs(channels.env_cached_only()?);
+    }
+    let mut process = Process::spawn(&mut command)?;
     let stdin = process.child.stdin.take().expect("piped stdin");
     let stdout = process.child.stdout.take().expect("piped stdout");
     let (reader, mut writer) = tokio_io::simplex(4096);
@@ -382,7 +397,6 @@ async fn rename_v3(
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "SFTP rename timed out"))?
 }
 
-#[cfg(unix)]
 async fn relay_without_extensions(
     mut server: impl AsyncRead + Unpin,
     mut client: impl AsyncWrite + Unpin,

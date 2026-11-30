@@ -17,7 +17,7 @@ pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// A directory builder whose directories only the owner can enter on Unix.
 #[cfg(unix)]
-pub(crate) fn private_dir_builder() -> DirBuilder {
+pub fn private_dir_builder() -> DirBuilder {
     let mut builder = DirBuilder::new();
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder
@@ -25,12 +25,12 @@ pub(crate) fn private_dir_builder() -> DirBuilder {
 
 /// A directory builder. New folders inherit the profile's per-user ACL.
 #[cfg(windows)]
-pub(crate) fn private_dir_builder() -> DirBuilder {
+pub fn private_dir_builder() -> DirBuilder {
     DirBuilder::new()
 }
 
 /// Creation mode for a new file on Unix. Windows inherits the parent's ACL.
-pub(crate) fn create_mode(options: &mut OpenOptions, mode: u32) -> &mut OpenOptions {
+pub fn create_mode(options: &mut OpenOptions, mode: u32) -> &mut OpenOptions {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(options, mode);
     #[cfg(windows)]
@@ -40,7 +40,7 @@ pub(crate) fn create_mode(options: &mut OpenOptions, mode: u32) -> &mut OpenOpti
 
 /// Opens a symbolic link itself instead of its target. Unix fails with
 /// `ELOOP`; Windows opens the reparse point, which then isn't a regular file.
-pub(crate) fn no_follow(options: &mut OpenOptions) -> &mut OpenOptions {
+pub fn no_follow(options: &mut OpenOptions) -> &mut OpenOptions {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(options, libc::O_NOFOLLOW);
     #[cfg(windows)]
@@ -66,7 +66,7 @@ pub fn set_mode(path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
 }
 
 /// Applies POSIX permission bits to an open file on Unix.
-pub(crate) fn set_file_mode(file: &File, mode: u32) -> io::Result<()> {
+pub fn set_file_mode(file: &File, mode: u32) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -94,7 +94,7 @@ pub fn mode(metadata: &Metadata) -> Option<u32> {
 
 /// Creates `link` pointing at `target`. Windows needs to know whether the
 /// target is a folder, and may refuse without Developer Mode or elevation.
-pub(crate) fn symlink(target: &Path, link: &Path) -> io::Result<()> {
+pub fn symlink(target: &Path, link: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(target, link)

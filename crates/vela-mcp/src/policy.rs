@@ -336,7 +336,7 @@ impl Default for EvalContext {
             server_connected: true,
             vela_gui_open: true,
             open_in_edits_dirty: false,
-            home_dir: std::env::var_os("HOME").map(PathBuf::from),
+            home_dir: std::env::home_dir(),
             vela_config_dir: None,
             now: SystemTime::now(),
         }
@@ -768,7 +768,7 @@ impl PolicyEngine {
     /// muestre la decisión del perfil y no el bloqueo global de arranque.
     pub fn simulate(&self, profile_or_server: &str, input: &str) -> PolicyDecision {
         let context = EvalContext {
-            home_dir: std::env::var_os("HOME").map(PathBuf::from),
+            home_dir: std::env::home_dir(),
             ..EvalContext::default()
         };
         let is_server = self.config.servers.contains_key(profile_or_server);

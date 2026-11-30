@@ -319,15 +319,10 @@ impl ConfigSnapshot {
         }
 
         fs::create_dir_all(dir)?;
-        let directory = fs::File::open(dir)?;
+        let directory = crate::harness::fsx::lock_directory(dir, ".mcp.toml.lock")?;
         directory.lock()?;
         let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            temp.as_file()
-                .set_permissions(fs::Permissions::from_mode(0o600))?;
-        }
+        vela_core::platform::set_file_mode(temp.as_file(), 0o600)?;
         temp.write_all(text.as_bytes())?;
         temp.as_file().sync_all()?;
         if read(dir)? != self.source {
@@ -337,6 +332,7 @@ impl ConfigSnapshot {
             ));
         }
         temp.persist(dir.join(CONFIG_FILE_NAME))?;
+        #[cfg(unix)]
         directory.sync_all()?;
         Ok(Self {
             config,

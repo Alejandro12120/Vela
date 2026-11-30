@@ -199,6 +199,26 @@ impl ConnectionSpec {
 }
 
 impl ConnectionSpec {
+    #[cfg(windows)]
+    pub fn exec_command(&self, control_dir: &Path, remote_command: &str) -> Vec<OsString> {
+        let mut options = vec![
+            "-o",
+            "ForwardAgent=no",
+            "-o",
+            "ClearAllForwardings=yes",
+            "-o",
+            "StrictHostKeyChecking=yes",
+            "-T",
+        ];
+        if matches!(
+            askpass::AuthContext::from(&self.auth),
+            askpass::AuthContext::Agent
+        ) {
+            options.extend(["-o", "BatchMode=yes"]);
+        }
+        self.argv(control_dir, &options, &[remote_command])
+    }
+
     /// Arguments for an interactive `ssh` that rides on the session's master
     /// connection through the same `ControlPath` as the SFTP channel, so it
     /// needs no new authentication. `remote_command` runs in a terminal.
@@ -494,7 +514,7 @@ pub fn bitwarden_agent_sockets() -> Vec<PathBuf> {
     if available { vec![pipe] } else { Vec::new() }
 }
 
-const ASKPASS_ENV: &[&str] = &[
+pub(crate) const ASKPASS_ENV: &[&str] = &[
     "SSH_ASKPASS",
     "SSH_ASKPASS_REQUIRE",
     "SSH_ASKPASS_PROMPT",
@@ -527,8 +547,12 @@ pub(crate) fn command(
 /// `ssh` process for a non-interactive command reusing an existing master.
 /// The local agent is removed from the environment too: with `ForwardAgent=no`
 /// the remote must never receive `SSH_AUTH_SOCK`.
-#[cfg(unix)]
-pub(crate) fn exec_process(spec: &ConnectionSpec, control_dir: &Path, remote: &str) -> Command {
+pub(crate) fn exec_process(
+    spec: &ConnectionSpec,
+    control_dir: &Path,
+    remote: &str,
+    #[cfg(windows)] channels: &askpass::Channels,
+) -> io::Result<Command> {
     let mut cmd = Command::new(ssh_program());
     cmd.args(spec.exec_command(control_dir, remote))
         .stdin(Stdio::null())
@@ -536,12 +560,18 @@ pub(crate) fn exec_process(spec: &ConnectionSpec, control_dir: &Path, remote: &s
         .stderr(Stdio::piped())
         .env("LC_ALL", "C")
         .env_remove("SSH_ASKPASS_PROMPT")
-        .env_remove("SSH_AUTH_SOCK")
         .kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.env_remove("SSH_AUTH_SOCK");
     for key in ASKPASS_ENV {
         cmd.env_remove(key);
     }
-    cmd
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(crate::platform::CREATE_NO_WINDOW);
+        cmd.envs(channels.env_cached_only()?);
+    }
+    Ok(cmd)
 }
 
 pub(crate) async fn identities(spec: &ConnectionSpec) -> Result<Vec<PathBuf>, Error> {
@@ -1439,6 +1469,35 @@ mod tests {
     fn control_path_maximum_counts_bytes() {
         assert!(check_control_path(Path::new(&format!("/a{}", "ñ".repeat(20)))).is_ok());
         assert!(check_control_path(Path::new(&format!("/a{}b", "ñ".repeat(20)))).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn exec_command_is_noninteractive_and_disables_forwarding() {
+        let mut spec = ConnectionSpec::new(
+            "host".into(),
+            22,
+            "user".into(),
+            Auth::Agent {
+                identity_pub: "identity.pub".into(),
+                agent_socket: None,
+            },
+        );
+        for password in [false, true] {
+            if password {
+                spec.auth = Auth::Password;
+            }
+            let args = spec.exec_command(Path::new(r"C:\temp"), "pwd");
+            for required in [
+                "ForwardAgent=no",
+                "ClearAllForwardings=yes",
+                "StrictHostKeyChecking=yes",
+                "-T",
+            ] {
+                assert!(args.iter().any(|arg| arg == required));
+            }
+            assert_eq!(args.iter().any(|arg| arg == "BatchMode=yes"), !password);
+        }
     }
 
     #[cfg(unix)]

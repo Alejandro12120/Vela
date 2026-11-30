@@ -1521,7 +1521,13 @@ fn out_of_scope_warning_explains_an_empty_folder_scope() {
         "No allowed folders on this server"
     );
     assert_eq!(
-        warning_label(&warning(check_local_path(local_path, None, None, None, &[]))),
+        warning_label(&warning(check_local_path(
+            local_path,
+            None,
+            None,
+            None,
+            &[]
+        ))),
         "No allowed local folders"
     );
     assert_eq!(

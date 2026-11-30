@@ -24,7 +24,7 @@ Vela puts a dual-pane SFTP file manager and an SSH terminal in one native binary
 - **System OpenSSH transport.** Vela reads `~/.ssh/config` and uses its `ProxyJump` and `known_hosts` settings. It keeps one `ControlMaster` connection per server, so OpenSSH asks for a password, passphrase, or agent approval once per session.
 - **Bitwarden SSH agent and password auth.** The server form lists keys from your Bitwarden SSH agent and passes `IdentitiesOnly=yes` with the chosen public key, so extra keys do not exhaust authentication attempts. Password authentication prompts at connection time and never writes passwords to disk.
 - **Remote editing with upload on save.** Double-clicking a remote text file downloads a working copy and opens it in your editor, such as VS Code, Cursor, Zed, Sublime Text, or the OS default. When you save, Vela checks the remote file for conflicts and overwrites it in place, so the remote inode, owner, and permissions stay the same.
-- **Integrated SSH terminal.** Each session has a full-window terminal built on `alacritty_terminal` and GPUI. Settings → Terminal lets you choose an external terminal, import font and color settings, and reload the configuration. Open the active SSH session or run a remote script in a new tab or window of your chosen terminal. See [Terminal settings](docs/TERMINALS.md).
+- **Integrated SSH terminal.** Each connected server keeps its own SSH terminal tabs, built on `alacritty_terminal` and GPUI. A single tab fills the body; additional tabs show a compact strip with shell titles. Use + to open a terminal in the remote pane’s current directory. Settings → Terminal lets you choose an external terminal, import font and color settings, and reload the configuration. Open the active SSH session or run a remote script in a new tab or window of your chosen terminal. See [Terminal settings](docs/TERMINALS.md).
 - **Desktop integration.** On macOS, you can drag files to and from Finder and copy or paste remote files with Finder. Deleting local files moves them to the macOS Trash, or to the freedesktop Trash on Linux.
 - **Themes and translucency.** Vela has six built-in themes, separate light and dark theme choices, a live color editor with contrast checks, and optional frosted glass.
 
@@ -130,6 +130,8 @@ Hover over the operation in an MCP approval to read the full paths or command. T
 | Open the source selector from the left pane | `⌥L` | `Alt+L` |
 | Rename selected item | `Enter` | `Enter` |
 | Delete selected item | `⌘⌫` | `Delete` |
+| New / close terminal tab | `⌘T`, `⌘W` | `Ctrl+Shift+T`, `Ctrl+Shift+W` |
+| Next / previous terminal tab | `Ctrl+Tab`, `Ctrl+Shift+Tab` or `⌘⇧]`, `⌘⇧[` | `Ctrl+Tab`, `Ctrl+Shift+Tab` or `Ctrl+PageDown`, `Ctrl+PageUp` |
 | Terminal copy, paste, and select all | `⌘C`, `⌘V`, `⌘A` | `Ctrl+Shift+C`, `Ctrl+Shift+V`, `Ctrl+Shift+A` |
 | Terminal font size grow, shrink, and reset | `⌘+`, `⌘-`, `⌘0` | `Ctrl+Shift++`, `Ctrl+Shift+-`, `Ctrl+Shift+0` |
 

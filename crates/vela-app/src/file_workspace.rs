@@ -61,7 +61,7 @@ impl SessionHeaderLayout {
         agents: Option<Pixels>,
         mcp_label: Pixels,
         edits: Pixels,
-        terminal: Option<Pixels>,
+        terminal: (Option<Pixels>, bool),
         disconnect: Pixels,
     ) -> Self {
         // Header padding and the two gaps between the three action groups.
@@ -70,8 +70,12 @@ impl SessionHeaderLayout {
         if let Some(agents) = agents {
             actions += agents + px(4.);
         }
+        let (terminal, show_new_terminal) = terminal;
         if let Some(terminal) = terminal {
             actions += terminal + px(4.);
+        }
+        if show_new_terminal {
+            actions += ICON_BUTTON_WIDTH + px(4.);
         }
         let compact = pane_width < px(708.)
             || (agents.is_some() && available < identity_width + px(4.) + actions);
@@ -152,6 +156,9 @@ pub fn session_action_button(
 pub struct Panes {
     pub view: SessionView,
     pub terminal: Option<Entity<TerminalView>>,
+    pub terminals: Vec<Entity<TerminalView>>,
+    pub next_terminal: usize,
+    pub terminal_scroll: gpui::ScrollHandle,
     pub switched: Option<Instant>,
     local: Entity<Pane>,
     left_server: Option<(String, Entity<Pane>)>,
@@ -275,6 +282,9 @@ impl Panes {
         Self {
             view: SessionView::Files,
             terminal: None,
+            terminals: Vec::new(),
+            next_terminal: 1,
+            terminal_scroll: gpui::ScrollHandle::new(),
             switched: None,
             local,
             left_server: None,
@@ -429,13 +439,14 @@ impl Panes {
             impl IntoElement,
             Option<AnyElement>,
             SessionHeaderLayout,
+            Option<AnyElement>,
         ),
         theme: Theme,
         action_groups: (impl IntoElement, impl IntoElement),
         edit_status: impl IntoElement,
         disconnect: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Stateful<Div> {
-        let (sidebar_button, view_switch, external_terminal_button, layout) = controls;
+        let (sidebar_button, view_switch, external_terminal_button, layout, tab_strip) = controls;
         let (mcp_header, edit_header) = action_groups;
         let identity = div()
             .flex_1()
@@ -509,6 +520,7 @@ impl Panes {
                     .child(identity)
                     .child(actions),
             )
+            .children(tab_strip)
             .child(self.body(theme))
             .child(edit_status)
             .child(self.transfers.clone())
@@ -562,13 +574,45 @@ mod tests {
                 agents,
                 px(96.),
                 px(83.),
-                terminal,
+                (terminal, terminal.is_some()),
                 px(98.),
             )
         };
         assert!(!layout(None, Some(px(110.))).compact);
         assert!(!layout(Some(px(99.)), None).compact);
         assert!(layout(Some(px(99.)), Some(px(110.))).compact);
+    }
+
+    #[test]
+    fn header_reserves_new_terminal_width_only_for_single_tab() {
+        let layout = |show_new_terminal| {
+            SessionHeaderLayout::new(
+                px(840.),
+                px(380.),
+                None,
+                px(96.),
+                px(83.),
+                (Some(px(110.)), show_new_terminal),
+                px(98.),
+            )
+        };
+        // At this width the extra 26 px button and 4 px gap force labels
+        // to collapse when Agents are present.
+        let narrow = |show_new_terminal| {
+            SessionHeaderLayout::new(
+                px(565.),
+                px(380.),
+                Some(px(130.)),
+                px(60.),
+                px(83.),
+                (Some(px(110.)), show_new_terminal),
+                px(98.),
+            )
+        };
+        assert!(!layout(false).terminal_icon_only);
+        assert!(!layout(true).terminal_icon_only);
+        assert!(!narrow(false).terminal_icon_only);
+        assert!(narrow(true).terminal_icon_only);
     }
 
     #[test]
@@ -580,16 +624,16 @@ mod tests {
                 Some(px(130.)),
                 mcp_label,
                 px(83.),
-                Some(px(110.)),
+                (Some(px(110.)), true),
                 px(98.),
             )
         };
-        let ample = layout(640., MCP_LABEL_MAX);
+        let ample = layout(680., MCP_LABEL_MAX);
         assert!(ample.compact);
         assert!(!ample.terminal_icon_only);
         assert!(!ample.disconnect_icon_only);
 
-        let narrow = layout(504., px(60.));
+        let narrow = layout(550., px(60.));
         assert!(narrow.terminal_icon_only);
         assert!(!narrow.disconnect_icon_only);
         assert_eq!(narrow.mcp_label_max, MCP_LABEL_MAX);
@@ -597,6 +641,6 @@ mod tests {
         let minimum = layout(408., MCP_LABEL_MAX);
         assert!(minimum.terminal_icon_only);
         assert!(minimum.disconnect_icon_only);
-        assert_eq!(minimum.mcp_label_max, px(63.));
+        assert_eq!(minimum.mcp_label_max, px(33.));
     }
 }

@@ -639,10 +639,10 @@ impl Workspace {
                     return;
                 }
                 for connection in workspace.connections.values() {
-                    if let super::Connection::Connected { panes, .. } = connection
-                        && let Some(view) = &panes.terminal
-                    {
-                        view.update(cx, |view, cx| view.reload(settings.clone(), window, cx));
+                    if let super::Connection::Connected { panes, .. } = connection {
+                        for view in &panes.terminals {
+                            view.update(cx, |view, cx| view.reload(settings.clone(), window, cx));
+                        }
                     }
                 }
                 crate::terminal::view::cache_resolved_family(&settings, cx);

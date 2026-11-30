@@ -4,7 +4,7 @@ use vela_core::{run_script_command, shell_quote, terminal_start_command};
 use crate::{
     file_workspace::{Panes, SessionView},
     pane::RunRemote,
-    terminal::view::{Restart, RunTarget, TerminalView},
+    terminal::view::{Restart, RunTarget, TabChanged, TerminalView},
 };
 
 use super::{Connection, Context, Window, Workspace};
@@ -92,7 +92,8 @@ impl Workspace {
             },
         )
         .detach();
-        cx.observe(&terminal, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&terminal, |_, _, _: &TabChanged, cx| cx.notify())
+            .detach();
         panes.terminals.push(terminal.clone());
         // Newly inserted tabs have no measured child bounds yet. Seed the
         // offset; GPUI clamps it to the strip's actual scroll range.
@@ -105,6 +106,9 @@ impl Workspace {
     }
 
     pub(super) fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_page.is_open() || self.dialog.is_some() || self.quitting {
+            return;
+        }
         let Some(id) = self.selected.clone() else {
             return;
         };
@@ -174,6 +178,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.settings_page.is_open() || self.dialog.is_some() || self.quitting {
+            return;
+        }
         let Some(id) = &self.selected else { return };
         let Some(Connection::Connected { panes, .. }) = self.connections.get_mut(id) else {
             return;
@@ -209,17 +216,14 @@ impl Workspace {
             return None;
         }
         let mut strip = div()
-            .id("terminal-tabs")
+            .id("terminal-tabs-scroll")
+            .flex_1()
             .h(px(30.))
-            .flex_none()
             .min_w_0()
             .flex()
             .items_center()
             .overflow_x_scroll()
-            .track_scroll(&panes.terminal_scroll)
-            .border_b_1()
-            .border_color(theme.border)
-            .bg(theme.chrome(theme.panel));
+            .track_scroll(&panes.terminal_scroll);
         for tab in &panes.terminals {
             let active = panes.terminal.as_ref() == Some(tab);
             let server = id.to_owned();
@@ -294,7 +298,17 @@ impl Workspace {
             );
         }
         Some(
-            strip
+            div()
+                .id("terminal-tabs")
+                .h(px(30.))
+                .flex_none()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .border_b_1()
+                .border_color(theme.border)
+                .bg(theme.chrome(theme.panel))
+                .child(strip)
                 .child(small_icon_button(
                     "add-terminal-tab",
                     "New Terminal",

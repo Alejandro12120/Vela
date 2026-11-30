@@ -61,7 +61,7 @@ impl SessionHeaderLayout {
         agents: Option<Pixels>,
         mcp_label: Pixels,
         edits: Pixels,
-        terminal: Option<Pixels>,
+        terminal: (Option<Pixels>, bool),
         disconnect: Pixels,
     ) -> Self {
         // Header padding and the two gaps between the three action groups.
@@ -70,8 +70,12 @@ impl SessionHeaderLayout {
         if let Some(agents) = agents {
             actions += agents + px(4.);
         }
+        let (terminal, show_new_terminal) = terminal;
         if let Some(terminal) = terminal {
-            actions += terminal + px(34.);
+            actions += terminal + px(4.);
+        }
+        if show_new_terminal {
+            actions += ICON_BUTTON_WIDTH + px(4.);
         }
         let compact = pane_width < px(708.)
             || (agents.is_some() && available < identity_width + px(4.) + actions);
@@ -570,13 +574,45 @@ mod tests {
                 agents,
                 px(96.),
                 px(83.),
-                terminal,
+                (terminal, terminal.is_some()),
                 px(98.),
             )
         };
         assert!(!layout(None, Some(px(110.))).compact);
         assert!(!layout(Some(px(99.)), None).compact);
         assert!(layout(Some(px(99.)), Some(px(110.))).compact);
+    }
+
+    #[test]
+    fn header_reserves_new_terminal_width_only_for_single_tab() {
+        let layout = |show_new_terminal| {
+            SessionHeaderLayout::new(
+                px(840.),
+                px(380.),
+                None,
+                px(96.),
+                px(83.),
+                (Some(px(110.)), show_new_terminal),
+                px(98.),
+            )
+        };
+        // At this width the extra 26 px button and 4 px gap force labels
+        // to collapse when Agents are present.
+        let narrow = |show_new_terminal| {
+            SessionHeaderLayout::new(
+                px(565.),
+                px(380.),
+                Some(px(130.)),
+                px(60.),
+                px(83.),
+                (Some(px(110.)), show_new_terminal),
+                px(98.),
+            )
+        };
+        assert!(!layout(false).terminal_icon_only);
+        assert!(!layout(true).terminal_icon_only);
+        assert!(!narrow(false).terminal_icon_only);
+        assert!(narrow(true).terminal_icon_only);
     }
 
     #[test]
@@ -588,7 +624,7 @@ mod tests {
                 Some(px(130.)),
                 mcp_label,
                 px(83.),
-                Some(px(110.)),
+                (Some(px(110.)), true),
                 px(98.),
             )
         };

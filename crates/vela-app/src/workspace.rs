@@ -2249,13 +2249,18 @@ impl Workspace {
             } else {
                 px(0.)
             };
+            let show_new_terminal =
+                panes.view == SessionView::Terminal && panes.terminals.len() == 1;
             let layout = SessionHeaderLayout::new(
                 window.viewport_size().width - sidebar_width,
                 session_identity_width(window),
                 agents_width,
                 header_text_width(window, &mcp_status.button_label(), 13.).min(MCP_LABEL_MAX),
                 button_width("Edits") + edits_badge_width,
-                terminal_label.as_deref().map(button_width),
+                (
+                    terminal_label.as_deref().map(button_width),
+                    show_new_terminal,
+                ),
                 button_width("Disconnect"),
             );
             let mcp_header = self.mcp_action_group(
@@ -2282,14 +2287,23 @@ impl Workspace {
                         div()
                             .flex()
                             .gap_1()
-                            .child(crate::components::button::small_icon_button(
-                                "new-terminal",
-                                "New Terminal",
-                                IconName::Plus,
-                                crate::components::button::Variant::Secondary,
-                                theme,
-                                cx.listener(|this, _, window, cx| this.new_terminal(window, cx)),
-                            ))
+                            .when(show_new_terminal, |group| {
+                                group.child(
+                                    crate::components::button::icon_button(
+                                        "new-terminal",
+                                        "New Terminal",
+                                        IconName::Plus,
+                                        crate::components::button::Variant::Secondary,
+                                        theme,
+                                        cx.listener(|this, _, window, cx| {
+                                            this.new_terminal(window, cx)
+                                        }),
+                                    )
+                                    .h(px(26.))
+                                    .w(px(26.))
+                                    .px_0(),
+                                )
+                            })
                             .child(session_action_button(
                                 "open-external-terminal",
                                 IconName::ExternalLink,
@@ -2954,6 +2968,9 @@ impl Render for Workspace {
                 cx.listener(|this, _: &NewTerminal, window, cx| this.new_terminal(window, cx)),
             )
             .on_action(cx.listener(|this, _: &CloseTerminal, window, cx| {
+                if this.settings_page.is_open() || this.dialog.is_some() || this.quitting {
+                    return;
+                }
                 if let Some(id) = this.selected.clone()
                     && let Some(Connection::Connected { panes, .. }) = this.connections.get(&id)
                     && panes.view == SessionView::Terminal

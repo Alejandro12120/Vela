@@ -102,6 +102,7 @@ pub enum RunTarget {
 pub struct TerminalView {
     pub number: usize,
     title: Option<String>,
+    tab_state: (Option<String>, bool),
     lifecycle: Option<Task<()>>,
     pub(super) terminal: Option<Terminal>,
     pub(super) settings: ImportedConfig,
@@ -132,6 +133,9 @@ pub struct TerminalView {
     last_report: Option<CellPoint>,
 }
 
+pub struct TabChanged;
+
+impl EventEmitter<TabChanged> for TerminalView {}
 impl EventEmitter<Restart> for TerminalView {}
 impl EventEmitter<Exited> for TerminalView {}
 
@@ -152,6 +156,7 @@ impl TerminalView {
         let mut view = Self {
             number: 1,
             title: None,
+            tab_state: (None, false),
             lifecycle: None,
             terminal: None,
             settings: config.clone(),
@@ -236,6 +241,19 @@ impl TerminalView {
         }
     }
 
+    // Cache the displayed state: the PTY's ended flag changes off-thread,
+    // before the lifecycle callback can compare it with its previous value.
+    fn notify_tab_changed(&mut self, cx: &mut Context<Self>) {
+        let state = (
+            self.title.clone().filter(|title| !title.trim().is_empty()),
+            self.failed(),
+        );
+        if self.tab_state != state {
+            self.tab_state = state;
+            cx.emit(TabChanged);
+        }
+    }
+
     pub fn external_launch_error(&mut self, error: String, cx: &mut Context<Self>) {
         self.external_launch_error = Some(error);
         cx.notify();
@@ -248,7 +266,9 @@ impl TerminalView {
         self.title = None;
         self.redraw.take();
         self.shaped.borrow_mut().clear();
-        self.drop_terminal(cx)
+        let cleanup = self.drop_terminal(cx);
+        self.notify_tab_changed(cx);
+        cleanup
     }
 
     fn drop_terminal(&mut self, cx: &App) -> Option<Task<()>> {
@@ -320,6 +340,7 @@ impl TerminalView {
             self.set_palette(Theme::current(window, cx).terminal, self.color_source);
         }
         self.ready_to_spawn = Some(command);
+        self.notify_tab_changed(cx);
         cx.notify();
     }
 
@@ -388,6 +409,7 @@ impl TerminalView {
                     }
                     Err(error) => view.error = Some(error.to_string()),
                 }
+                view.notify_tab_changed(cx);
                 if view.selected && window.is_window_active() {
                     cx.notify();
                 }
@@ -414,12 +436,14 @@ impl TerminalView {
                         view.title = title;
                         cx.notify();
                     }
-                    if terminal.ended() {
-                        if terminal
-                            .listener
-                            .clean_exit
-                            .load(std::sync::atomic::Ordering::Acquire)
-                        {
+                    let ended = terminal.ended();
+                    let clean_exit = terminal
+                        .listener
+                        .clean_exit
+                        .load(std::sync::atomic::Ordering::Acquire);
+                    view.notify_tab_changed(cx);
+                    if ended {
+                        if clean_exit {
                             cx.emit(Exited);
                         }
                         cx.notify();
@@ -1012,6 +1036,68 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn tab_changes_ignore_output_and_redraw_but_report_titles_exit_and_spawn_error(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, terminal, _, cx) = open(cx);
+        let changes = Rc::new(std::cell::Cell::new(0));
+        terminal.update_in(cx, |view, window, cx| {
+            let changes = changes.clone();
+            cx.subscribe(&terminal, move |_, _, _: &TabChanged, _| {
+                changes.set(changes.get() + 1);
+            })
+            .detach();
+            let lifecycle = view.terminal.as_ref().unwrap().listener.lifecycle.clone();
+            view.watch_lifecycle(lifecycle, window, cx);
+        });
+        cx.run_until_parked();
+        terminal.update(cx, |view, cx| {
+            let child = view.terminal.as_ref().unwrap();
+            let mut parser: alacritty_terminal::vte::ansi::Processor =
+                alacritty_terminal::vte::ansi::Processor::new();
+            parser.advance(&mut *child.grid.lock(), b"ordinary PTY output\r\n");
+            child
+                .listener
+                .send_event(alacritty_terminal::event::Event::Wakeup);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(changes.get(), 0);
+        for (title, expected) in [("build", 1), ("build", 1), ("", 2)] {
+            terminal.update(cx, |view, _| {
+                view.terminal
+                    .as_ref()
+                    .unwrap()
+                    .listener
+                    .send_event(alacritty_terminal::event::Event::Title(title.into()));
+            });
+            cx.run_until_parked();
+            assert_eq!(changes.get(), expected);
+        }
+        terminal.update(cx, |view, _| {
+            view.terminal.as_ref().unwrap().listener.finish()
+        });
+        cx.run_until_parked();
+        assert_eq!(changes.get(), 3);
+        terminal.update_in(cx, |view, window, cx| {
+            view.start(
+                vela_core::TerminalCommand {
+                    program: std::env::temp_dir().join("vela-nonexistent-tab-test-program"),
+                    args: Vec::new(),
+                    env: Vec::new(),
+                },
+                window,
+                cx,
+            );
+            view.spawn_measured(GridSize::INITIAL, window, cx);
+        });
+        cx.run_until_parked();
+        // Restart clears the failed indicator, then the spawn failure sets it.
+        assert_eq!(changes.get(), 5);
+        terminal.read_with(cx, |view, _| assert!(view.error.is_some()));
+    }
+
     #[test]
     fn copy_on_select_needs_a_finished_selection_and_a_enabled_setting() {
         assert!(!should_copy(false, Some(true), true));
@@ -1142,8 +1228,14 @@ mod tests {
     fn hidden_clean_exit_emits_close_but_failure_and_spawn_error_stay(cx: &mut TestAppContext) {
         use std::os::unix::process::ExitStatusExt;
         let (_, terminal, _, cx) = open(cx);
+        let changes = Rc::new(std::cell::Cell::new(0));
         let exits = Rc::new(std::cell::Cell::new(0));
         terminal.update(cx, |_, cx| {
+            let changes = changes.clone();
+            cx.subscribe(&terminal, move |_, _, _: &TabChanged, _| {
+                changes.set(changes.get() + 1);
+            })
+            .detach();
             let exits = exits.clone();
             cx.subscribe(&terminal, move |_, _, _: &Exited, _| {
                 exits.set(exits.get() + 1)
@@ -1163,6 +1255,7 @@ mod tests {
             });
             cx.run_until_parked();
             let before = exits.get();
+            let changes_before = changes.get();
             terminal.update(cx, |view, _| {
                 let listener = &view.terminal.as_ref().unwrap().listener;
                 listener.send_event(alacritty_terminal::event::Event::Title(
@@ -1175,6 +1268,8 @@ mod tests {
             });
             cx.run_until_parked();
             assert_eq!(exits.get() - before, usize::from(closes));
+            // Title and ended state may coalesce into one lifecycle callback.
+            assert!(changes.get() > changes_before);
             terminal.read_with(cx, |view, _| assert_eq!(view.label(), "background task"));
         }
         terminal.update(cx, |view, cx| {

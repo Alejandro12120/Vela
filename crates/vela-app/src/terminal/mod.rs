@@ -151,6 +151,9 @@ struct Listener {
     io: Arc<Mutex<PtyReplies>>,
     ended: Arc<AtomicBool>,
     mouse: Arc<MouseSnapshot>,
+    title: Arc<Mutex<Option<String>>>,
+    clean_exit: Arc<AtomicBool>,
+    lifecycle: Arc<Redraw>,
 }
 
 #[derive(Default)]
@@ -163,6 +166,7 @@ struct MouseSnapshot {
 impl Listener {
     fn finish(&self) {
         self.ended.store(true, Ordering::Release);
+        self.lifecycle.change(|state| state.dirty = true);
         self.io.lock().unwrap().sender = None;
         self.redraw.change(|state| state.dirty = true);
     }
@@ -171,6 +175,15 @@ impl Listener {
 impl EventListener for Listener {
     fn send_event(&self, event: Event) {
         match event {
+            Event::Title(title) => {
+                *self.title.lock().unwrap() = Some(title);
+                self.lifecycle.change(|state| state.dirty = true);
+            }
+            Event::ResetTitle => {
+                *self.title.lock().unwrap() = None;
+                self.lifecycle.change(|state| state.dirty = true);
+            }
+            Event::ChildExit(status) => self.clean_exit.store(status.success(), Ordering::Release),
             Event::Wakeup => {
                 self.mouse.dirty.store(true, Ordering::Release);
                 self.redraw.change(|state| state.dirty = true);
@@ -210,11 +223,15 @@ impl Terminal {
                 size: size.window(),
             })),
             ended: Arc::default(),
+            title: Arc::default(),
+            clean_exit: Arc::default(),
+            lifecycle: Arc::default(),
             mouse: Arc::new(MouseSnapshot {
                 dirty: AtomicBool::new(true),
                 ..Default::default()
             }),
         };
+        listener.lifecycle.visible(true);
         let grid = Arc::new(FairMutex::new(Term::new(
             Self::config(settings),
             &size,
@@ -366,6 +383,40 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+
+    #[test]
+    fn osc_titles_and_exit_status_are_tracked_independently() {
+        let terminal = Terminal::new(&ImportedConfig::default(), GridSize::INITIAL);
+        let listener = &terminal.listener;
+        listener.send_event(Event::Title("build — example".into()));
+        assert_eq!(
+            listener.title.lock().unwrap().as_deref(),
+            Some("build — example")
+        );
+        listener.send_event(Event::ResetTitle);
+        assert!(listener.title.lock().unwrap().is_none());
+        assert!(!listener.clean_exit.load(Ordering::Acquire));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clean_and_failed_child_exits_are_distinct_even_when_hidden() {
+        use std::os::unix::process::ExitStatusExt;
+        let terminal = Terminal::new(&ImportedConfig::default(), GridSize::INITIAL);
+        terminal.listener.redraw.visible(false);
+        terminal
+            .listener
+            .send_event(Event::ChildExit(std::process::ExitStatus::from_raw(0)));
+        terminal.listener.finish();
+        assert!(terminal.ended());
+        assert!(terminal.listener.clean_exit.load(Ordering::Acquire));
+        terminal
+            .listener
+            .send_event(Event::ChildExit(std::process::ExitStatus::from_raw(256)));
+        assert!(!terminal.listener.clean_exit.load(Ordering::Acquire));
+        assert!(terminal.listener.lifecycle.drain());
+        assert!(!terminal.listener.redraw.drain());
+    }
 
     #[cfg(unix)]
     #[test]

@@ -71,7 +71,7 @@ impl SessionHeaderLayout {
             actions += agents + px(4.);
         }
         if let Some(terminal) = terminal {
-            actions += terminal + px(4.);
+            actions += terminal + px(34.);
         }
         let compact = pane_width < px(708.)
             || (agents.is_some() && available < identity_width + px(4.) + actions);
@@ -152,6 +152,9 @@ pub fn session_action_button(
 pub struct Panes {
     pub view: SessionView,
     pub terminal: Option<Entity<TerminalView>>,
+    pub terminals: Vec<Entity<TerminalView>>,
+    pub next_terminal: usize,
+    pub terminal_scroll: gpui::ScrollHandle,
     pub switched: Option<Instant>,
     local: Entity<Pane>,
     left_server: Option<(String, Entity<Pane>)>,
@@ -275,6 +278,9 @@ impl Panes {
         Self {
             view: SessionView::Files,
             terminal: None,
+            terminals: Vec::new(),
+            next_terminal: 1,
+            terminal_scroll: gpui::ScrollHandle::new(),
             switched: None,
             local,
             left_server: None,
@@ -429,13 +435,14 @@ impl Panes {
             impl IntoElement,
             Option<AnyElement>,
             SessionHeaderLayout,
+            Option<AnyElement>,
         ),
         theme: Theme,
         action_groups: (impl IntoElement, impl IntoElement),
         edit_status: impl IntoElement,
         disconnect: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Stateful<Div> {
-        let (sidebar_button, view_switch, external_terminal_button, layout) = controls;
+        let (sidebar_button, view_switch, external_terminal_button, layout, tab_strip) = controls;
         let (mcp_header, edit_header) = action_groups;
         let identity = div()
             .flex_1()
@@ -509,6 +516,7 @@ impl Panes {
                     .child(identity)
                     .child(actions),
             )
+            .children(tab_strip)
             .child(self.body(theme))
             .child(edit_status)
             .child(self.transfers.clone())
@@ -584,12 +592,12 @@ mod tests {
                 px(98.),
             )
         };
-        let ample = layout(640., MCP_LABEL_MAX);
+        let ample = layout(680., MCP_LABEL_MAX);
         assert!(ample.compact);
         assert!(!ample.terminal_icon_only);
         assert!(!ample.disconnect_icon_only);
 
-        let narrow = layout(504., px(60.));
+        let narrow = layout(550., px(60.));
         assert!(narrow.terminal_icon_only);
         assert!(!narrow.disconnect_icon_only);
         assert_eq!(narrow.mcp_label_max, MCP_LABEL_MAX);
@@ -597,6 +605,6 @@ mod tests {
         let minimum = layout(408., MCP_LABEL_MAX);
         assert!(minimum.terminal_icon_only);
         assert!(minimum.disconnect_icon_only);
-        assert_eq!(minimum.mcp_label_max, px(63.));
+        assert_eq!(minimum.mcp_label_max, px(33.));
     }
 }

@@ -64,12 +64,34 @@ actions!(
         ToggleSidebar,
         OpenSettings,
         ShowFiles,
-        ShowTerminal
+        ShowTerminal,
+        NewTerminal,
+        CloseTerminal,
+        NextTerminal,
+        PreviousTerminal
     ]
 );
 
 pub fn bind_keys(cx: &mut gpui::App) {
     mcp_view::bind(cx);
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
+        KeyBinding::new("cmd-t", NewTerminal, Some("Terminal")),
+        KeyBinding::new("cmd-w", CloseTerminal, Some("Terminal")),
+        KeyBinding::new("cmd-shift-]", NextTerminal, Some("Terminal")),
+        KeyBinding::new("cmd-shift-[", PreviousTerminal, Some("Terminal")),
+    ]);
+    #[cfg(not(target_os = "macos"))]
+    cx.bind_keys([
+        KeyBinding::new("ctrl-shift-t", NewTerminal, Some("Terminal")),
+        KeyBinding::new("ctrl-shift-w", CloseTerminal, Some("Terminal")),
+        KeyBinding::new("ctrl-pagedown", NextTerminal, Some("Terminal")),
+        KeyBinding::new("ctrl-pageup", PreviousTerminal, Some("Terminal")),
+    ]);
+    cx.bind_keys([
+        KeyBinding::new("ctrl-tab", NextTerminal, Some("Terminal")),
+        KeyBinding::new("ctrl-shift-tab", PreviousTerminal, Some("Terminal")),
+    ]);
     cx.bind_keys([
         crate::keybindings::binding(cx, "secondary-1", ShowFiles, Some("Workspace")),
         crate::keybindings::binding(cx, "secondary-2", ShowTerminal, Some("Workspace")),
@@ -562,11 +584,12 @@ impl Workspace {
         self.prompts.clear();
         let mut terminal_cleanup = Vec::new();
         for connection in self.connections.values() {
-            if let Connection::Connected { panes, .. } = connection
-                && let Some(terminal) = &panes.terminal
-                && let Some(task) = terminal.update(cx, |terminal, cx| terminal.stop(cx))
-            {
-                terminal_cleanup.push(task);
+            if let Connection::Connected { panes, .. } = connection {
+                for terminal in &panes.terminals {
+                    if let Some(task) = terminal.update(cx, |terminal, cx| terminal.stop(cx)) {
+                        terminal_cleanup.push(task);
+                    }
+                }
             }
         }
         self.connections.clear();
@@ -1316,13 +1339,16 @@ impl Workspace {
         });
         Self::wire_remote_pane(panes.remote(), server, window, cx);
         if dev::terminal_view() {
-            let terminal = Self::terminal_for(&mut panes, id, window, cx);
             panes.view = SessionView::Terminal;
-            let command = vela_core::terminal_start_command(
-                &panes.remote().read(cx).directory().to_string_lossy(),
-            );
-            let ssh = session.terminal_command(&command);
-            terminal.update(cx, |terminal, cx| terminal.start(ssh, window, cx));
+            for _ in 0..dev::terminal_tabs() {
+                let terminal = Self::add_terminal(&mut panes, id, window, cx);
+                let command = vela_core::terminal_start_command(
+                    &panes.remote().read(cx).directory().to_string_lossy(),
+                );
+                terminal.update(cx, |terminal, cx| {
+                    terminal.start(session.terminal_command(&command), window, cx)
+                });
+            }
         }
         cx.subscribe_in(
             panes.local(),
@@ -1445,13 +1471,15 @@ impl Workspace {
             return;
         };
         self.update_left_dependents(id, false, window, cx);
-        let terminal_cleanup = panes
-            .terminal
-            .and_then(|terminal| terminal.update(cx, |terminal, cx| terminal.stop(cx)));
+        let terminal_cleanup: Vec<_> = panes
+            .terminals
+            .iter()
+            .filter_map(|terminal| terminal.update(cx, |terminal, cx| terminal.stop(cx)))
+            .collect();
         let id = id.to_owned();
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            if let Some(cleanup) = terminal_cleanup {
+            for cleanup in terminal_cleanup {
                 cleanup.await;
             }
             let result = session.disconnect().await;
@@ -2238,6 +2266,7 @@ impl Workspace {
                 theme,
                 cx,
             );
+            let tab_strip = self.terminal_strip(&id, theme, cx);
             return panes.render(
                 server,
                 (
@@ -2250,19 +2279,31 @@ impl Workspace {
                         }
                     }),
                     terminal_label.map(|label| {
-                        session_action_button(
-                            "open-external-terminal",
-                            IconName::ExternalLink,
-                            label,
-                            layout.terminal_icon_only,
-                            theme,
-                            cx.listener(|this, _, window, cx| {
-                                this.open_in_external_terminal(window, cx)
-                            }),
-                        )
-                        .into_any_element()
+                        div()
+                            .flex()
+                            .gap_1()
+                            .child(crate::components::button::small_icon_button(
+                                "new-terminal",
+                                "New Terminal",
+                                IconName::Plus,
+                                crate::components::button::Variant::Secondary,
+                                theme,
+                                cx.listener(|this, _, window, cx| this.new_terminal(window, cx)),
+                            ))
+                            .child(session_action_button(
+                                "open-external-terminal",
+                                IconName::ExternalLink,
+                                label,
+                                layout.terminal_icon_only,
+                                theme,
+                                cx.listener(|this, _, window, cx| {
+                                    this.open_in_external_terminal(window, cx)
+                                }),
+                            ))
+                            .into_any_element()
                     }),
                     layout,
+                    tab_strip,
                 ),
                 theme,
                 (mcp_header, self.edit_header(edit_count, theme, cx)),
@@ -2722,17 +2763,18 @@ impl Render for Workspace {
             self.finish_reorder(false, cx);
         }
         for (id, connection) in &self.connections {
-            if let Connection::Connected { panes, .. } = connection
-                && let Some(terminal) = &panes.terminal
-            {
-                let visible = !self.quitting
-                    && !self.settings_page.is_open()
-                    && self.selected.as_ref() == Some(id)
-                    && panes.view == SessionView::Terminal;
-                terminal.update(cx, |terminal, _| {
-                    terminal.set_palette(theme.terminal, self.settings.terminal_colors);
-                    terminal.set_selected(visible, window);
-                });
+            if let Connection::Connected { panes, .. } = connection {
+                for terminal in &panes.terminals {
+                    let visible = !self.quitting
+                        && !self.settings_page.is_open()
+                        && self.selected.as_ref() == Some(id)
+                        && panes.view == SessionView::Terminal
+                        && panes.terminal.as_ref() == Some(terminal);
+                    terminal.update(cx, |terminal, _| {
+                        terminal.set_palette(theme.terminal, self.settings.terminal_colors);
+                        terminal.set_selected(visible, window);
+                    });
+                }
             }
         }
         let settings_open = self.settings_page.is_open();
@@ -2907,6 +2949,24 @@ impl Render for Workspace {
             .key_context("Workspace")
             .on_action(cx.listener(|this, _: &ShowFiles, window, cx| {
                 this.switch_session_view(SessionView::Files, window, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &NewTerminal, window, cx| this.new_terminal(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &CloseTerminal, window, cx| {
+                if let Some(id) = this.selected.clone()
+                    && let Some(Connection::Connected { panes, .. }) = this.connections.get(&id)
+                    && panes.view == SessionView::Terminal
+                    && let Some(tab) = panes.terminal.clone()
+                {
+                    this.close_terminal(&id, &tab, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NextTerminal, window, cx| {
+                this.cycle_terminal(true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PreviousTerminal, window, cx| {
+                this.cycle_terminal(false, window, cx)
             }))
             .on_action(cx.listener(|this, _: &ShowTerminal, window, cx| {
                 this.switch_session_view(SessionView::Terminal, window, cx);

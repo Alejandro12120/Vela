@@ -90,7 +90,19 @@ pub(super) struct Marked {
     selection: Range<usize>,
 }
 
+pub struct Exited;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunTarget {
+    Start,
+    Prompt,
+    NewTab,
+}
+
 pub struct TerminalView {
+    pub number: usize,
+    title: Option<String>,
+    lifecycle: Option<Task<()>>,
     pub(super) terminal: Option<Terminal>,
     pub(super) settings: ImportedConfig,
     config: ImportedConfig,
@@ -121,6 +133,7 @@ pub struct TerminalView {
 }
 
 impl EventEmitter<Restart> for TerminalView {}
+impl EventEmitter<Exited> for TerminalView {}
 
 impl TerminalView {
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -137,6 +150,9 @@ impl TerminalView {
             .cloned()
             .unwrap_or_default();
         let mut view = Self {
+            number: 1,
+            title: None,
+            lifecycle: None,
             terminal: None,
             settings: config.clone(),
             config: config.clone(),
@@ -173,6 +189,18 @@ impl TerminalView {
         self.focus.focus(window, cx);
     }
 
+    pub fn label(&self) -> String {
+        self.title
+            .as_ref()
+            .filter(|title| !title.trim().is_empty())
+            .cloned()
+            .unwrap_or_else(|| format!("Terminal {}", self.number))
+    }
+
+    pub fn failed(&self) -> bool {
+        self.error.is_some() || self.terminal.as_ref().is_some_and(Terminal::ended)
+    }
+
     pub fn idle(&self) -> bool {
         self.startup.is_none()
             && self.ready_to_spawn.is_none()
@@ -184,6 +212,16 @@ impl TerminalView {
             || self.ready_to_spawn.is_some()
             || self.terminal.is_some()
             || self.error.is_some()
+    }
+
+    pub fn run_target(&self) -> RunTarget {
+        if self.alternate_screen() {
+            RunTarget::NewTab
+        } else if self.idle() {
+            RunTarget::Start
+        } else {
+            RunTarget::Prompt
+        }
     }
 
     pub fn alternate_screen(&self) -> bool {
@@ -206,6 +244,8 @@ impl TerminalView {
     pub fn stop(&mut self, cx: &mut Context<Self>) -> Option<Task<()>> {
         self.startup.take();
         self.ready_to_spawn.take();
+        self.lifecycle.take();
+        self.title = None;
         self.redraw.take();
         self.shaped.borrow_mut().clear();
         self.drop_terminal(cx)
@@ -248,6 +288,8 @@ impl TerminalView {
         if !self.idle() {
             return;
         }
+        self.lifecycle.take();
+        self.title = None;
         self.redraw.take();
         if let Some(cleanup) = self.drop_terminal(cx) {
             cleanup.detach();
@@ -304,6 +346,8 @@ impl TerminalView {
                 match result {
                     Ok(terminal) => {
                         let signal = terminal.listener.redraw.clone();
+                        let lifecycle = terminal.listener.lifecycle.clone();
+                        view.watch_lifecycle(lifecycle, window, cx);
                         for command in view.pending.drain(..) {
                             terminal.send(command);
                         }
@@ -348,6 +392,47 @@ impl TerminalView {
                     cx.notify();
                 }
             });
+        }));
+    }
+
+    fn watch_lifecycle(
+        &mut self,
+        lifecycle: std::sync::Arc<super::Redraw>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.lifecycle = Some(cx.spawn_in(window, async move |view, cx| {
+            loop {
+                lifecycle.wait().await;
+                lifecycle.drain();
+                let Ok(ended) = view.update_in(cx, |view, _, cx| {
+                    let Some(terminal) = &view.terminal else {
+                        return true;
+                    };
+                    let title = terminal.listener.title.lock().unwrap().clone();
+                    if view.title != title {
+                        view.title = title;
+                        cx.notify();
+                    }
+                    if terminal.ended() {
+                        if terminal
+                            .listener
+                            .clean_exit
+                            .load(std::sync::atomic::Ordering::Acquire)
+                        {
+                            cx.emit(Exited);
+                        }
+                        cx.notify();
+                        return true;
+                    }
+                    false
+                }) else {
+                    break;
+                };
+                if ended {
+                    break;
+                }
+            }
         }));
     }
 
@@ -900,6 +985,7 @@ fn option_as_alt(option: OptionAsAlt, key: &Keystroke) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use alacritty_terminal::event::EventListener;
     use std::{
         sync::{Arc, Mutex},
         time::Duration,
@@ -909,6 +995,22 @@ mod tests {
 
     use super::*;
     use crate::{file_workspace::SessionView, workspace::ShowFiles};
+
+    #[gpui::test]
+    fn tab_label_falls_back_and_spawn_errors_remain_visible(cx: &mut TestAppContext) {
+        let view = cx.new(TerminalView::new);
+        view.update(cx, |view, _| {
+            view.number = 7;
+            assert_eq!(view.label(), "Terminal 7");
+            view.title = Some("remote build".into());
+            assert_eq!(view.label(), "remote build");
+            view.title = Some(String::new());
+            assert_eq!(view.label(), "Terminal 7");
+            view.error = Some("spawn failed".into());
+            assert!(view.failed());
+            assert!(view.started());
+        });
+    }
 
     #[test]
     fn copy_on_select_needs_a_finished_selection_and_a_enabled_setting() {
@@ -924,6 +1026,7 @@ mod tests {
     struct Host {
         terminal: Entity<TerminalView>,
         view: SessionView,
+        tab_actions: Vec<&'static str>,
     }
 
     impl Render for Host {
@@ -932,6 +1035,26 @@ mod tests {
                 .size_full()
                 .flex()
                 .key_context("Workspace")
+                .on_action(
+                    cx.listener(|host, _: &crate::workspace::NewTerminal, _, _| {
+                        host.tab_actions.push("new")
+                    }),
+                )
+                .on_action(
+                    cx.listener(|host, _: &crate::workspace::CloseTerminal, _, _| {
+                        host.tab_actions.push("close")
+                    }),
+                )
+                .on_action(
+                    cx.listener(|host, _: &crate::workspace::NextTerminal, _, _| {
+                        host.tab_actions.push("next")
+                    }),
+                )
+                .on_action(
+                    cx.listener(|host, _: &crate::workspace::PreviousTerminal, _, _| {
+                        host.tab_actions.push("previous")
+                    }),
+                )
                 .on_action(cx.listener(|host, _: &ShowFiles, _, cx| {
                     host.view = SessionView::Files;
                     cx.notify();
@@ -969,12 +1092,101 @@ mod tests {
                 Host {
                     terminal,
                     view: SessionView::Terminal,
+                    tab_actions: Vec::new(),
                 }
             }
         });
         cx.run_until_parked();
         let terminal = host.read_with(cx, |host, _| host.terminal.clone());
         (host, terminal, sink, cx)
+    }
+
+    #[gpui::test]
+    fn running_files_starts_idle_uses_prompt_and_allocates_for_alternate_screen(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, terminal, _, cx) = open(cx);
+        terminal.update(cx, |view, cx| {
+            assert_eq!(view.run_target(), RunTarget::Prompt);
+            view.terminal.as_ref().unwrap().grid.lock().swap_alt();
+            assert_eq!(view.run_target(), RunTarget::NewTab);
+            view.terminal.as_ref().unwrap().grid.lock().swap_alt();
+            assert_eq!(view.run_target(), RunTarget::Prompt);
+            if let Some(cleanup) = view.stop(cx) {
+                cleanup.detach();
+            }
+            assert_eq!(view.run_target(), RunTarget::Start);
+        });
+    }
+
+    #[gpui::test]
+    fn tab_shortcuts_are_consumed_in_terminal_context(cx: &mut TestAppContext) {
+        let (host, _, sink, cx) = open(cx);
+        #[cfg(target_os = "macos")]
+        cx.simulate_keystrokes("cmd-t cmd-w ctrl-tab ctrl-shift-tab cmd-shift-] cmd-shift-[");
+        #[cfg(not(target_os = "macos"))]
+        cx.simulate_keystrokes(
+            "ctrl-shift-t ctrl-shift-w ctrl-tab ctrl-shift-tab ctrl-pagedown ctrl-pageup",
+        );
+        host.read_with(cx, |host, _| {
+            assert_eq!(
+                host.tab_actions,
+                ["new", "close", "next", "previous", "next", "previous"]
+            )
+        });
+        assert!(sink.lock().unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn hidden_clean_exit_emits_close_but_failure_and_spawn_error_stay(cx: &mut TestAppContext) {
+        use std::os::unix::process::ExitStatusExt;
+        let (_, terminal, _, cx) = open(cx);
+        let exits = Rc::new(std::cell::Cell::new(0));
+        terminal.update(cx, |_, cx| {
+            let exits = exits.clone();
+            cx.subscribe(&terminal, move |_, _, _: &Exited, _| {
+                exits.set(exits.get() + 1)
+            })
+            .detach();
+        });
+        for (status, closes) in [(0, true), (256, false)] {
+            terminal.update_in(cx, |view, window, cx| {
+                if let Some(cleanup) = view.stop(cx) {
+                    cleanup.detach();
+                }
+                let child = Terminal::new(&view.settings, GridSize::INITIAL);
+                let lifecycle = child.listener.lifecycle.clone();
+                view.terminal = Some(child);
+                view.set_selected(false, window);
+                view.watch_lifecycle(lifecycle, window, cx);
+            });
+            cx.run_until_parked();
+            let before = exits.get();
+            terminal.update(cx, |view, _| {
+                let listener = &view.terminal.as_ref().unwrap().listener;
+                listener.send_event(alacritty_terminal::event::Event::Title(
+                    "background task".into(),
+                ));
+                listener.send_event(alacritty_terminal::event::Event::ChildExit(
+                    std::process::ExitStatus::from_raw(status),
+                ));
+                listener.finish();
+            });
+            cx.run_until_parked();
+            assert_eq!(exits.get() - before, usize::from(closes));
+            terminal.read_with(cx, |view, _| assert_eq!(view.label(), "background task"));
+        }
+        terminal.update(cx, |view, cx| {
+            if let Some(cleanup) = view.stop(cx) {
+                cleanup.detach();
+            }
+            view.error = Some("spawn failed".into());
+            assert!(view.failed());
+            assert!(view.started());
+        });
+        cx.run_until_parked();
+        assert_eq!(exits.get(), 1);
     }
 
     /// A program that keeps the PTY open: `cat` on Unix, an idle `cmd.exe`

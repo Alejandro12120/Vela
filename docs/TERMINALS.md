@@ -1,5 +1,9 @@
 # Terminal settings
 
+Each connected server keeps its own SSH terminal tabs and selected tab while switching servers or returning to Files. The header **+** opens a terminal in the current remote folder. A single terminal fills the body; two or more show a horizontally scrollable tab strip with OSC shell titles (or numbered Terminal labels). Close a tab with × or middle click. Closing the last tab returns to Files. Clean shell exits close automatically; failed starts and unexpected exits retain Restart. Running a file uses the active prompt, or opens a new tab when the active terminal is in an alternate screen.
+
+Terminal shortcuts: macOS uses Cmd+T/Cmd+W and Cmd+Shift+]/[; Linux and Windows use Ctrl+Shift+T/Ctrl+Shift+W and Ctrl+PageDown/PageUp. Ctrl+Tab/Ctrl+Shift+Tab cycle on every platform. These shortcuts apply only in the terminal. Files/Terminal remain Cmd+1/2 on macOS and Ctrl+1/2 elsewhere.
+
 **External Terminal** in Settings → Terminal chooses the application used by **Open in …** in the Terminal header and **Run in …** in the remote file menu. Each invocation starts a separate SSH channel through the current connection. Open starts in the remote pane's directory. Run executes the selected script and leaves an interactive shell open. If a remote path contains a newline, carriage return, or NUL, an ordinary terminal starts in the login directory and Run shows an error.
 
 Automatic prefers Kitty and otherwise uses the first available preset in the order shown below for the platform. Vela looks for executables in its Linux `PATH` and app bundles in the standard macOS application directories. Unknown or unavailable saved IDs also use Automatic.

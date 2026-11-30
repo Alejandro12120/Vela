@@ -441,6 +441,13 @@ pub fn terminal_view() -> bool {
     value("VELA_DEV_VIEW").as_deref() == Some("terminal")
 }
 
+pub fn terminal_tabs() -> usize {
+    value("VELA_DEV_TERMINAL_TABS")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(1)
+        .clamp(1, 32)
+}
+
 pub fn terminal_input() -> Option<String> {
     value("VELA_DEV_TERMINAL_INPUT").map(|text| {
         let mut chars = text.chars().peekable();

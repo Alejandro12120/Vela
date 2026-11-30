@@ -58,6 +58,7 @@ Use an isolated configuration directory for development runs. The `dev` Cargo fe
 - `VELA_DEV_AUTOCONNECT` connects to the server with the given display name after loading the list.
 - `VELA_DEV_LEFT=<display name>` chooses another saved server for the left pane after autoconnect. The right pane keeps the autoconnected server.
 - `VELA_DEV_VIEW=terminal` opens the Terminal view after autoconnect.
+- `VELA_DEV_TERMINAL_TABS=<1–32>` opens that many SSH tabs with `VELA_DEV_VIEW=terminal` for layout captures.
 - `VELA_DEV_TERMINAL_INPUT=<text>` sends the text once after starting a terminal. It decodes `\n`, `\r` and `\\`.
 - `VELA_DEV_TERMINAL_CONF=<id>:<path>` overrides file discovery for that configuration source. `VELA_DEV_KITTY_CONF=<path>` remains an alias for the Kitty override.
 - `VELA_DEV_TERMINAL_ROOT=<absolute path>` replaces the external-terminal detection roots. On Linux it takes a directory of executable files. On macOS it takes a directory of app bundles. Combine it with `VELA_DEV_EDITOR=none` when using fake launchers for captures.

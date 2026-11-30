@@ -34,10 +34,10 @@ impl Workspace {
                         let command = terminal_start_command(
                             &panes.remote().read(cx).directory().to_string_lossy(),
                         );
-                        let args = session.terminal_command(&command);
+                        let ssh = session.terminal_command(&command);
                         if let Some(terminal) = &panes.terminal {
                             terminal.update(cx, |terminal, cx| {
-                                terminal.start(args, window, cx);
+                                terminal.start(ssh, window, cx);
                                 terminal.focus(window, cx);
                             });
                         }
@@ -73,8 +73,8 @@ impl Workspace {
             if !terminal.read(cx).started() {
                 let command =
                     terminal_start_command(&panes.remote().read(cx).directory().to_string_lossy());
-                let args = session.terminal_command(&command);
-                terminal.update(cx, |terminal, cx| terminal.start(args, window, cx));
+                let ssh = session.terminal_command(&command);
+                terminal.update(cx, |terminal, cx| terminal.start(ssh, window, cx));
             }
         }
         panes.focus(window, cx);
@@ -112,8 +112,8 @@ impl Workspace {
         let runner = if run.executable { "" } else { "sh " };
         let view = terminal.read(cx);
         if view.idle() {
-            let args = session.terminal_command(&command);
-            terminal.update(cx, |terminal, cx| terminal.start(args, window, cx));
+            let ssh = session.terminal_command(&command);
+            terminal.update(cx, |terminal, cx| terminal.start(ssh, window, cx));
         } else {
             let error = if view.alternate_screen() {
                 Some("The terminal is busy".to_owned())
@@ -153,12 +153,12 @@ impl Workspace {
         };
         let command =
             terminal_start_command(&panes.remote().read(cx).directory().to_string_lossy());
-        let args = session.terminal_command(&command);
+        let ssh = session.terminal_command(&command);
         let terminal = panes.terminal.as_ref().map(gpui::Entity::downgrade);
         let external = ExternalTerminals::selected(cx).cloned();
         let result = cx
             .background_executor()
-            .spawn(async move { external_terminal::launch(external, &args).await });
+            .spawn(async move { external_terminal::launch(external, &ssh).await });
         cx.spawn_in(window, async move |_, cx| {
             if let Err(error) = result.await
                 && let Some(terminal) = terminal

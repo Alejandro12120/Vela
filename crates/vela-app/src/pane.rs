@@ -16,7 +16,7 @@ use gpui::{
 use vela_core::{EntryKind, Error, Session, local};
 
 use crate::{
-    components::{motion, text_input::TextInput},
+    components::{dropdown, motion, text_input::TextInput},
     dev,
     drop_target::{self, DropTarget, Target},
     file_metadata,
@@ -27,6 +27,9 @@ use crate::{
 
 #[path = "pane_operations.rs"]
 mod operations;
+
+#[path = "path_completion.rs"]
+mod completion;
 
 #[path = "finder.rs"]
 pub mod finder;
@@ -57,6 +60,10 @@ actions!(
         SwitchPane,
         OpenLeftSource,
         SubmitPath,
+        CompletePath,
+        PathUp,
+        PathDown,
+        DismissPath,
         CopyOther,
         CopyForPane,
         FinderCopy,
@@ -117,6 +124,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-l", OpenLeftSource, Some("FilePane")),
         KeyBinding::new("tab", SwitchPane, Some("FilePane")),
         KeyBinding::new("shift-tab", SwitchPane, Some("FilePane")),
+        KeyBinding::new("tab", CompletePath, Some("PathBar > TextInput")),
+        KeyBinding::new("up", PathUp, Some("PathBar > TextInput")),
+        KeyBinding::new("down", PathDown, Some("PathBar > TextInput")),
+        KeyBinding::new("escape", DismissPath, Some("PathBar > TextInput")),
         KeyBinding::new("enter", SubmitPath, Some("PathBar > TextInput")),
     ]);
 }
@@ -294,6 +305,17 @@ pub struct Pane {
     memory: ExpansionMemory,
     input: Entity<TextInput>,
     path_error: Option<String>,
+    completion_text: String,
+    completion_composing: bool,
+    completion_query: Option<completion::Query>,
+    completion_cache: HashMap<PathBuf, Vec<(String, bool)>>,
+    completion_names: Vec<String>,
+    completion_highlight: Option<usize>,
+    completion_generation: u64,
+    completion_task: Option<Task<()>>,
+    completion_bounds: Rc<Cell<gpui::Bounds<Pixels>>>,
+    completion_scroll: gpui::ScrollHandle,
+    dev_path_pending: bool,
     focus: FocusHandle,
     list_focus: FocusHandle,
     other_focus: FocusHandle,
@@ -351,10 +373,21 @@ impl Pane {
             server_name: None,
             left_picker: None,
             left_waiting: false,
-            tree: Tree::new(root, false, expanded),
+            tree: Tree::new(root.clone(), false, expanded),
             history: History::default(),
             memory,
             path_error: None,
+            completion_text: root.to_string_lossy().into_owned(),
+            completion_composing: false,
+            completion_query: None,
+            completion_cache: HashMap::new(),
+            completion_names: Vec::new(),
+            completion_highlight: None,
+            completion_generation: 0,
+            completion_task: None,
+            completion_bounds: Rc::default(),
+            completion_scroll: gpui::ScrollHandle::new(),
+            dev_path_pending: true,
             focus: cx.focus_handle(),
             list_focus,
             other_focus,
@@ -423,6 +456,16 @@ impl Pane {
         .detach();
         cx.on_focus_out(&self.focus, window, |_, _, _, cx| cx.notify())
             .detach();
+        cx.observe_in(&self.input.clone(), window, |this, _, window, cx| {
+            this.path_edited(window, cx);
+        })
+        .detach();
+        let input_focus = self.input.read(cx).focus_handle(cx);
+        cx.on_blur(&input_focus, window, |this, _, cx| {
+            this.close_completion(true);
+            cx.notify();
+        })
+        .detach();
         let root: Arc<Path> = self.tree.root.as_path().into();
         self.tree.begin(root.clone());
         self.load_branch(root, window, cx);
@@ -444,6 +487,15 @@ impl Pane {
                     this.tree.finish(path, result);
                     this.load_expanded(window, cx);
                     this.report_rows(window);
+                    if this.dev_path_pending {
+                        this.dev_path_pending = false;
+                        if let Some(text) = dev::path_input() {
+                            this.input
+                                .update(cx, |input, cx| input.set_value(&text, window, cx));
+                            this.input.read(cx).focus_handle(cx).focus(window, cx);
+                            this.path_edited(window, cx);
+                        }
+                    }
                     cx.notify();
                 }
             });
@@ -485,6 +537,7 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.close_completion(true);
         if path == self.tree.root {
             // An explicit return to the current location supersedes a pending move.
             self.location.take();
@@ -566,13 +619,173 @@ impl Pane {
         true
     }
 
+    fn close_completion(&mut self, clear: bool) {
+        self.completion_generation += 1;
+        self.completion_task = None;
+        self.completion_query = None;
+        self.completion_names.clear();
+        self.completion_highlight = None;
+        if clear {
+            self.completion_cache.clear();
+        }
+    }
+
+    fn filter_completion(&mut self) {
+        self.completion_names = self
+            .completion_query
+            .as_ref()
+            .and_then(|query| {
+                self.completion_cache
+                    .get(&query.parent)
+                    .map(|entries| completion::matches(query, entries, self.tree.show_hidden))
+            })
+            .unwrap_or_default();
+        self.completion_highlight = None;
+        self.completion_scroll
+            .set_offset(gpui::point(px(0.), px(0.)));
+    }
+
+    fn path_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.input.read(cx);
+        let text = input.value().to_owned();
+        if text == self.completion_text && input.is_composing() == self.completion_composing {
+            return;
+        }
+        self.completion_text = text.clone();
+        self.completion_composing = input.is_composing();
+        if input.is_composing() || !input.focus_handle(cx).is_focused(window) {
+            self.close_completion(false);
+            cx.notify();
+            return;
+        }
+        let query = completion::parse(
+            &self.tree.root,
+            &text,
+            matches!(self.source, Source::Remote(_)),
+        );
+        let changed =
+            self.completion_query.as_ref().map(|q| &q.parent) != query.as_ref().map(|q| &q.parent);
+        if changed {
+            self.close_completion(false);
+        }
+        self.completion_query = query;
+        self.filter_completion();
+        let Some(query) = &self.completion_query else {
+            cx.notify();
+            return;
+        };
+        if self.completion_cache.contains_key(&query.parent) || self.completion_task.is_some() {
+            cx.notify();
+            return;
+        }
+        let parent = query.parent.clone();
+        let source = self.source.clone();
+        let executor = cx.background_executor().clone();
+        let generation = self.completion_generation;
+        self.completion_task = Some(cx.spawn_in(window, async move |this, cx| {
+            executor.timer(std::time::Duration::from_millis(120)).await;
+            let result = source.list(&parent, &executor).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.completion_generation != generation {
+                    return;
+                }
+                this.completion_task = None;
+                if !this.input.read(cx).focus_handle(cx).is_focused(window) {
+                    return;
+                }
+                // Cache failures too, avoiding repeated requests while editing this parent.
+                let entries = result
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|child| {
+                        child
+                            .entry
+                            .name
+                            .to_str()
+                            .map(|name| (name.to_owned(), child.entry.is_directory()))
+                    })
+                    .collect();
+                this.completion_cache.insert(parent, entries);
+                this.filter_completion();
+                dev::log(format_args!(
+                    "Path suggestions: {} rows, anchor {:?}",
+                    this.completion_names.len(),
+                    this.completion_bounds.get()
+                ));
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn accept_completion(&mut self, navigate: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.input.read(cx).is_composing() {
+            cx.propagate();
+            return;
+        }
+        let Some(query) = &self.completion_query else {
+            cx.propagate();
+            return;
+        };
+        let text = if let Some(index) = self.completion_highlight {
+            self.completion_names
+                .get(index)
+                .map(|name| completion::accept(query, name))
+        } else {
+            completion::complete(query, &self.completion_names)
+        };
+        if self.completion_names.is_empty() {
+            cx.propagate();
+            return;
+        }
+        cx.stop_propagation();
+        if let Some(text) = text {
+            self.input
+                .update(cx, |input, cx| input.set_value(&text, window, cx));
+            if navigate {
+                let path = completion::resolve(
+                    &self.tree.root,
+                    &text,
+                    matches!(self.source, Source::Remote(_)),
+                );
+                self.open(path, Navigation::Open, window, cx);
+            } else {
+                self.path_edited(window, cx);
+            }
+        }
+    }
+
+    fn move_completion(&mut self, down: bool, cx: &mut Context<Self>) {
+        if self.completion_names.is_empty() || self.input.read(cx).is_composing() {
+            cx.propagate();
+            return;
+        }
+        cx.stop_propagation();
+        self.completion_highlight =
+            completion::highlight(self.completion_highlight, self.completion_names.len(), down);
+        if let Some(index) = self.completion_highlight {
+            self.completion_scroll.scroll_to_item(index);
+        }
+        cx.notify();
+    }
+
     fn set_path_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_completion(true);
+        self.completion_text = self.tree.root.to_string_lossy().into_owned();
+        self.completion_composing = false;
         self.input.update(cx, |input, cx| {
             input.set_value(&self.tree.root.to_string_lossy(), window, cx)
         });
     }
 
     fn submit_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.completion_names.is_empty()
+            && self.completion_highlight.is_some()
+            && !self.input.read(cx).is_composing()
+        {
+            self.accept_completion(true, window, cx);
+            return;
+        }
         let input = self.input.read(cx);
         if input.is_composing() {
             cx.propagate();
@@ -588,7 +801,11 @@ impl Pane {
         let path = if text == self.tree.root.to_string_lossy() {
             self.tree.root.clone()
         } else {
-            self.tree.root.join(text)
+            completion::resolve(
+                &self.tree.root,
+                text,
+                matches!(self.source, Source::Remote(_)),
+            )
         };
         self.open(path, Navigation::Open, window, cx);
     }
@@ -735,7 +952,7 @@ impl Pane {
         }
     }
 
-    fn toolbar(&self, theme: Theme, cx: &Context<Self>) -> Div {
+    fn toolbar(&self, theme: Theme, window: &Window, cx: &Context<Self>) -> Div {
         div()
             .flex()
             .items_center()
@@ -786,6 +1003,65 @@ impl Pane {
             .child(
                 div()
                     .key_context("PathBar")
+                    .relative()
+                    .child({
+                        let bounds = self.completion_bounds.clone();
+                        gpui::canvas(move |rect, _, _| bounds.set(rect), |_, _, _, _| {})
+                            .absolute()
+                            .inset_0()
+                    })
+                    .when(!self.completion_names.is_empty(), |bar| {
+                        let bounds = self.completion_bounds.get();
+                        let height = dropdown::menu_height(self.completion_names.len().min(8), 0);
+                        let viewport =
+                            gpui::Bounds::new(gpui::point(px(0.), px(0.)), window.viewport_size());
+                        if dropdown::place(bounds, viewport, height)
+                            != Some(dropdown::Placement::Below)
+                        {
+                            return bar;
+                        }
+                        let panel = dropdown::dropdown_panel("path-suggestions", theme)
+                            .min_w_0()
+                            .w(bounds.size.width)
+                            .max_h(height)
+                            .track_scroll(&self.completion_scroll)
+                            .children(self.completion_names.iter().enumerate().map(
+                                |(index, name)| {
+                                    dropdown::dropdown_item(
+                                        ("path-suggestion", index),
+                                        name.clone(),
+                                        false,
+                                        &cx.focus_handle(),
+                                        theme,
+                                    )
+                                    .tab_stop(false)
+                                    .flex_none()
+                                    .when(self.completion_highlight == Some(index), |row| {
+                                        row.bg(theme.selection)
+                                    })
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, window, cx| {
+                                            window.prevent_default();
+                                            cx.stop_propagation();
+                                            this.completion_highlight = Some(index);
+                                            this.accept_completion(false, window, cx);
+                                        }),
+                                    )
+                                },
+                            ));
+                        bar.child(
+                            gpui::deferred(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .min_w_full()
+                                    .top(bounds.size.height + px(dropdown::GAP))
+                                    .child(panel),
+                            )
+                            .with_priority(2),
+                        )
+                    })
                     .flex_1()
                     .min_w_0()
                     .child(self.input.clone()),
@@ -1199,6 +1475,11 @@ impl Pane {
 
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.input.read(cx).focus_handle(cx).is_focused(window)
+            && (self.completion_query.is_some() || !self.completion_cache.is_empty())
+        {
+            self.close_completion(true);
+        }
         self.update_drop_decoration(cx.has_active_drag());
         self.check_copy_selection();
         let theme = Theme::current(window, cx);
@@ -1283,6 +1564,20 @@ impl Render for Pane {
                     picker.update(cx, |picker, cx| picker.open(window, cx));
                 }
             }))
+            .on_action(cx.listener(|this, _: &CompletePath, window, cx| {
+                this.accept_completion(false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PathUp, _, cx| this.move_completion(false, cx)))
+            .on_action(cx.listener(|this, _: &PathDown, _, cx| this.move_completion(true, cx)))
+            .on_action(cx.listener(|this, _: &DismissPath, _, cx| {
+                if this.completion_names.is_empty() || this.input.read(cx).is_composing() {
+                    cx.propagate();
+                } else {
+                    cx.stop_propagation();
+                    this.close_completion(false);
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(|this, _: &SubmitPath, window, cx| this.submit_path(window, cx)))
             .on_action(
                 cx.listener(|this, _: &Parent, window, cx| {
@@ -1318,7 +1613,7 @@ impl Render for Pane {
             }))
             .child(
                 self.external_drop_zone(
-                    self.toolbar(theme, cx)
+                    self.toolbar(theme, window, cx)
                         .id("pane-toolbar")
                         .when(theme.glassy, |header| header.bg(theme.chrome(theme.panel))),
                     None,

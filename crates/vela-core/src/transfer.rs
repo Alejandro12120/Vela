@@ -4,10 +4,9 @@ use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     ffi::{OsStr, OsString},
     io,
-    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Component, Path, PathBuf},
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime},
@@ -20,7 +19,7 @@ use openssh_sftp_client::{
 };
 use tokio::{fs, task::JoinSet};
 
-use crate::{Entry, EntryKind, Error, Session, local, sftp};
+use crate::{Entry, EntryKind, Error, Session, local, path::remote, sftp};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Direction {
@@ -143,6 +142,16 @@ impl Conflict {
 pub struct Cancel {
     flag: Arc<AtomicBool>,
     signal: async_channel::Sender<()>,
+}
+
+impl Default for Cancel {
+    /// A token no job listens to, for placeholders and tests.
+    fn default() -> Self {
+        Self {
+            flag: Arc::new(AtomicBool::new(false)),
+            signal: async_channel::bounded(1).0,
+        }
+    }
 }
 
 impl Cancel {
@@ -670,7 +679,7 @@ impl Work {
                     sftp::join_batch(batch.iter().map(|(index, (path, mode, mtime))| async move {
                         let result = async {
                             if let Some(metadata) = remote_metadata(*mode, *mtime)? {
-                                sftp.fs().set_metadata(path, metadata).await?;
+                                sftp.fs().set_metadata(remote(path), metadata).await?;
                             }
                             Ok::<_, Error>(())
                         }
@@ -699,7 +708,7 @@ impl Work {
         let mut current = destination.as_path();
         loop {
             self.cancel.check()?;
-            match fs.metadata(current).await {
+            match fs.metadata(remote(current)).await {
                 Ok(info) if info.file_type().is_some_and(|kind| kind.is_dir()) => break,
                 Ok(_) => {
                     return Err(io::Error::new(
@@ -967,9 +976,12 @@ impl Work {
         self.cancel.check()?;
         if directory {
             match to {
-                Endpoint::Remote(sftp) => sftp.fs().create_dir(&target).await?,
+                Endpoint::Remote(sftp) => sftp.fs().create_dir(remote(&target)).await?,
                 Endpoint::Local if self.staging_limit.is_some() => {
+                    #[cfg(unix)]
                     fs::DirBuilder::new().mode(0o700).create(&target).await?;
+                    #[cfg(windows)]
+                    fs::create_dir(&target).await?;
                 }
                 Endpoint::Local => fs::create_dir(&target).await?,
             }
@@ -1068,8 +1080,12 @@ impl Work {
         let metadata = remote_metadata(mode, metadata.mtime)?;
         let part = partial_path(target, true);
         self.cancel.check()?;
-        let (source, output) = tokio::join!(from.open(source), async {
-            to.options().write(true).create_new(true).open(&part).await
+        let (source, output) = tokio::join!(from.open(remote(source)), async {
+            to.options()
+                .write(true)
+                .create_new(true)
+                .open(remote(&part))
+                .await
         });
         let mut source = match source {
             Ok(source) => source,
@@ -1128,7 +1144,7 @@ impl Work {
         progress: &(dyn Fn(u64) + Send + Sync),
     ) -> Result<PreparedFile<'a>, Error> {
         let overwrite = matches!(handling, FileTarget::Overwrite(_));
-        let FileMetadata { mode, mtime, size } = metadata;
+        let FileMetadata { mode, mtime, .. } = metadata;
         let metadata = remote_metadata(mode.filter(|_| !overwrite), mtime)?;
         let part = if overwrite {
             target.to_path_buf()
@@ -1145,7 +1161,7 @@ impl Work {
                 .write(true)
                 .create(true)
                 .truncate(true)
-                .open(&part)
+                .open(remote(&part))
                 .await?;
             (source, output)
         } else {
@@ -1153,7 +1169,7 @@ impl Work {
                 sftp.options()
                     .write(true)
                     .create_new(true)
-                    .open(&part)
+                    .open(remote(&part))
                     .await
             });
             match source {
@@ -1168,18 +1184,7 @@ impl Work {
             }
         };
         let result = async {
-            if !overwrite && size.is_some_and(|size| size > sftp::PIPELINE_THRESHOLD) {
-                sftp::write_staged(&mut source, &output, progress, &self.cancel.flag).await?;
-            } else {
-                sftp::write_file(
-                    &mut source,
-                    &mut output,
-                    progress,
-                    &self.cancel.flag,
-                    !overwrite,
-                )
-                .await?;
-            }
+            sftp::write_file(&mut source, &mut output, progress, &self.cancel.flag).await?;
             self.cancel.check()?;
             Ok::<_, Error>(())
         }
@@ -1227,15 +1232,14 @@ impl Work {
         start: u64,
     ) -> Result<PreparedFile<'a>, Error> {
         let FileMetadata { mode, mtime, size } = metadata;
-        let source = sftp.open(source).await?;
+        let source = sftp.open(remote(source)).await?;
         let part = partial_path(target, false);
         self.cancel.check()?;
-        let mut output = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&part)
-            .await?;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut output = options.open(&part).await?;
         let partial = LocalPartial(Some(part));
         let budget = self.staging_limit.map(|limit| (start, limit));
         if size.is_some_and(|size| size > sftp::PIPELINE_THRESHOLD) {
@@ -1317,7 +1321,7 @@ impl PreparedFile<'_> {
                         ensure_remote_free(sftp, target).await?;
                         cancel.check()?;
                     }
-                    sftp.fs().rename(&part, target).await?;
+                    sftp.fs().rename(remote(&part), remote(target)).await?;
                     Ok(ItemResult::Copied)
                 }
                 .await;
@@ -1337,7 +1341,7 @@ impl PreparedFile<'_> {
                 let cancel = cancel.clone();
                 tokio::task::spawn_blocking(move || {
                     if let Some(mode) = mode {
-                        output.set_permissions(std::fs::Permissions::from_mode(mode))?;
+                        crate::platform::set_file_mode(&output, mode)?;
                     }
                     if let Some(mtime) = mtime {
                         output.set_modified(mtime)?;
@@ -1456,12 +1460,12 @@ fn local_source(path: &Path) -> Result<Entry, Error> {
 }
 
 async fn remote_source(sftp: &Sftp, path: &Path) -> Result<Entry, Error> {
-    let info = sftp.fs().symlink_metadata(path).await?;
+    let info = sftp.fs().symlink_metadata(remote(path)).await?;
 
     let name = path.file_name().unwrap_or(path.as_os_str()).to_owned();
     let mut entry = sftp::entry(name.clone(), info);
     if entry.kind == EntryKind::Symlink {
-        match sftp.fs().metadata(path).await {
+        match sftp.fs().metadata(remote(path)).await {
             Ok(target) => {
                 let target = sftp::entry(name, target);
                 if target.kind == EntryKind::Directory {
@@ -1487,7 +1491,7 @@ async fn finish_remote_part(
     let (metadata, free) = tokio::join!(
         async {
             if let Some(metadata) = metadata {
-                sftp.fs().set_metadata(part, metadata).await?;
+                sftp.fs().set_metadata(remote(part), metadata).await?;
             }
             Ok::<_, Error>(())
         },
@@ -1521,7 +1525,7 @@ fn remote_metadata(
 }
 
 async fn remove_partial(sftp: &Sftp, part: &Path, error: Error) -> Error {
-    match sftp.fs().remove_file(part).await {
+    match sftp.fs().remove_file(remote(part)).await {
         Ok(()) => error,
         Err(cleanup) => io::Error::other(format!(
             "{error}. Couldn't remove {}: {cleanup}",
@@ -1556,8 +1560,15 @@ fn sanitized_download_mode(remote_mode: Option<u32>, staged: bool) -> Option<u32
     remote_mode.map(|mode| (mode & 0o755 & !process_umask()) | 0o600)
 }
 
+/// Windows applies the folder's ACL instead of a umask.
+#[cfg(windows)]
 fn process_umask() -> u32 {
-    static MASK: OnceLock<u32> = OnceLock::new();
+    0
+}
+
+#[cfg(unix)]
+fn process_umask() -> u32 {
+    static MASK: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *MASK.get_or_init(|| {
         #[cfg(target_os = "linux")]
         if let Ok(status) = std::fs::read_to_string("/proc/self/status")
@@ -1569,7 +1580,7 @@ fn process_umask() -> u32 {
         }
         // Let the kernel apply umask to an empty file in a private directory
         // when /proc is unavailable. Calling umask(2) would affect other threads.
-        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
         let probe = || -> io::Result<u32> {
             let dir = tempfile::tempdir()?;
             let file = std::fs::OpenOptions::new()
@@ -1599,12 +1610,12 @@ fn local_entry(path: &Path, info: &std::fs::Metadata) -> Entry {
         symlink_target_kind: None,
         size: Some(info.len()),
         mtime: info.modified().ok(),
-        mode: Some(info.mode() & 0o777),
+        mode: crate::platform::mode(info).map(|mode| mode & 0o777),
     }
 }
 
 pub(crate) async fn remote_existing(sftp: &Sftp, path: &Path) -> Result<Option<Entry>, Error> {
-    match sftp.fs().symlink_metadata(path).await {
+    match sftp.fs().symlink_metadata(remote(path)).await {
         Ok(info) => Ok(Some(sftp::entry(
             path.file_name().unwrap_or(path.as_os_str()).into(),
             info,
@@ -1646,7 +1657,7 @@ pub(crate) async fn remove_remote_tree(sftp: &Sftp, path: PathBuf) -> Result<(),
             // Recheck immediately before descending. Unlink itself does not follow links.
             let is_dir = sftp
                 .fs()
-                .symlink_metadata(&path)
+                .symlink_metadata(remote(&path))
                 .await?
                 .file_type()
                 .is_some_and(|kind| kind.is_dir());
@@ -1686,7 +1697,7 @@ pub(crate) async fn remove_remote_tree(sftp: &Sftp, path: PathBuf) -> Result<(),
             for result in sftp::join_batch(
                 batch
                     .iter()
-                    .map(|path| async move { sftp.fs().remove_dir(path).await }),
+                    .map(|path| async move { sftp.fs().remove_dir(remote(path)).await }),
             )
             .await
             {
@@ -1708,7 +1719,7 @@ async fn queue_unlink(
         result.map_err(io::Error::other)??;
     }
     let mut fs = sftp.fs();
-    deletes.spawn(async move { fs.remove_file(path).await });
+    deletes.spawn(async move { fs.remove_file(remote(&path)).await });
     Ok(())
 }
 

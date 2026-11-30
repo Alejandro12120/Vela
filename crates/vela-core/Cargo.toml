@@ -1,6 +1,6 @@
 [package]
 name = "vela-core"
-version = "0.1.5"
+version = "0.1.6"
 license.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,6 +8,7 @@ rust-version.workspace = true
 [dependencies]
 async-channel = "=2.5.0"
 base64 = "=0.22.1"
+bytes = "=1.12.2"
 flate2 = "=1.1.11"
 futures-lite = "=2.6.1"
 getrandom = "=0.4.3"

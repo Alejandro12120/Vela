@@ -23,16 +23,19 @@ use tokio::{
 
 use crate::{
     Error,
+    path::remote,
     ssh::{self, ConnectionSpec, Master, Process},
 };
 
+mod pipeline;
 #[cfg(test)]
 pub(crate) mod tests;
+
+pub(crate) use pipeline::{read_staged, relay_file, write_file};
 
 pub(crate) const CHUNK_SIZE: usize = 64 * 1024;
 const BULK_CHUNK_SIZE: usize = 3 * CHUNK_SIZE;
 pub(crate) const PIPELINE_THRESHOLD: u64 = 512 * 1024;
-const PIPELINE_WIDTH: usize = 4;
 pub(crate) const METADATA_CONCURRENCY: usize = 32;
 // Keep each batch bounded and collect results in input order.
 pub(crate) async fn join_batch<F: Future>(futures: impl IntoIterator<Item = F>) -> Vec<F::Output> {
@@ -110,6 +113,55 @@ impl Entry {
     }
 }
 
+/// Size of the pipes to the `ssh` child. The default 64 KiB makes `ssh` and
+/// this process wait for each other every few packets; 1 MiB (the usual
+/// unprivileged maximum) lets them run apart. Measured at 15-45 % more
+/// throughput on loopback.
+#[cfg(target_os = "linux")]
+const PIPE_SIZE: libc::c_int = 1024 * 1024;
+
+#[cfg(target_os = "linux")]
+fn enlarge_pipe(pipe: &impl std::os::fd::AsRawFd) {
+    // SAFETY: `pipe` owns a valid descriptor for the duration of the call. A
+    // refusal only leaves the pipe at its default size.
+    unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETPIPE_SZ, PIPE_SIZE) };
+}
+
+/// Opens the session's only connection: `ssh.exe -s sftp`, whose prompts
+/// (host key, password, passphrase) reach the user through askpass. The
+/// readiness budget pauses while a prompt waits for an answer.
+#[cfg(windows)]
+pub(crate) async fn open(master: &Master) -> Result<(Sftp, Process), Error> {
+    let mut command = ssh::command(&master.spec, &master.control_dir, &["-s"], &["sftp"]);
+    master.askpass.configure(&mut command)?;
+    let mut process = Process::spawn(command.stdin(Stdio::piped()).stdout(Stdio::piped()))?;
+    let stdin = process.child.stdin.take().expect("piped stdin");
+    let stdout = process.child.stdout.take().expect("piped stdout");
+    let timer = master.askpass.readiness_timer(master.readiness_timeout);
+    let err = tokio::select! {
+        result = Sftp::new(
+            stdin,
+            stdout,
+            SftpOptions::default().flush_interval(Duration::ZERO),
+        ) => match result {
+            Ok(sftp) => return Ok((sftp, process)),
+            Err(err) => err.to_string(),
+        },
+        _ = timer => "Timed out starting the SFTP subsystem".into(),
+    };
+    // A failed login ends ssh.exe. Report it like a failed master on Unix.
+    let exited = timeout(CLOSE_TIMEOUT, process.child.wait()).await;
+    if let Ok(Ok(status)) = exited
+        && !status.success()
+    {
+        return Err(Error::ssh(status, process.stderr().await));
+    }
+    process.stop().await?;
+    let stderr = process.stderr().await;
+    Err(Error::Sftp(format!("{err}\n{stderr}")))
+}
+
+#[cfg(unix)]
 pub(crate) async fn open(master: &Master) -> Result<(Sftp, Process), Error> {
     let mut process = Process::spawn(
         ssh::command(
@@ -123,6 +175,11 @@ pub(crate) async fn open(master: &Master) -> Result<(Sftp, Process), Error> {
     )?;
     let stdin = process.child.stdin.take().expect("piped stdin");
     let stdout = process.child.stdout.take().expect("piped stdout");
+    #[cfg(target_os = "linux")]
+    {
+        enlarge_pipe(&stdin);
+        enlarge_pipe(&stdout);
+    }
     let err = match timeout(
         ssh::CONNECT_TIMEOUT,
         // Flush lone requests promptly and allow concurrent requests to share
@@ -173,12 +230,12 @@ pub(crate) async fn read_dir_with(
     mut visit: impl FnMut(&Entry) -> Result<(), Error>,
 ) -> Result<Vec<Entry>, Error> {
     let mut fs = sftp.fs();
-    let dir = match fs.open_dir(path).await {
+    let dir = match fs.open_dir(remote(path)).await {
         Ok(dir) => dir,
         Err(error) => {
             if ambiguous_path_error(&error)
                 && fs
-                    .metadata(path)
+                    .metadata(remote(path))
                     .await
                     .is_ok_and(|info| info.file_type().is_some_and(|kind| !kind.is_dir()))
             {
@@ -218,13 +275,13 @@ fn ambiguous_path_error(error: &openssh_sftp_client::Error) -> bool {
 
 pub(crate) async fn remove_dir(sftp: &Sftp, path: &Path) -> Result<(), Error> {
     let mut fs = sftp.fs();
-    let Err(error) = fs.remove_dir(path).await else {
+    let Err(error) = fs.remove_dir(remote(path)).await else {
         return Ok(());
     };
     // SFTP v3 has no DirectoryNotEmpty status. Check the failed RMDIR's
     // target without sending any unlink requests.
     if ambiguous_path_error(&error) {
-        if let Ok(dir) = fs.open_dir(path).await {
+        if let Ok(dir) = fs.open_dir(remote(path)).await {
             let mut entries = std::pin::pin!(dir.read_dir());
             while let Some(Ok(entry)) = entries.next().await {
                 if !matches!(entry.filename().to_str(), Some("." | "..")) {
@@ -232,7 +289,7 @@ pub(crate) async fn remove_dir(sftp: &Sftp, path: &Path) -> Result<(), Error> {
                 }
             }
         } else if fs
-            .symlink_metadata(path)
+            .symlink_metadata(remote(path))
             .await
             .is_ok_and(|info| info.file_type().is_some_and(|kind| !kind.is_dir()))
         {
@@ -255,7 +312,10 @@ pub(crate) async fn rename_exclusive(
     let result = if sftp.support_posix_rename() {
         rename_v3(spec, control_dir, &from, &to).await
     } else {
-        sftp.fs().rename(&from, &to).await.map_err(Error::from)
+        sftp.fs()
+            .rename(remote(&from), remote(&to))
+            .await
+            .map_err(Error::from)
     };
     if matches!(result, Err(Error::Sftp(_)))
         && matches!(
@@ -276,7 +336,7 @@ async fn rename_v3(
     to: &Path,
 ) -> Result<(), Error> {
     let mut process = Process::spawn(
-        Command::new("/usr/bin/ssh")
+        Command::new(ssh::ssh_program())
             .arg("-s")
             .args(spec.exec_command(control_dir, "sftp"))
             .kill_on_drop(true)
@@ -292,7 +352,7 @@ async fn rename_v3(
     };
     let rename = async {
         let client = Sftp::new(stdin, reader, SftpOptions::default()).await?;
-        let result = client.fs().rename(from, to).await;
+        let result = client.fs().rename(remote(from), remote(to)).await;
         drop(client);
         result.map_err(Error::from)
     };
@@ -346,7 +406,7 @@ pub(crate) async fn list_dir(sftp: &Sftp, path: &Path) -> Result<Vec<Entry>, Err
         if requests.len() == METADATA_CONCURRENCY {
             read_link_result(&mut requests, &mut entries).await?;
         }
-        let remote = path.join(&entries[index].name);
+        let remote = self::remote(&path.join(&entries[index].name)).into_owned();
         let mut fs = sftp.fs();
         requests.spawn(async move {
             (
@@ -376,27 +436,33 @@ pub(crate) async fn stat(sftp: &Sftp, path: &Path) -> Result<Entry, Error> {
     let mut fs = sftp.fs();
     let mut entry = entry(
         path.file_name().unwrap_or(path.as_os_str()).to_owned(),
-        fs.symlink_metadata(path).await?,
+        fs.symlink_metadata(remote(path)).await?,
     );
     if entry.kind == EntryKind::Symlink {
-        entry.symlink_target_kind = fs.metadata(path).await.ok().map(|meta| kind(&meta));
+        entry.symlink_target_kind = fs.metadata(remote(path)).await.ok().map(|meta| kind(&meta));
     }
     Ok(entry)
 }
 
 pub(crate) async fn mkdir(sftp: &Sftp, path: &Path) -> Result<(), Error> {
     let mut fs = sftp.fs();
-    let Err(error) = fs.create_dir(path).await else {
+    let Err(error) = fs.create_dir(remote(path)).await else {
         return Ok(());
     };
-    if ambiguous_path_error(&error) && fs.symlink_metadata(path).await.is_ok() {
+    if ambiguous_path_error(&error) && fs.symlink_metadata(remote(path)).await.is_ok() {
         return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
     }
     Err(error.into())
 }
 
 pub(crate) async fn create_file(sftp: &Sftp, path: &Path) -> Result<(), Error> {
-    match sftp.options().write(true).create_new(true).open(path).await {
+    match sftp
+        .options()
+        .write(true)
+        .create_new(true)
+        .open(remote(path))
+        .await
+    {
         Ok(file) => Ok(file.close().await?),
         Err(error) => {
             // SFTP v3 reports EEXIST as a generic Failure. LSTAT also detects
@@ -404,7 +470,7 @@ pub(crate) async fn create_file(sftp: &Sftp, path: &Path) -> Result<(), Error> {
             if matches!(
                 error,
                 openssh_sftp_client::Error::SftpError(SftpErrorKind::Failure, _)
-            ) && sftp.fs().symlink_metadata(path).await.is_ok()
+            ) && sftp.fs().symlink_metadata(remote(path)).await.is_ok()
             {
                 return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
             }
@@ -417,7 +483,7 @@ pub(crate) async fn chmod(sftp: &Sftp, path: &Path, mode: u32) -> Result<(), Err
     use openssh_sftp_client::metadata::Permissions;
 
     let mut fs = sftp.fs();
-    fs.set_permissions(path, Permissions::from((mode & 0o7777) as u16))
+    fs.set_permissions(remote(path), Permissions::from((mode & 0o7777) as u16))
         .await?;
     Ok(())
 }
@@ -426,7 +492,7 @@ pub(crate) async fn chmod(sftp: &Sftp, path: &Path, mode: u32) -> Result<(), Err
 /// valor indica que quedaban más bytes después del límite.
 async fn is_dir(sftp: &Sftp, path: &Path) -> bool {
     sftp.fs()
-        .metadata(path)
+        .metadata(remote(path))
         .await
         .is_ok_and(|info| info.file_type().is_some_and(|kind| kind.is_dir()))
 }
@@ -439,7 +505,7 @@ pub(crate) async fn read_bytes_limited(
     if is_dir(sftp, path).await {
         return Err(io::Error::from(io::ErrorKind::IsADirectory).into());
     }
-    let source = sftp.open(path).await?;
+    let source = sftp.open(remote(path)).await?;
     let mut source = source;
     let mut result = Vec::new();
     let mut buffer = Default::default();
@@ -470,7 +536,7 @@ pub(crate) async fn write_bytes(sftp: &Sftp, path: &Path, bytes: Vec<u8>) -> Res
         .write(true)
         .create(true)
         .truncate(true)
-        .open(path)
+        .open(remote(path))
         .await;
     let mut destination = match opened {
         Err(error) if ambiguous_path_error(&error) && is_dir(sftp, path).await => {
@@ -501,7 +567,7 @@ pub(crate) async fn download(
     cancel: &AtomicBool,
 ) -> Result<(), Error> {
     check_cancel(cancel)?;
-    let source = sftp.open(remote).await?;
+    let source = sftp.open(self::remote(remote)).await?;
     check_cancel(cancel)?;
     let mut destination = fs::File::create(local).await?;
     let result = read_file(source, &mut destination, progress, cancel, None, None).await;
@@ -527,9 +593,9 @@ pub(crate) async fn upload(
         .write(true)
         .create(true)
         .truncate(true)
-        .open(remote)
+        .open(self::remote(remote))
         .await?;
-    let result = write_file(&mut source, &mut destination, progress, cancel, false).await;
+    let result = write_file(&mut source, &mut destination, progress, cancel).await;
     let closed = destination.close().await;
     result?;
     Ok(closed?)
@@ -614,218 +680,4 @@ pub(crate) async fn read_file(
     destination.flush().await?;
     source.close().await?;
     check_cancel(cancel)
-}
-
-pub(crate) async fn relay_file(
-    source: &mut openssh_sftp_client::file::File,
-    destination: &mut openssh_sftp_client::file::File,
-    progress: &(dyn Fn(u64) + Send + Sync),
-    cancel: &AtomicBool,
-) -> Result<(), Error> {
-    check_cancel(cancel)?;
-    let mut done = 0u64;
-    let mut offset = source.offset();
-    let mut spare = Default::default();
-    let mut chunk = source
-        .read(BULK_CHUNK_SIZE as u32, Default::default())
-        .await?;
-    while let Some(mut current) = chunk {
-        if current.is_empty() {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "SFTP server returned an empty data packet",
-            )
-            .into());
-        }
-        check_cancel(cancel)?;
-        offset = offset.saturating_add(current.len() as u64);
-        // The client advances by the request size, even on a short read.
-        if source.offset() != offset {
-            source.seek(io::SeekFrom::Start(offset)).await?;
-        }
-        let (written, next) = tokio::join!(
-            destination.write_all(&current),
-            source.read(BULK_CHUNK_SIZE as u32, spare),
-        );
-        written?;
-        done += current.len() as u64;
-        progress(done);
-        check_cancel(cancel)?;
-        chunk = next?;
-        current.clear();
-        spare = current;
-    }
-    check_cancel(cancel)
-}
-
-/// Each clone shares the open handle and keeps its own file offset.
-pub(crate) async fn read_staged(
-    source: openssh_sftp_client::file::File,
-    destination: &mut fs::File,
-    progress: &(dyn Fn(u64) + Send + Sync),
-    cancel: &AtomicBool,
-    budget: Option<(u64, u64)>,
-) -> Result<(), Error> {
-    let mut done = 0u64;
-    loop {
-        check_cancel(cancel)?;
-        let max_batch = (PIPELINE_WIDTH * BULK_CHUNK_SIZE) as u64;
-        // Request one byte beyond the remaining budget to distinguish EOF from overflow.
-        let batch_size = budget.map_or(max_batch, |(start, limit)| {
-            limit
-                .saturating_sub(start.saturating_add(done))
-                .saturating_add(1)
-                .min(max_batch)
-        }) as usize;
-        let reads = (0..batch_size).step_by(BULK_CHUNK_SIZE).map(|lane| {
-            let mut file = source.clone();
-            let offset = done.saturating_add(lane as u64);
-            let chunk_size = BULK_CHUNK_SIZE.min(batch_size - lane);
-            async move {
-                let mut bytes = Vec::new();
-                file.seek(io::SeekFrom::Start(offset)).await?;
-                let mut buffer = Default::default();
-                while bytes.len() < chunk_size {
-                    check_cancel(cancel)?;
-                    let remaining = chunk_size - bytes.len();
-                    let Some(mut chunk) = file.read(remaining as u32, buffer).await? else {
-                        break;
-                    };
-                    if chunk.is_empty() {
-                        return Err(io::Error::new(
-                            io::ErrorKind::UnexpectedEof,
-                            "SFTP server returned an empty data packet",
-                        )
-                        .into());
-                    }
-                    bytes.extend_from_slice(&chunk);
-                    let next = offset + bytes.len() as u64;
-                    if file.offset() != next {
-                        file.seek(io::SeekFrom::Start(next)).await?;
-                    }
-                    chunk.clear();
-                    buffer = chunk;
-                }
-                Ok::<_, Error>((bytes, chunk_size))
-            }
-        });
-        let mut eof = false;
-        for result in join_batch(reads).await {
-            check_cancel(cancel)?;
-            let (bytes, chunk_size) = result?;
-            let allowed = budget.map_or(bytes.len(), |(start, limit)| {
-                limit
-                    .saturating_sub(start.saturating_add(done))
-                    .min(bytes.len() as u64) as usize
-            });
-            if allowed != 0 {
-                destination.write_all(&bytes[..allowed]).await?;
-                done += allowed as u64;
-                progress(done);
-            }
-            if let Some((start, _)) = budget
-                && allowed != bytes.len()
-            {
-                return Err(Error::SizeLimit(
-                    start
-                        .saturating_add(done)
-                        .saturating_add((bytes.len() - allowed) as u64),
-                ));
-            }
-            if bytes.len() < chunk_size {
-                eof = true;
-                break;
-            }
-        }
-        if eof {
-            break;
-        }
-    }
-    destination.flush().await?;
-    source.close().await?;
-    check_cancel(cancel)
-}
-
-pub(crate) async fn write_staged(
-    source: &mut fs::File,
-    destination: &openssh_sftp_client::file::File,
-    progress: &(dyn Fn(u64) + Send + Sync),
-    cancel: &AtomicBool,
-) -> Result<(), Error> {
-    let chunk_size = BULK_CHUNK_SIZE;
-    let batch_size = (chunk_size * PIPELINE_WIDTH) as u64;
-    let mut buffer = Vec::with_capacity(batch_size as usize);
-    let mut done = 0u64;
-    loop {
-        check_cancel(cancel)?;
-        buffer.clear();
-        (&mut *source)
-            .take(batch_size)
-            .read_to_end(&mut buffer)
-            .await?;
-        if buffer.is_empty() {
-            return Ok(());
-        }
-        check_cancel(cancel)?;
-        let writes = buffer.chunks(chunk_size).enumerate().map(|(i, bytes)| {
-            let mut file = destination.clone();
-            let offset = done + (i * chunk_size) as u64;
-            async move {
-                file.seek(io::SeekFrom::Start(offset)).await?;
-                file.write_all(bytes).await?;
-                Ok::<_, Error>(bytes.len() as u64)
-            }
-        });
-        for result in join_batch(writes).await {
-            done += result?;
-            progress(done);
-        }
-    }
-}
-
-pub(crate) async fn write_file(
-    source: &mut fs::File,
-    destination: &mut openssh_sftp_client::file::File,
-    progress: &(dyn Fn(u64) + Send + Sync),
-    cancel: &AtomicBool,
-    staged: bool,
-) -> Result<(), Error> {
-    check_cancel(cancel)?;
-    let mut buffer = vec![0; CHUNK_SIZE];
-    let mut spare = Vec::new();
-    let mut done = 0;
-    let mut len = source.read(&mut buffer).await?;
-    // A staged upload can combine several acknowledged progress increments
-    // in one packet. An in-place write keeps its original cancellation boundary.
-    let bulk_size = if staged { BULK_CHUNK_SIZE } else { CHUNK_SIZE };
-    while len != 0 {
-        if staged {
-            check_cancel(cancel)?;
-        }
-        if len < CHUNK_SIZE || cancel.load(Ordering::Relaxed) {
-            destination.write_all(&buffer[..len]).await?;
-            done += len as u64;
-            progress(done);
-            check_cancel(cancel)?;
-            len = source.read(&mut buffer).await?;
-        } else {
-            if spare.len() != bulk_size {
-                spare.resize(bulk_size, 0);
-            }
-            // Keep remote writes in order, including in-place edit uploads.
-            let (written, next) = tokio::join!(
-                destination.write_all(&buffer[..len]),
-                source.read(&mut spare),
-            );
-            written?;
-            for part in buffer[..len].chunks(CHUNK_SIZE) {
-                done += part.len() as u64;
-                progress(done);
-                check_cancel(cancel)?;
-            }
-            len = next?;
-            std::mem::swap(&mut buffer, &mut spare);
-        }
-    }
-    Ok(())
 }

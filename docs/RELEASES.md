@@ -5,10 +5,11 @@
 Se ejecuta en cada `push` a cualquier rama y en cada Pull Request:
 
 - **Format** (`ubuntu-latest`): `cargo fmt --all --check`.
-- **Build & Test** (`ubuntu-latest` y `macos-15`):
+- **Build & Test** (`ubuntu-latest`, `macos-15` y `windows-latest`):
   - `cargo clippy --workspace --all-targets --locked -- -D warnings`
   - `cargo clippy --workspace --all-targets --features dev --locked -- -D warnings`
   - `cargo test --workspace --locked`
+  - `sh scripts/test-installer.sh` en Linux y macOS, y `pwsh -NoProfile -File scripts/test-installer.ps1` en Windows.
 
 ## 2. Clave de firma (Ed25519)
 
@@ -52,8 +53,9 @@ Abre **Actions → Release → Run workflow** y elige la rama que quieres public
 
 - `Vela-<versión>-macos-aarch64.tar.gz` (`Vela.app` con `Info.plist`, icono `Vela.icns` y firma ad-hoc) + `.sig` + `.sshsig`
 - `vela-<versión>-linux-x86_64.tar.gz` (`vela`, `LICENSE`, `vela.desktop` con `Icon=vela` e iconos `hicolor` SVG/PNG) + `.sig` + `.sshsig`
+- `vela-<versión>-windows-x86_64.zip` (carpeta `vela-<versión>-windows-x86_64/` con `vela.exe` y `LICENSE`) + `.sig` + `.sshsig`. El icono `vela.ico` (16 a 256 px, generado en `prepare` desde `packaging/icons/vela.svg`) y la versión van incrustados en `vela.exe` mediante `crates/vela-app/build.rs` y `VELA_WINDOWS_ICON`.
 - `SHA256SUMS.txt` + `SHA256SUMS.txt.sig` + `SHA256SUMS.txt.sshsig`
-- `manifest.json` + `manifest.json.sig` + `manifest.json.sshsig` (esquema `1` para `install.sh` y Vela, disponible en `.../releases/latest/download/manifest.json`)
+- `manifest.json` + `manifest.json.sig` + `manifest.json.sshsig` (esquema `1` para `install.sh`, `install.ps1` y Vela, disponible en `.../releases/latest/download/manifest.json`)
 
 `scripts/sign-release.py --notes-file <archivo.md>` incluye las notas Markdown en el campo opcional `notes` del manifiesto firmado. El flujo habitual genera las notas en GitHub. Si el manifiesto no incluye notas, el canal estable consulta el cuerpo de la release por su etiqueta con un límite de tres segundos. Con **Include Prereleases** activado, Vela usa las notas de la lista de releases de GitHub. Los repositorios espejo configurados con una URL personalizada usan las notas del manifiesto.
 
@@ -61,11 +63,11 @@ Las firmas `.sig` (Ed25519 raw de 64 bytes) y `.sshsig` (OpenSSH SSHSIG, namespa
 
 El canal estable instala versiones estables. Al desactivar **Include Prereleases**, Vela puede volver desde una versión preliminar a una versión estable anterior de la misma versión mayor, con un mínimo de `0.1.4`.
 
-Vela extrae el paquete firmado con un límite de 4096 entradas y 512 MiB de contenido. Los paquetes contienen archivos regulares y directorios con rutas relativas, y la extracción elimina los bits especiales de permisos. Las URLs de los artefactos de GitHub usan dos segmentos, el tag y el nombre del archivo. Al indicar una versión al instalador, el tag del manifiesto firmado debe coincidir con el solicitado.
+Vela extrae el paquete firmado con un límite de 4096 entradas y 512 MiB de contenido. En Windows, valida las entradas del `.zip` antes de extraerlo con el `tar.exe` del sistema, y reemplaza el `vela.exe` en ejecución renombrándolo a `vela.exe.old`, que se borra en el siguiente arranque. Los paquetes contienen archivos regulares y directorios con rutas relativas, y la extracción elimina los bits especiales de permisos. Las URLs de los artefactos de GitHub usan dos segmentos, el tag y el nombre del archivo. Al indicar una versión al instalador, el tag del manifiesto firmado debe coincidir con el solicitado.
 
 ### Verificar una descarga manualmente
 
-Con OpenSSH (funciona igual en macOS y Linux, usado por `install.sh`):
+Con OpenSSH (funciona igual en macOS, Linux y Windows; lo usan `install.sh` e `install.ps1`):
 
 ```sh
 printf 'vela@release %s\n' "$(cat packaging/vela-release.pub)" > allowed_signers

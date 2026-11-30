@@ -2,7 +2,7 @@
 
 # Vela
 
-A native SSH and SFTP client for macOS and Linux, written in Rust with GPUI.
+A native SSH and SFTP client for macOS, Linux and Windows, written in Rust with GPUI.
 
 [![CI](https://github.com/Alejandro12120/Vela/actions/workflows/ci.yml/badge.svg)](https://github.com/Alejandro12120/Vela/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Alejandro12120/Vela?label=release)](https://github.com/Alejandro12120/Vela/releases)
@@ -28,6 +28,8 @@ Vela puts a dual-pane SFTP file manager and an SSH terminal in one native binary
 - **Desktop integration.** On macOS, you can drag files to and from Finder and copy or paste remote files with Finder. Deleting local files moves them to macOS Trash or freedesktop Trash on Linux.
 - **Themes and translucency.** Six built-in themes come with separate light and dark selections, a live color editor with contrast checks, and optional frosted glass.
 
+The file-pane path bar suggests directories as you type, for local and remote folders. Use ↑/↓ to highlight a suggestion, Tab or a click to accept and continue editing, and Enter to accept a highlighted directory and navigate. Without a highlight, Tab completes the common prefix and Enter opens the typed path. Esc closes suggestions. Hidden directories appear when you type a dot or enable hidden files.
+
 <table>
   <tr>
     <td width="50%">
@@ -45,16 +47,25 @@ Vela puts a dual-pane SFTP file manager and an SSH terminal in one native binary
 
 ### Quick install
 
+On macOS and Linux:
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Alejandro12120/Vela/main/install.sh | sh
+```
+
+On Windows, from PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/Alejandro12120/Vela/main/install.ps1 | iex
 ```
 
 The install script detects your OS and CPU architecture, downloads the matching archive from [GitHub Releases](https://github.com/Alejandro12120/Vela/releases), and checks both its Ed25519 signature and SHA-256 checksum before installing.
 
 - **macOS.** On Apple Silicon, the script installs `Vela.app` into `/Applications` with its native app icon so Spotlight and the Dock find it.
 - **Linux.** On x86_64 Wayland systems, the script installs the `vela` binary, its `.desktop` file, and its icon so Rofi, Fuzzel, Walker, and other launchers list it.
+- **Windows.** On x86_64, `install.ps1` installs `vela.exe` into `%LOCALAPPDATA%\Programs\Vela`, adds a **Vela** Start menu shortcut, and adds the folder to your user `PATH`. It verifies the release with the system `ssh-keygen.exe` and needs no administrator rights. Set `VELA_INSTALL_DIR`, `VELA_NO_SHORTCUT=1` or `VELA_NO_MODIFY_PATH=1` to change this.
 
-The installer defaults to the latest stable release. To include prereleases, use `sh -s -- --prerelease` at the end of the command above, or set `VELA_PRERELEASE=1` for the shell running the installer. Prerelease discovery requires Python 3. Use `--version <tag>` to install a specific release.
+The installer defaults to the latest stable release. To include prereleases, use `sh -s -- --prerelease` at the end of the command above, or set `VELA_PRERELEASE=1` for the shell running the installer. Prerelease discovery requires Python 3. Use `--version <tag>` to install a specific release. On Windows, run the script with `-Prerelease` or `-Version <tag>`, for example `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Alejandro12120/Vela/main/install.ps1))) -Prerelease`, or set `VELA_PRERELEASE=1` or `VELA_VERSION` before `irm … | iex`. The PowerShell installer needs no Python.
 
 ### Manual install
 
@@ -62,6 +73,7 @@ Download the archive for your system from [Releases](https://github.com/Alejandr
 
 - **macOS.** Extract `Vela-<version>-macos-aarch64.tar.gz` and move `Vela.app` into `/Applications`.
 - **Linux.** Extract `vela-<version>-linux-x86_64.tar.gz`, place `vela` in a directory on your `PATH` such as `~/.local/bin/vela`, and copy `vela.desktop` to `~/.local/share/applications/`.
+- **Windows.** Extract `vela-<version>-windows-x86_64.zip` and place `vela.exe` in a folder such as `%LOCALAPPDATA%\Programs\Vela`. In-app updates replace `vela.exe` in that folder.
 
 Every release includes detached `.sig` and `.sshsig` files, `SHA256SUMS.txt`, and a signed `manifest.json`. See [docs/RELEASES.md](docs/RELEASES.md) for manual verification commands.
 
@@ -83,8 +95,11 @@ Vela carries forward indexed remote-edit copies, including pending changes and c
 
 - **macOS.** Apple Silicon, macOS 14 or newer, and system OpenSSH.
 - **Linux.** An x86_64 machine running a Wayland compositor, a Vulkan driver such as `vulkan-intel` or `vulkan-radeon` or Mesa EGL, system OpenSSH, and `xdg-open`.
+- **Windows.** Windows 10 or 11 on x86_64, the built-in OpenSSH Client (`C:\Windows\System32\OpenSSH\ssh.exe`, an optional Windows feature that is installed by default on current releases), and a GPU with DirectX 11 or newer. Vela uses the system `ssh.exe`, `curl.exe` and `tar.exe`; it needs neither Git Bash nor MSYS2.
 
-Vela does not support Windows. On Wayland, file copy/paste works with Dolphin and other file managers when the compositor supports `ext-data-control-v1` or `zwlr-data-control-v1` (such as Hyprland and KWin). Other compositors retain internal pane copy/paste. On Wayland, remote files and folders can also be dragged out to Dolphin through the standard data-device protocol, without data-control. The first drag prepares a local copy (up to 2 GB); wait for “Ready to drag” and drag again. Dolphin offers Move, Copy and Link without modifiers: Copy keeps the temporary copy, while Move moves only that copy; a later drag prepares it again if needed. Local drag-out on Linux is disabled while Dolphin’s modifier/drop behavior for original files remains unverified.
+On Windows, Win32-OpenSSH has no dependable connection multiplexing, so the integrated terminal opens its own SSH connection. Vela answers its password prompt from the session's memory, so you type the password once per session. The SSH agent defaults to the `\\.\pipe\openssh-ssh-agent` pipe served by the OpenSSH Authentication Agent service or Bitwarden Desktop. Deleted local items go to the Recycle Bin. File copy/paste and drag-out with Explorer are not available yet, as on Linux before data-control support; copy within Vela's panes works.
+
+On Wayland, file copy/paste works with Dolphin and other file managers when the compositor supports `ext-data-control-v1` or `zwlr-data-control-v1` (such as Hyprland and KWin). Other compositors retain internal pane copy/paste. On Wayland, remote files and folders can also be dragged out to Dolphin through the standard data-device protocol, without data-control. The first drag prepares a local copy (up to 2 GB); wait for “Ready to drag” and drag again. A drop inside Vela cancels that preparation, since the other pane copies straight from the server with no size limit. A selection over 2 GB shows a notice only once the drag leaves the window, and copying it (Ctrl/Cmd+C) shows the same limit at once. Dolphin offers Move, Copy and Link without modifiers: Copy keeps the temporary copy, while Move moves only that copy; a later drag prepares it again if needed. Local drag-out on Linux is disabled while Dolphin’s modifier/drop behavior for original files remains unverified.
 
 ## MCP
 
@@ -99,7 +114,7 @@ Hover over the operation in an MCP approval to read the full paths or command. T
 <details>
 <summary>Show default shortcuts</summary>
 
-| Action | macOS | Linux |
+| Action | macOS | Linux / Windows |
 | --- | --- | --- |
 | Switch to Files or Terminal | `⌘1`, `⌘2` | `Ctrl+1`, `Ctrl+2` |
 | Toggle server sidebar | `⌘S` | `Ctrl+S` |

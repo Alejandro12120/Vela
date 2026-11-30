@@ -24,7 +24,9 @@ use tokio::{
 use crate::{
     ConnectionSpec, Entry, Error, ExecOptions, ExecOutput,
     agent::{self, AgentError, AgentKey},
-    askpass, sftp, ssh, transfer,
+    askpass,
+    path::remote,
+    sftp, ssh, transfer,
 };
 
 type Job = Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -230,6 +232,8 @@ impl Client {
                     let _ = send.send(Ok(Session {
                         commands: send_command,
                         terminal,
+                        #[cfg(windows)]
+                        askpass: master.askpass.channels(),
                     }));
                     serve(master, channel, process, commands, stopping).await;
                 }
@@ -472,6 +476,9 @@ pub struct Session {
     commands: async_channel::Sender<Command>,
     /// Connection spec and the directory that holds the master's control socket.
     terminal: Arc<(ConnectionSpec, PathBuf)>,
+    /// Askpass variables for each terminal's own `ssh.exe`.
+    #[cfg(windows)]
+    askpass: Arc<askpass::Channels>,
 }
 
 impl Session {
@@ -484,12 +491,24 @@ impl Session {
         self.commands.closed().await;
     }
 
-    /// Arguments for `ssh` that open a terminal on this session's master
-    /// connection, without authenticating again.
-    pub fn terminal_command(&self, remote_command: &str) -> Vec<std::ffi::OsString> {
-        self.terminal
-            .0
-            .terminal_command(&self.terminal.1, remote_command)
+    /// An `ssh` command that opens a terminal on this session's master
+    /// connection, without authenticating again. On Windows it opens its own
+    /// connection and answers prompts through this session's askpass server.
+    pub fn terminal_command(&self, remote_command: &str) -> ssh::TerminalCommand {
+        #[cfg(unix)]
+        let env = Vec::new();
+        // Only a failing system RNG leaves the variables out. ssh.exe then
+        // reports the failed login in the terminal.
+        #[cfg(windows)]
+        let env = self.askpass.env().unwrap_or_default();
+        ssh::TerminalCommand {
+            program: ssh::ssh_program(),
+            args: self
+                .terminal
+                .0
+                .terminal_command(&self.terminal.1, remote_command),
+            env,
+        }
     }
 
     pub fn same_connection(&self, other: &Self) -> bool {
@@ -510,7 +529,7 @@ impl Session {
     }
 
     pub async fn realpath(&self, path: PathBuf) -> Result<PathBuf, Error> {
-        self.run(move |sftp| async move { Ok(sftp.fs().canonicalize(path).await?) })
+        self.run(move |sftp| async move { Ok(sftp.fs().canonicalize(remote(&path)).await?) })
             .await
     }
 
@@ -615,7 +634,7 @@ impl Session {
     pub async fn rename(&self, from: PathBuf, to: PathBuf) -> Result<(), Error> {
         self.run(move |sftp| async move {
             transfer::ensure_remote_free(&sftp, &to).await?;
-            Ok(sftp.fs().rename(from, to).await?)
+            Ok(sftp.fs().rename(remote(&from), remote(&to)).await?)
         })
         .await
     }
@@ -630,7 +649,7 @@ impl Session {
     }
 
     pub async fn remove_file(&self, path: PathBuf) -> Result<(), Error> {
-        self.run(move |sftp| async move { Ok(sftp.fs().remove_file(path).await?) })
+        self.run(move |sftp| async move { Ok(sftp.fs().remove_file(remote(&path)).await?) })
             .await
     }
 

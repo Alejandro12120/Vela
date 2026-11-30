@@ -126,7 +126,7 @@ pub(super) struct Operations {
 #[derive(Clone)]
 pub(super) struct Drag {
     pub side: Side,
-    pane: EntityId,
+    pub(super) pane: EntityId,
     pub(super) paths: DragPaths,
     label: SharedString,
     icon: IconName,
@@ -341,6 +341,7 @@ impl Pane {
         let Some(target) = target.filter(|_| self.accepts_drag(drag, cx.entity_id())) else {
             return;
         };
+        self.drop_consumed_drag(drag, cx);
         let sources = drag.paths.iter().map(Path::to_path_buf).collect();
         let folder = target.folder;
         if drag.pane == cx.entity_id() {
@@ -584,10 +585,10 @@ impl Pane {
                         return;
                     }
                 };
-                let args = session.terminal_command(&command);
+                let ssh = session.terminal_command(&command);
                 let terminal = crate::external_terminal::ExternalTerminals::selected(cx).cloned();
                 executor
-                    .spawn(async move { crate::external_terminal::launch(terminal, &args).await })
+                    .spawn(async move { crate::external_terminal::launch(terminal, &ssh).await })
             }
         };
         cx.spawn_in(window, async move |pane, cx| {

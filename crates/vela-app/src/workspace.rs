@@ -375,7 +375,7 @@ impl Workspace {
                                     })
                                 }
                                 dev::ServerState::ErrorAuth => Connection::Error(Error::AuthFailed {
-                                    status: <std::process::ExitStatus as std::os::unix::process::ExitStatusExt>::from_raw(256),
+                                    status: exit_status_one(),
                                     stderr: "Permission denied (publickey,password).".into(),
                                 }),
                             };
@@ -1192,7 +1192,7 @@ impl Workspace {
                     return Err(Error::Cancelled);
                 }
                 let path = match server.initial_remote_path.clone() {
-                    Some(path) if path.is_absolute() => Ok(path),
+                    Some(path) if vela_core::path::is_remote_absolute(&path) => Ok(path),
                     Some(path) => session.home_dir().await.map(|home| home.join(path)),
                     None => session.home_dir().await,
                 };
@@ -1321,8 +1321,8 @@ impl Workspace {
             let command = vela_core::terminal_start_command(
                 &panes.remote().read(cx).directory().to_string_lossy(),
             );
-            let args = session.terminal_command(&command);
-            terminal.update(cx, |terminal, cx| terminal.start(args, window, cx));
+            let ssh = session.terminal_command(&command);
+            terminal.update(cx, |terminal, cx| terminal.start(ssh, window, cx));
         }
         cx.subscribe_in(
             panes.local(),
@@ -2657,6 +2657,18 @@ fn titlebar_height(window: &Window) -> gpui::Pixels {
     }
 }
 
+/// The status of an `ssh` that exited with code 1, for previews and tests.
+fn exit_status_one() -> std::process::ExitStatus {
+    #[cfg(unix)]
+    {
+        std::os::unix::process::ExitStatusExt::from_raw(256)
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::process::ExitStatusExt::from_raw(1)
+    }
+}
+
 #[cfg(not(target_os = "macos"))]
 fn titlebar_height(_: &Window) -> gpui::Pixels {
     px(0.)
@@ -3817,8 +3829,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (workspace, cx) = open(dir.path(), cx);
         let id = order(&workspace, cx)[0].0.clone();
-        let status =
-            || <std::process::ExitStatus as std::os::unix::process::ExitStatusExt>::from_raw(256);
+        let status = exit_status_one;
         let cases = vec![
             (
                 Error::AuthFailed {

@@ -24,11 +24,11 @@ Vela puts a dual-pane SFTP file manager and an SSH terminal in one native binary
 - **System OpenSSH transport.** Vela reads `~/.ssh/config` and uses its `ProxyJump` and `known_hosts` settings. It keeps one `ControlMaster` connection per server, so OpenSSH asks for a password, passphrase, or agent approval once per session.
 - **Bitwarden SSH agent and password auth.** The server form lists keys from your Bitwarden SSH agent and passes `IdentitiesOnly=yes` with the chosen public key, so extra keys do not exhaust authentication attempts. Password authentication prompts at connection time and never writes passwords to disk.
 - **Remote editing with upload on save.** Double-clicking a remote text file downloads a working copy and opens it in your editor, such as VS Code, Cursor, Zed, Sublime Text, or the OS default. When you save, Vela checks the remote file for conflicts and overwrites it in place, so the remote inode, owner, and permissions stay the same.
-- **Integrated SSH terminal.** Each connected server keeps its own SSH terminal tabs, built on `alacritty_terminal` and GPUI. A single tab fills the body; additional tabs show a compact strip with shell titles. Use + to open a terminal in the remote pane’s current directory. Settings → Terminal lets you choose an external terminal, import font and color settings, and reload the configuration. Open the active SSH session or run a remote script in a new tab or window of your chosen terminal. See [Terminal settings](docs/TERMINALS.md).
+- **Integrated SSH terminal.** Each connected server keeps its own SSH terminal tabs, built on `alacritty_terminal` and GPUI. A single tab fills the body; additional tabs show a compact strip with shell titles. Use + to open a terminal in the remote pane's current directory. Settings > Terminal lets you choose an external terminal, import font and color settings, and reload the configuration. Open the active SSH session or run a remote script in a new tab or window of your chosen terminal. See [Terminal settings](docs/TERMINALS.md).
 - **Desktop integration.** On macOS, you can drag files to and from Finder and copy or paste remote files with Finder. Deleting local files moves them to the macOS Trash, or to the freedesktop Trash on Linux.
 - **Themes and translucency.** Vela has six built-in themes, separate light and dark theme choices, a live color editor with contrast checks, and optional frosted glass.
 
-The file-pane path bar suggests directories as you type, for local and remote folders. Use ↑/↓ to highlight a suggestion, Tab or a click to accept and continue editing, and Enter to accept a highlighted directory and navigate. Without a highlight, Tab completes the common prefix and Enter opens the typed path. Esc closes suggestions. Hidden directories appear when you type a dot or enable hidden files.
+The file-pane path bar suggests directories as you type, for local and remote folders. Use Up and Down to highlight a suggestion, Tab or a click to accept and continue editing, and Enter to accept a highlighted directory and navigate. Without a highlight, Tab completes the common prefix and Enter opens the typed path. Esc closes suggestions. Hidden directories appear when you type a dot or enable hidden files.
 
 <table>
   <tr>
@@ -65,7 +65,7 @@ The install script detects your OS and CPU architecture, downloads the matching 
 - **Linux.** On x86_64 Wayland systems, the script installs the `vela` binary, its `.desktop` file, and its icon so Rofi, Fuzzel, Walker, and other launchers list it.
 - **Windows.** On x86_64, `install.ps1` installs `vela.exe` into `%LOCALAPPDATA%\Programs\Vela`, adds a **Vela** Start menu shortcut, and adds the folder to your user `PATH`. It verifies the release with the system `ssh-keygen.exe` and needs no administrator rights. Set `VELA_INSTALL_DIR`, `VELA_NO_SHORTCUT=1` or `VELA_NO_MODIFY_PATH=1` to change this.
 
-The installer defaults to the latest stable release. To include prereleases, append `sh -s -- --prerelease` to the command above, or set `VELA_PRERELEASE=1` in the shell that runs the installer. Finding prereleases requires Python 3. Use `--version <tag>` to install a specific release. On Windows, pass `-Prerelease` or `-Version <tag>` to the script, for example `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Alejandro12120/Vela/main/install.ps1))) -Prerelease`. You can also set `VELA_PRERELEASE=1` or `VELA_VERSION` before running `irm … | iex`. The PowerShell installer needs no Python.
+The installer defaults to the latest stable release. To include prereleases, append `sh -s -- --prerelease` to the command above, or set `VELA_PRERELEASE=1` in the shell that runs the installer. Finding prereleases requires Python 3. Use `--version <tag>` to install a specific release. On Windows, pass `-Prerelease` or `-Version <tag>` to the script, for example `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Alejandro12120/Vela/main/install.ps1))) -Prerelease`. You can also set `VELA_PRERELEASE=1` or `VELA_VERSION` before running `irm ... | iex`. The PowerShell installer needs no Python.
 
 ### Manual install
 
@@ -81,7 +81,7 @@ Every release includes detached `.sig` and `.sshsig` files, `SHA256SUMS.txt`, an
 
 Click the check-for-updates button on the right side of the sidebar footer. When an update is available, hover over the button for the version and a short preview of the release notes. Click the button to review and confirm the update. Vela verifies the signed manifest and release archive, shows installation progress above the footer, and restarts automatically when the update finishes.
 
-**Settings → Updates** shows the installed version. Turn on **Include Prereleases** to check for the highest published version, including release candidates. Vela checks again as soon as you change the setting. Turning it off while running a prerelease offers the latest stable version, even when that version is older.
+**Settings > Updates** shows the installed version. Turn on **Include Prereleases** to check for the highest published version, including release candidates. Vela checks again as soon as you change the setting. Turning it off while running a prerelease offers the latest stable version, even when that version is older.
 
 You can also update by running the install script again or downloading a release by hand.
 
@@ -105,7 +105,7 @@ On Wayland, file copy/paste works with Dolphin and other file managers when the 
 
 The MCP server is available on Linux, macOS and Windows. Windows uses a same-user named pipe at `\\.\pipe\vela-mcp-<sid>`, with SID verification on both peers. Native Windows end-to-end verification remains pending.
 
-Open **Settings → MCP** to register Vela with supported clients and manage permission profiles. Use **MCP Access…** in a server's context menu or details header to choose its availability and rules. The global switch and new servers start disabled. While MCP is enabled, the **Agents** control shows live activity, pending approvals, temporary approvals and available rollbacks. Settings changes apply to the open app.
+Open **Settings > MCP** to register Vela with supported clients and manage permission profiles. Use **MCP Access...** in a server's context menu or details header to choose its availability and rules. The global switch and new servers start disabled. While MCP is enabled, the **Agents** control shows live activity, pending approvals, temporary approvals and available rollbacks. Settings changes apply to the open app.
 
 Run `vela mcp` as a stdio MCP server for Vela's SSH and SFTP tools. The CLI also supports `vela mcp status`, `vela mcp install --all` and `vela mcp uninstall --harness <id>`. In builds with the `dev` feature, use temporary directories for `VELA_CONFIG_DIR` and `VELA_MCP_HARNESS_HOME`, then set `VELA_DEV_SETTINGS=mcp` to scroll to the section or `VELA_DEV_MCP_VIEW=harnesses|server:<display name>` to open a dialog at startup. `VELA_DEV_MCP_DIFF=<harness-id>` previews a pending dry-run diff in the installer. See the [MCP setup and integration guide](docs/MCP.md).
 

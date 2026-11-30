@@ -1,29 +1,29 @@
-# MCP de Vela
+# Vela MCP
 
-El servidor MCP está disponible en Linux, macOS y Windows. La verificación nativa de extremo a extremo en Windows sigue pendiente.
+The MCP server runs on Linux, macOS, and Windows. Native end-to-end verification on Windows is still pending.
 
-Los ámbitos locales de Windows aceptan separadores / y \, ~ y rutas con unidad absoluta (C:/Projects/**). La comparación local ignora mayúsculas; .ssh y la configuración de Vela siempre se protegen. Se rechazan rutas de dispositivo, UNC, unidades relativas y recorridos por encima de la raíz. Las rutas remotas mantienen la sintaxis POSIX y distinguen mayúsculas. Los nombres remotos con backslash no se admiten en Windows porque el adaptador del núcleo los interpreta como separadores.
+Windows local scopes accept `/` and `\` separators, `~`, and absolute drive paths (`C:/Projects/**`). Local matching ignores case, and `.ssh` and Vela's configuration directory stay protected. Device paths, UNC paths, drive-relative paths, and traversal above the root are rejected. Remote paths keep POSIX syntax and remain case-sensitive. Windows rejects remote names containing backslashes because the core adapter treats them as path separators.
 
-En Windows, el endpoint predeterminado es `\\.\pipe\vela-mcp-<sid>`. Los overrides solo aceptan pipes locales bajo `\\.\pipe\`, con un nombre no vacío sin separadores, NUL ni `..`. La DACL protegida solo concede acceso al usuario actual; ambos extremos verifican el SID del proceso del otro. El cliente usa `SECURITY_IDENTIFICATION` para impedir suplantación. Una primera instancia exclusiva rechaza endpoints ocupados y cada conexión aceptada obtiene un nuevo listener antes de iniciar el protocolo. El límite de clientes, Hello/Welcome, NDJSON de hasta 16 MiB, progreso, cancelación y apagado se comparten con Unix.
+On Windows, the default endpoint is `\\.\pipe\vela-mcp-<sid>`. Overrides accept only local pipes under `\\.\pipe\` with a non-empty name containing no separators, NUL, or `..`. A protected DACL grants access only to the current user, and both peers verify each other's process SID. The client uses `SECURITY_IDENTIFICATION` to prevent impersonation. An exclusive first instance rejects occupied endpoints, and each accepted connection opens a new listener before starting the protocol. Client limits, Hello/Welcome, NDJSON frames up to 16 MiB, progress, cancellation, and shutdown match Unix.
 
-Las rutas de los harnesses parten de `%USERPROFILE%`: `.claude.json`, `.codex\config.toml`, `.cursor\mcp.json`, `.config\opencode\opencode.json` (o `.jsonc`) y `.gemini\config\mcp_config.json`. Se conservan `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `XDG_CONFIG_HOME` absoluto y el fallback legado `.gemini\antigravity\mcp_config.json` cuando no se detecta `agy`. La detección en PATH respeta `PATHEXT` (`.EXE;.CMD;.BAT;.COM` por defecto). El ejecutable se registra sin prefijo Win32 verbatim para funcionar con Node/Electron. Los locks de los harnesses viven en un directorio temporal dedicado, sin añadir archivos al perfil ni a los directorios de los clientes.
+Harness paths start at `%USERPROFILE%`: `.claude.json`, `.codex\config.toml`, `.cursor\mcp.json`, `.config\opencode\opencode.json` (or `.jsonc`), and `.gemini\config\mcp_config.json`. `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, absolute `XDG_CONFIG_HOME`, and the legacy `.gemini\antigravity\mcp_config.json` fallback (when `agy` is absent) still apply. `PATH` lookup respects `PATHEXT` (`.EXE;.CMD;.BAT;.COM` by default). Vela registers the executable without a Win32 verbatim prefix so Node and Electron clients can launch it. Harness locks live in a dedicated temporary directory and add no files to the user profile or client directories.
 
-Windows no usa ControlMaster. Exec y rename exclusivo abren su propio `ssh.exe`, sin consola, TTY ni forwarding, y exigen una clave de host ya conocida. Askpass de solo caché reutiliza la contraseña en memoria una vez por proceso; si falta o se rechaza, falla sin mostrar prompts. La conexión interactiva y la terminal conservan sus prompts habituales. Headless sigue admitiendo únicamente autenticación por agente. En ajustes, el endpoint aparece como **Local Pipe**.
+Windows does not use `ControlMaster`. `exec` and exclusive rename start their own `ssh.exe` with no console, TTY, or forwarding, and require a known host key. Cache-only askpass reuses the in-memory password once per process; if the cache is empty or rejected, the call fails without prompting. Interactive connections and terminals keep their normal prompts. Headless mode still supports only SSH agent authentication. In Settings, the endpoint appears as **Local Pipe**.
 
-Ejecuta `vela mcp` como proceso stdio de tu cliente MCP. El cliente envía una solicitud JSON-RPC por línea en stdin y recibe respuestas y notificaciones en stdout. Vela escribe los diagnósticos en stderr. El servidor negocia las versiones `2024-11-05` y `2025-03-26` y publica los esquemas de las 15 herramientas v1 en `tools/list`. [Especificación del transporte MCP stdio](https://modelcontextprotocol.io/specification/2025-03-26/basic/transports).
+Run `vela mcp` as your MCP client's stdio process. The client sends one JSON-RPC request per line on stdin and reads responses and notifications from stdout. Vela writes diagnostics to stderr. The server negotiates protocol versions `2024-11-05` and `2025-03-26` and publishes the 15 v1 tool schemas in `tools/list`. See the [MCP stdio transport specification](https://modelcontextprotocol.io/specification/2025-03-26/basic/transports).
 
 ```sh
-vela mcp [--headless] [--socket <ruta>] [--config-dir <ruta>] [--help]
+vela mcp [--headless] [--socket <path>] [--config-dir <path>] [--help]
 ```
 
-- `--config-dir` prevalece sobre `VELA_CONFIG_DIR`. Sin un directorio explícito, Vela carga `servers.toml`, `settings.toml` y `mcp.toml` desde su directorio habitual. Un directorio explícito también selecciona su fichero `known_hosts` para SSH.
-- `--socket` prevalece sobre `VELA_MCP_SOCK`. En Unix, la ruta predeterminada es `/tmp/vela-<uid>/mcp.sock`; una alternativa debe ser absoluta y tener un directorio padre privado, de tu usuario y con permisos `0700`. En Windows se aplican las reglas de named pipes descritas arriba.
-- `--headless` desactiva el puente y el lanzamiento de la interfaz, incluso si `headless_ask = "open_vela"`.
-- `--help` imprime el uso en stderr y termina.
+- `--config-dir` overrides `VELA_CONFIG_DIR`. Without an explicit directory, Vela loads `servers.toml`, `settings.toml`, and `mcp.toml` from its default config directory. An explicit directory also selects its `known_hosts` file for SSH.
+- `--socket` overrides `VELA_MCP_SOCK`. On Unix, the default path is `/tmp/vela-<uid>/mcp.sock`; an override must be absolute and live in a private parent directory owned by your user with mode `0700`. On Windows, the named pipe rules above apply.
+- `--headless` disables the IPC bridge and GUI launch, even when `headless_ask = "open_vela"`.
+- `--help` prints usage to stderr and exits.
 
-## Connect Agents
+## Connect agents
 
-Vela registra un servidor de usuario llamado `vela` en Linux y macOS. La entrada apunta a la ruta absoluta y canónica del ejecutable en uso. En macOS es el binario dentro de `Vela.app/Contents/MacOS`.
+Vela registers a user-level server named `vela` on Linux, macOS, and Windows. The entry points to the canonical absolute path of the running executable. On macOS, that is the binary inside `Vela.app/Contents/MacOS`.
 
 ```sh
 vela mcp status
@@ -33,161 +33,160 @@ vela mcp install --all
 vela mcp uninstall --harness cursor
 ```
 
-`status` enumera los cinco agentes y, cuando están detectados, su ruta y el estado de la entrada. `--json` devuelve una lista con los campos `harness`, `status` y, según el estado, `config_path`, `config_exists`, `entry`, `error` o `reason` y `snippet`. `install` y `uninstall` aceptan varios `--harness`. `--all` añade los agentes detectados por configuración, ejecutable en `PATH` o app de macOS en `/Applications` o `~/Applications`. Los resultados van a stdout y los diagnósticos a stderr. `vela mcp` sin subcomando sigue usando stdout solo para el protocolo.
+`status` lists all five harnesses and, when detected, their config path and entry state. `--json` returns an array with `harness`, `status`, and depending on state, `config_path`, `config_exists`, `entry`, `error` or `reason`, and `snippet`. `install` and `uninstall` accept multiple `--harness` flags. `--all` targets harnesses detected by config file, executable on `PATH`, or macOS app bundle in `/Applications` or `~/Applications`. Command output goes to stdout and diagnostics go to stderr. `vela mcp` without a subcommand still reserves stdout for the MCP protocol.
 
-En los estados `outdated` y `conflict`, `entry.found` describe el ejecutable anterior, el programa en conflicto o el host de una URL HTTP(S) con el formato `url: <host>`. Se muestra también debajo del agente en la salida de texto. Se limita a unos 200 caracteres y omite argumentos, variables de entorno, cabeceras, credenciales de URL, puerto, ruta, consulta y fragmento. Si falta el programa se muestra `(no command)`. Si el host no se puede extraer de forma segura se muestra `url: (no host)`.
+In `outdated` and `conflict` states, `entry.found` reports the previous executable, the conflicting program, or the host of an HTTP(S) URL formatted as `url: <host>`. Text output prints it under the harness line. Vela truncates it to about 200 characters and strips arguments, environment variables, headers, URL credentials, port, path, query, and fragment. A missing command prints `(no command)`. A URL whose host cannot be safely parsed prints `url: (no host)`.
 
-Fuentes oficiales consultadas el 2026-11-26. En los ejemplos, `<vela>` representa la ruta canónica del binario.
+Official sources checked on 2026-11-26. In the table below, `<vela>` stands for the canonical binary path.
 
-| ID | Configuración de usuario | Entrada |
+| ID | User config | Entry |
 | --- | --- | --- |
-| `claude-code` | `~/.claude.json` o `$CLAUDE_CONFIG_DIR/.claude.json` | `mcpServers.vela` con `type = "stdio"`, `command = "<vela>"`, `args = ["mcp"]` y `env = {}`. [Anthropic MCP](https://code.claude.com/docs/en/mcp) · [Ruta con override](https://code.claude.com/docs/en/mcp-quickstart) |
-| `codex` | `~/.codex/config.toml` o `$CODEX_HOME/config.toml` | Tabla `[mcp_servers.vela]` con `command = "<vela>"` y `args = ["mcp"]`. [Tipos MCP de Codex](https://github.com/openai/codex/blob/main/codex-rs/config/src/mcp_types.rs) · [Resolución de CODEX_HOME](https://github.com/openai/codex/blob/main/codex-rs/utils/home-dir/src/lib.rs) |
-| `cursor` | `~/.cursor/mcp.json` | `mcpServers.vela` con `type = "stdio"`, `command = "<vela>"` y `args = ["mcp"]`. Vela reconoce `cursor`, `cursor-agent` y el alias oficial `agent` que resuelve a `cursor-agent`. [Cursor MCP](https://cursor.com/docs/mcp) · [Instalador oficial](https://cursor.com/install) |
-| `opencode` | `~/.config/opencode/opencode.json` o `opencode.jsonc`. Si `XDG_CONFIG_HOME` es absoluto, se usa su subdirectorio `opencode/`. | En v2, `mcp.servers.vela` con `type = "local"` y `command = ["<vela>", "mcp"]`. Si ya hay servidores v1 directamente bajo `mcp` y no existe `mcp.servers`, mantiene esa estructura y añade `enabled = true`. [Configuración](https://opencode.ai/docs/config/) · [MCP v2](https://opencode.ai/docs/mcp-servers/) · [Migración v1](https://opencode.ai/docs/migrate-v1/) |
-| `antigravity` | `~/.gemini/config/mcp_config.json` en App, IDE y CLI. Si solo existe el archivo legado `~/.gemini/antigravity/mcp_config.json` y no se detecta `agy`, Vela usa ese archivo. | `mcpServers.vela` con `command = "<vela>"` y `args = ["mcp"]`. [Google Antigravity MCP](https://antigravity.google/docs/mcp) · [CLI](https://antigravity.google/docs/install) |
+| `claude-code` | `~/.claude.json` or `$CLAUDE_CONFIG_DIR/.claude.json` | `mcpServers.vela` with `type = "stdio"`, `command = "<vela>"`, `args = ["mcp"]`, and `env = {}`. [Anthropic MCP](https://code.claude.com/docs/en/mcp) · [Override path](https://code.claude.com/docs/en/mcp-quickstart) |
+| `codex` | `~/.codex/config.toml` or `$CODEX_HOME/config.toml` | `[mcp_servers.vela]` table with `command = "<vela>"` and `args = ["mcp"]`. [Codex MCP types](https://github.com/openai/codex/blob/main/codex-rs/config/src/mcp_types.rs) · [CODEX_HOME resolution](https://github.com/openai/codex/blob/main/codex-rs/utils/home-dir/src/lib.rs) |
+| `cursor` | `~/.cursor/mcp.json` | `mcpServers.vela` with `type = "stdio"`, `command = "<vela>"`, and `args = ["mcp"]`. Vela recognizes `cursor`, `cursor-agent`, and the official `agent` alias that resolves to `cursor-agent`. [Cursor MCP](https://cursor.com/docs/mcp) · [Official installer](https://cursor.com/install) |
+| `opencode` | `~/.config/opencode/opencode.json` or `opencode.jsonc`. If `XDG_CONFIG_HOME` is absolute, Vela uses its `opencode/` subdirectory. | In v2, `mcp.servers.vela` with `type = "local"` and `command = ["<vela>", "mcp"]`. If v1 servers already exist directly under `mcp` and `mcp.servers` does not exist, Vela keeps that layout and adds `enabled = true`. [Config](https://opencode.ai/docs/config/) · [MCP v2](https://opencode.ai/docs/mcp-servers/) · [v1 migration](https://opencode.ai/docs/migrate-v1/) |
+| `antigravity` | `~/.gemini/config/mcp_config.json` across App, IDE, and CLI. If only the legacy `~/.gemini/antigravity/mcp_config.json` exists and `agy` is not detected, Vela uses that file. | `mcpServers.vela` with `command = "<vela>"` and `args = ["mcp"]`. [Google Antigravity MCP](https://antigravity.google/docs/mcp) · [CLI](https://antigravity.google/docs/install) |
 
-- La instalación crea la entrada si falta. Si apunta a una ruta absoluta anterior cuyo ejecutable se llama `vela` y cuyo único argumento es `mcp`, cambia solo la ruta en `command` (`command[0]` en OpenCode). Conserva los argumentos, los ajustes personalizados y las subtablas de Codex. Otro comando con ese nombre requiere `--force`. En ese caso, la instalación sustituye la entrada completa y la desinstalación la elimina. Volver a instalar la misma entrada conserva el archivo y su fecha de modificación. La desinstalación conserva el archivo y deja vacío el contenedor que pierde su última entrada.
-- Vela edita por posición en JSON y usa `toml_edit` 0.25.19 en Codex para conservar el orden y el formato existentes. Actualizar solo la ruta conserva todos los finales de línea. Al crear, sustituir o quitar una entrada TOML, conserva los finales uniformes y normaliza a LF si se mezclan LF y CRLF. Si el archivo falta, crea el mínimo necesario con permisos `0600` y directorios nuevos con `0700`. Si ya existe, conserva su modo y guarda el original en `<archivo>.vela.bak` con `0600`. Cada cambio reemplaza la copia anterior. Un enlace simbólico se conserva, y tanto la escritura como la copia se hacen junto a su destino.
-- Vela edita los JSONC de OpenCode, incluidos los `.json` con comentarios o comas finales. Conserva los comentarios entre entradas y el texto de las cadenas, incluidas las URL con `//` o `/*`. Al añadir un miembro, mantiene la coma final si el contenedor ya la tenía. Desinstalar la entrada recién añadida recupera los bytes originales cuando el contenedor ya existía. Si la instalación tuvo que crear un contenedor, este se conserva al desinstalar. Los comentarios dentro de la entrada `vela` pueden perderse al quitarla o sustituirla con `--force`.
-- Los archivos inválidos y las claves duplicadas en la ruta editada se conservan intactos. OpenCode requiere edición manual si coexisten `opencode.json` y `opencode.jsonc`, o si una entrada v1 `mcp.vela` comparte archivo con `mcp.servers`. OpenCode 2.4.2 carga ambos archivos y da mayor prioridad al JSONC. Las configuraciones MCP inline o punteadas de Codex también requieren edición manual. [Descubrimiento en OpenCode 2.4.2](https://github.com/anomalyco/opencode/blob/v2.4.2/packages/core/src/config/discovery.ts#L13) · [Selector de escritura en OpenCode 2.4.2](https://github.com/anomalyco/opencode/blob/v2.4.2/packages/core/src/config.ts#L510)
-- Vela sincroniza los archivos temporales en el mismo directorio y publica el cambio atómicamente. Serializa sus propias escrituras y compara tamaño, fecha de modificación y SHA-256 justo antes de publicar. Ante un cambio externo detectado, vuelve a leer, fusionar e intentar una vez. Una segunda modificación aborta la operación. Los procesos externos pueden escribir después de la última comprobación.
-- `--dry-run` imprime el diff unificado sin crear archivos, directorios ni copias. En una configuración compacta, una línea modificada del diff puede incluir otros valores que estaban en la misma línea. Las pruebas con una compilación `--features dev` pueden fijar `VELA_MCP_HARNESS_HOME` a un directorio absoluto temporal. El override aísla las rutas de configuración y desactiva la detección por `PATH` o apps.
+- Installing creates the entry if missing. If an existing entry points to an older absolute path whose executable is named `vela` and whose sole argument is `mcp`, Vela updates only the path in `command` (`command[0]` in OpenCode). Custom arguments, extra settings, and Codex subtables stay intact. Any other command under that name requires `--force`. With `--force`, install replaces the whole entry and uninstall removes it. Reinstalling an identical entry leaves the file and its modification time untouched. Uninstalling keeps the file and leaves an empty container when removing its last entry.
+- Vela edits JSON by byte offset and uses `toml_edit` 0.25.19 for Codex to preserve key order and formatting. Path-only updates preserve all line endings. Creating, replacing, or removing a TOML entry preserves uniform line endings and normalizes mixed LF/CRLF to LF. Missing files are created with minimal content and mode `0600`, inside new directories with mode `0700`. Existing files keep their mode, and Vela writes a backup to `<file>.vela.bak` with mode `0600`. Each write overwrites the previous backup. Symlinks stay intact, and Vela writes both the target file and its backup beside the symlink target.
+- Vela edits OpenCode JSONC files, including `.json` files with comments or trailing commas. Comments between entries and string contents (including URLs containing `//` or `/*`) stay intact. Adding a member keeps a trailing comma if the container already used one. Uninstalling a newly added entry restores the original bytes when the container already existed. If installation created a container, uninstalling keeps it. Comments inside the `vela` entry itself may be lost when removing or replacing it with `--force`.
+- Invalid files and duplicate keys on the edited path remain untouched. OpenCode requires manual editing when `opencode.json` and `opencode.jsonc` coexist, or when a v1 `mcp.vela` entry shares a file with `mcp.servers`. OpenCode 2.4.2 loads both files and gives JSONC higher priority. Inline or dotted Codex MCP tables also require manual editing. [OpenCode 2.4.2 discovery](https://github.com/anomalyco/opencode/blob/v2.4.2/packages/core/src/config/discovery.ts#L13) · [OpenCode 2.4.2 write selector](https://github.com/anomalyco/opencode/blob/v2.4.2/packages/core/src/config.ts#L510)
+- Vela fsyncs temporary files in the same directory and publishes changes atomically. It serializes its own writes and checks size, mtime, and SHA-256 right before publishing. If an external write occurred, Vela rereads, merges, and retries once. A second concurrent change aborts the operation. External processes can still write after the final check.
+- `--dry-run` prints a unified diff without creating files, directories, or backups. In compact configs, a changed diff line may include neighboring values on the same line. Tests built with `--features dev` can set `VELA_MCP_HARNESS_HOME` to a temporary absolute directory. That override isolates config paths and disables `PATH` and app bundle detection.
 
-### Códigos de salida
+### Exit codes
 
-- `0` indica éxito. `status` también lo usa cuando informa de un problema en un archivo.
-- `1` indica un error operativo, un archivo inválido o dos cambios concurrentes detectados.
-- `2` indica uso incorrecto, incluida la falta de `--harness` o `--all` en una operación.
-- `3` indica un conflicto o que hace falta edición manual. Las operaciones sobre varios agentes continúan con los demás y devuelven el mayor código de los agentes procesados.
+- `0`: success. `status` also returns `0` when reporting a problem in a config file.
+- `1`: operational error, invalid file, or two concurrent modifications detected.
+- `2`: invalid usage, including omitting both `--harness` and `--all`.
+- `3`: conflict or manual editing required. Multi-harness operations continue through the remaining harnesses and return the highest exit code.
 
-## Política y conexiones
+## Policy and connections
 
-El acceso MCP está desactivado de fábrica. Para usar el modo headless, habilítalo en `mcp.toml` y configura el ID de un servidor de `servers.toml` con `availability = "headless"`, un perfil y el ámbito remoto que quieras compartir. Este ejemplo comparte `/srv/proyecto/` con el perfil de solo lectura.
+MCP access starts disabled. To use headless mode, enable it in `mcp.toml` and configure a server ID from `servers.toml` with `availability = "headless"`, a profile, and the remote paths you want to expose. This example shares `/srv/project/` with the read-only profile:
 
 ```toml
 enabled = true
 headless_ask = "deny"
 
-[servers."id-del-servidor"]
+[servers."server-id"]
 availability = "headless"
 profile_id = "readonly"
-allowed_remote_paths = ["/srv/proyecto/**"]
+allowed_remote_paths = ["/srv/project/**"]
 ```
 
-El runtime solo abre sesiones propias para servidores `headless` que usan autenticación por agente. El socket del agente se toma del servidor, del ajuste global en `settings.toml` o del primer socket de Bitwarden detectado, en ese orden. OpenSSH conserva su resolución habitual si ninguno está configurado. El modo headless rechaza los prompts de SSH, incluida la confirmación de una clave de host desconocida. Los sockets de control están en directorios privados por conexión, bajo un directorio temporal del proceso que se elimina al cerrar stdin. Las copias de rollback se guardan en `mcp-rollback/` dentro de la configuración.
+The runtime opens its own SSH sessions only for `headless` servers that use SSH agent authentication. Vela picks the agent socket from the server entry, then the global setting in `settings.toml`, then the first detected Bitwarden socket. OpenSSH falls back to its default resolution if none is set. Headless mode rejects all SSH prompts, including unknown host key confirmation. Control sockets live in private per-connection directories under a process temporary directory that Vela deletes when stdin closes. Rollback backups live in `mcp-rollback/` inside the config directory.
 
-Si un servidor IPC responde al inicio, las llamadas se envían por el puente. Con `headless_ask = "open_vela"`, una aprobación pendiente o el acceso a un servidor `on_demand_ask` o `connected_only` pueden iniciar Vela. El runtime espera hasta cinco segundos a que aparezca el IPC. Una vez conectado, cierra sus sesiones SSH propias, reenvía la llamada para una nueva evaluación y mantiene el puente para las siguientes. Cuando MCP está habilitado, la ventana de Vela mantiene un broker IPC y usa sus sesiones SSH abiertas. Puede abrir una sesión bajo demanda tras una aprobación específica de conexión y volver a evaluar la operación con el servidor conectado.
+If an IPC server answers at startup, Vela forwards calls over the bridge. With `headless_ask = "open_vela"`, a pending approval or access to an `on_demand_ask` or `connected_only` server can launch Vela. The runtime waits up to five seconds for the IPC endpoint to appear. Once connected, it closes its own SSH sessions, forwards the call for re-evaluation, and keeps using the bridge for later calls. While MCP is enabled, the Vela window runs an IPC broker and reuses its open SSH sessions. It can open an on-demand session after a dedicated connect approval and re-evaluate the operation once connected.
 
-## Mover y eliminar archivos remotos
+## Moving and deleting remote files
 
-- `fs_move` mueve o renombra un archivo o directorio. Usa rutas absolutas para `from` y `to`. Una barra final se normaliza. El destino indica el nombre final y su directorio padre debe existir. Para mover `/srv/a.txt` dentro de `/srv/archivo`, indica `/srv/archivo/a.txt`. Cualquier elemento que ya ocupe ese nombre produce un error, incluidos directorios y enlaces simbólicos. La política comprueba el origen y el destino, incluidas sus rutas canónicas. Vela usa el renombrado estándar de SFTP v3. Si el servidor anuncia `posix-rename@openssh.com`, Vela abre un segundo canal SFTP temporal en la misma conexión SSH para usar el renombrado estándar. El servidor debe permitir el movimiento entre ambas rutas. Mover no guarda copia de rollback.
-- `fs_delete` con `recursive: false` (el valor predeterminado) elimina un archivo o un directorio vacío. Si el directorio tiene contenido, la llamada falla y conserva todas sus entradas. Usa `recursive: true` para eliminar todo el árbol. Las copias de rollback se aplican a archivos eliminados sin recursión, según los límites configurados. Borrar una carpeta vacía no guarda copia de rollback, pero se puede volver a crear con `fs_mkdir`.
+- `fs_move` moves or renames a file or directory. Pass absolute paths for `from` and `to`. Trailing slashes are normalized. `to` is the final path and its parent directory must exist. To move `/srv/a.txt` into `/srv/archive`, pass `/srv/archive/a.txt`. If anything already exists at `to`, including a directory or symlink, the call fails. Policy checks both source and destination, including their canonical paths. Vela uses standard SFTP v3 rename. If the server advertises `posix-rename@openssh.com`, Vela opens a second temporary SFTP channel on the same SSH connection to run standard rename. The server must permit moving between both paths. Moving creates no rollback backup.
+- `fs_delete` with `recursive: false` (the default) deletes a file or an empty directory. If the directory is non-empty, the call fails and leaves all entries intact. Pass `recursive: true` to delete the whole tree. Rollback backups apply to non-recursive file deletions within the configured limits. Deleting an empty folder creates no rollback backup, because you can recreate it with `fs_mkdir`.
 
-Las herramientas de archivos devuelven mensajes específicos para rutas ausentes, destinos ocupados, directorios con contenido, permisos insuficientes, tipos de ruta incorrectos y operaciones que el servidor no admite. Si el estado de SFTP v3 es ambiguo y Vela no puede distinguir la causa, devuelve un mensaje general. Las respuestas omiten los diagnósticos sin filtrar del servidor.
+File tools return specific errors for missing paths, occupied destinations, non-empty directories, insufficient permissions, wrong path types, and unsupported server operations. When an SFTP v3 status is ambiguous and Vela cannot distinguish the cause, it returns a generic message. Responses omit raw server diagnostics.
 
-## Integración del anfitrión
+## Host integration
 
-- `harness` expone `detect_all`, `install`, `uninstall` y `snippet` para integrar el registro en una interfaz. Las operaciones de disco son síncronas y reciben un `HarnessEnv` explícito y un `VelaCommand` canónico. El informe incluye la ruta seleccionada, la acción y, cuando corresponde, la copia o el diff de la simulación.
-- `protocol::serve_stdio` ejecuta el servidor con cualquier `AsyncBufRead` y `AsyncWrite`. `ToolHandler` recibe una `ToolCall` tipada, el nombre y la versión declarados por el cliente, y un `ProgressReporter`.
-- `ipc::IpcServer::bind` valida el directorio, verifica el UID de cada cliente y crea el socket con permisos `0600` en Unix; en Windows aplica la DACL y las comprobaciones de SID descritas arriba. Ambos transportes aplican un límite de 16 MiB por trama. `IpcServer::run` recibe el handler y un futuro de apagado. `IpcClient` mantiene una conexión multiplexada y envía `Cancel` al descartar una llamada.
-- El anfitrión puede evaluar una `ToolCall` contra su `Executor` con `ApprovalMode::Normal` y usar `ApprovedOnce` tras la aprobación. El futuro de la llamada debe mantener la inscripción en la cola de aprobación. Cuando se recibe una cancelación o se cierra la conexión, ese futuro se descarta y la inscripción puede retirarse. Una operación ya enviada a SSH puede completarse.
-- `headless::McpRuntime` selecciona y mantiene el modo. Recibe un `VelaLauncher` inyectable y expone `shutdown` para esperar la salida del worker SSH antes de limpiar el directorio de control.
+- `harness` exposes `detect_all`, `install`, `uninstall`, and `snippet` for GUI registration. Disk operations are synchronous and take an explicit `HarnessEnv` and canonical `VelaCommand`. Reports include the chosen path, the action, and when applicable, the backup path or dry-run diff.
+- `protocol::serve_stdio` runs the server over any `AsyncBufRead` and `AsyncWrite`. `ToolHandler` receives a typed `ToolCall`, the client's declared name and version, and a `ProgressReporter`.
+- `ipc::IpcServer::bind` validates the directory, checks each client's UID, and creates the socket with mode `0600` on Unix. On Windows, it applies the DACL and SID checks described above. Both transports enforce a 16 MiB frame limit. `IpcServer::run` takes the handler and a shutdown future. `IpcClient` keeps a multiplexed connection and sends `Cancel` when a call is dropped.
+- The host can evaluate a `ToolCall` against its `Executor` with `ApprovalMode::Normal` and rerun with `ApprovedOnce` after approval. The call future owns its entry in the approval queue. When cancellation arrives or the connection closes, dropping that future removes the entry. An operation already sent to SSH may still finish.
+- `headless::McpRuntime` selects and maintains the active mode. It accepts an injectable `VelaLauncher` and exposes `shutdown` to wait for the SSH worker to exit before cleaning up the control directory.
 
-## Interfaz
+## Interface
 
-| Control | Modelo | Estado |
+| Control | Model | Status |
 | --- | --- | --- |
-| Servidor MCP local y dirección IPC/stdio | `enabled` y `ipc::socket_path` | Existe |
-| Harnesses, detección y acciones | `harness::detect_all`, `install`, `uninstall`, `dry_run`, `force` | Existe |
-| Estado, ruta, ejecutable y copia de cada harness | `HarnessStatus`, `EntryState`, `ChangeReport`, `VelaCommand` | Existe |
-| JSON manual y snippets por cliente | `harness::snippet` y comando canónico | Existe |
-| Ruta personalizada del harness | Sin soporte en M4 | Pendiente |
-| Con Vela cerrada | `headless_ask` | Existe |
-| Ocultar dirección y usuario globalmente | `hide_server_identity` | Existe |
-| Compartir carpeta abierta | `share_ui_context`, herramienta `get_ui_context` | Disponible con el puente gráfico |
-| Espera máxima | `approval_timeout_secs` | Disponible con el puente gráfico |
-| Perfiles de fábrica y propios | `presets` y `profiles` | Existe |
-| Duplicación, resumen y protección de perfiles en uso | Operaciones del editor sobre `profiles` y `servers` | Añadido |
-| Selector y simulador | `PolicyEngine` | Existe |
-| Respaldo automático, tamaño, cuota y caducidad | `rollback` | Existe |
-| Ocupación, carpeta y vaciado | `RollbackStore::usage`, `dir`, `clear` | Existe |
-| Disponibilidad | `ServerAvailability`; autenticación de `servers.toml` | Existe |
-| Perfil, alias del servidor y notas | `profile_id`, `alias`, `notes` | Existe |
-| Heredar/mostrar/ocultar identidad | `hide_server_identity: Option<bool>` | Existe |
-| Patrones remotos y locales | `allowed_remote_paths`, `denied_remote_paths`, `allowed_local_paths` y glob de M1 | Existe |
-| SSH exec, elevación y patrones de comandos | `exec_mode`, `sudo`, `allowed_commands`, `denied_commands` | Existe |
-| Validación de entradas, guardado con comentarios y recarga | Editor de `mcp.toml` | Añadido |
+| Local MCP server and IPC/stdio address | `enabled` and `ipc::socket_path` | Implemented |
+| Harnesses, detection, and actions | `harness::detect_all`, `install`, `uninstall`, `dry_run`, `force` | Implemented |
+| Status, path, executable, and backup per harness | `HarnessStatus`, `EntryState`, `ChangeReport`, `VelaCommand` | Implemented |
+| Manual JSON and per-client snippets | `harness::snippet` and canonical command | Implemented |
+| Custom harness path | Not supported in M4 | Pending |
+| When Vela is closed | `headless_ask` | Implemented |
+| Hide address and user globally | `hide_server_identity` | Implemented |
+| Share open folder | `share_ui_context`, `get_ui_context` tool | Available with GUI bridge |
+| Approval timeout | `approval_timeout_secs` | Available with GUI bridge |
+| Built-in and custom profiles | `presets` and `profiles` | Implemented |
+| Duplication, summary, and in-use profile protection | Editor operations on `profiles` and `servers` | Added |
+| Rule selector and simulator | `PolicyEngine` | Implemented |
+| Automatic backup, file size, quota, and expiry | `rollback` | Implemented |
+| Usage, folder, and clear | `RollbackStore::usage`, `dir`, `clear` | Implemented |
+| Availability | `ServerAvailability`; auth from `servers.toml` | Implemented |
+| Profile, server alias, and notes | `profile_id`, `alias`, `notes` | Implemented |
+| Inherit, show, or hide identity | `hide_server_identity: Option<bool>` | Implemented |
+| Remote and local path patterns | `allowed_remote_paths`, `denied_remote_paths`, `allowed_local_paths`, M1 globs | Implemented |
+| SSH exec, elevation, and command patterns | `exec_mode`, `sudo`, `allowed_commands`, `denied_commands` | Implemented |
+| Input validation, comment-preserving save, and reload | `mcp.toml` editor | Added |
 
+In **Settings > MCP**, **Local MCP Server** enables tool calls and **Connected Agents** summarizes which agents have a Vela entry. With MCP off, `vela mcp` denies all calls, including `list_servers`, with rule `mcp_disabled`. Stdio negotiation stays available and you can still edit other settings.
 
-En **Settings → MCP**, **Local MCP Server** activa las llamadas de herramientas y **Connected Agents** resume qué agentes tienen configurada la entrada de Vela. Con MCP apagado, `vela mcp` devuelve una denegación con la regla `mcp_disabled`, incluida `list_servers`. La negociación de stdio sigue disponible y se pueden editar los demás ajustes.
+In **Behavior & Privacy**, **When Vela Is Closed** lets you deny pending approvals or try to launch Vela. Headless mode denies the operation if the bridge does not appear. **Approval Timeout** offers 1, 3, or 5 minutes, defaulting to 3. **Hide Server Addresses** limits shared identity to server ID, alias, and notes. **Share Active Folder** controls whether `get_ui_context` exposes the active server and remote folder. Disabled servers are excluded. Toggles and selectors stay disabled while loading, saving, or resolving a config conflict until reload.
 
-En **Behavior & Privacy**, **When Vela Is Closed** permite denegar una solicitud pendiente de aprobación o intentar abrir Vela. El modo headless deniega la operación si el puente no aparece. **Approval Timeout** permite elegir 1, 3 o 5 minutos y el valor inicial es 3. **Hide Server Addresses** limita la identidad que se comparte al ID, el alias y las notas. **Share Active Folder** controla si `get_ui_context` comparte el servidor y la carpeta remota activos. Los servidores desactivados quedan excluidos. Los interruptores y selectores se desactivan durante la carga, el guardado o un conflicto de configuración hasta que se pueda recargar.
+**Connect Agents...** lists the five clients. **Configured** lets you remove the entry, **Detected** lets you add it, and **Update Available** updates the executable path. **Conflict** asks you to confirm replacement. **Not Found**, **Invalid File**, and **Unreadable** report the state. **Manual Setup** shows the reason and a copyable snippet. Checking a row shows the pending action beside its detected state. **View Changes** shows a summary and a colorized dry-run diff. **Apply** runs the selected operations in the background, keeps the list visible with controls disabled, and re-detects before showing the result and any `.vela.bak` path. If no client is detected, the installer shows where to find the manual JSON config. **Cancel**, Escape, and clicking the backdrop close the installer without applying changes.
 
-**Connect Agents…** enumera los cinco clientes. **Configured** permite quitar la entrada, **Detected** añadirla y **Update Available** actualizar el ejecutable. **Conflict** exige confirmar el reemplazo. **Not Found**, **Invalid File** y **Unreadable** informan del estado. **Manual Setup** muestra el motivo y el fragmento que se puede copiar. Al marcar una fila aparece la operación pendiente junto al estado detectado. **View Changes** muestra un resumen y un diff en seco con colores para las líneas añadidas y quitadas. **Apply** ejecuta las operaciones marcadas en segundo plano, mantiene la lista visible con los controles desactivados y vuelve a detectar antes de mostrar el resultado y la ruta de la copia `.vela.bak` cuando existe. Si no se detecta ningún cliente, el instalador indica dónde encontrar el JSON de configuración manual. **Cancel**, Escape y el fondo cierran el instalador sin aplicar los cambios marcados.
+**Permission Profiles** lists built-in profiles from least to most permissive: **Read-Only**, **Diagnostics**, **Supervised**, **Development**. **New Profile...** creates a profile from a built-in preset, and **View > Duplicate...** copies one. You cannot delete a profile that is assigned to a server. New servers default to `readonly`.
 
-**Permission Profiles** ordena los perfiles integrados de menor a mayor permiso: **Read-Only → Diagnostics → Supervised → Development**. **New Profile…** crea un perfil a partir de uno integrado; **View → Duplicate…** permite copiarlo. Un perfil asignado no se puede borrar. El perfil inicial de servidores nuevos sigue siendo `readonly`.
+| Operation | Read-Only | Diagnostics | Supervised | Development |
+| --- | --- | --- | --- | --- |
+| `fs_list`, `fs_stat`, `fs_read`, `transfer_download` | Allow | Allow | Allow | Allow |
+| `fs_write`, `fs_patch`, `fs_mkdir`, `fs_move`, `transfer_upload` | Deny | Deny | Ask | Allow |
+| `fs_delete`, `fs_chmod` | Deny | Deny | Ask | Ask |
+| `exec_mode` | Disabled | AllowlistOnly | Allowlist | Allowlist |
+| `allowed_commands` | None | `SAFE_CHECKS` | `SAFE_CHECKS` | `SAFE_CHECKS` |
+| `sudo` | Deny | Deny | Deny | Ask |
 
-| Operación | Read-Only | Diagnostics | Supervised | Development |
-|---|---|---|---|---|
-| fs_list, fs_stat, fs_read, transfer_download | Allow | Allow | Allow | Allow |
-| fs_write, fs_patch, fs_mkdir, fs_move, transfer_upload | Deny | Deny | Ask | Allow |
-| fs_delete, fs_chmod | Deny | Deny | Ask | Ask |
-| exec_mode | Disabled | AllowlistOnly | Allowlist | Allowlist |
-| allowed_commands | — | SAFE_CHECKS | SAFE_CHECKS | SAFE_CHECKS |
-| sudo | Deny | Deny | Deny | Ask |
+Profile descriptions:
 
-Las descripciones de los perfiles son:
+- **Read-Only.** "Can browse and read files. Can't change anything."
+- **Diagnostics.** "Can read files and run safe checks, like disk space or service status. Can't change anything."
+- **Supervised.** "Can read files and run safe checks. Asks you before any change or other command."
+- **Development.** "Can edit files and run safe checks. Asks you before deleting files or running other commands."
 
-- **Read-Only**: "Can browse and read files. Can't change anything."
-- **Diagnostics**: "Can read files and run safe checks, like disk space or service status. Can't change anything."
-- **Supervised**: "Can read files and run safe checks. Asks you before any change or other command."
-- **Development**: "Can edit files and run safe checks. Asks you before deleting files or running other commands."
+All profiles share the same critical path denylist. `Allow` rules remain subject to path scopes, denylists, and other security checks.
 
-Todos conservan la misma denylist crítica de rutas. Los permisos Allow siguen sujetos a los ámbitos, las prohibiciones y las demás comprobaciones de seguridad.
+Execution modes are **Deny** (`disabled`), **Listed Commands Only** (`allowlist_only`, which denies unlisted commands and shell operators), **Allow Listed, Ask for Others** (`allowlist`, which allows listed commands and asks for others and shell operators), **Always Ask** (`ask_all`), and **Allow Except Blocked Commands** (`allow_except_denylist`). Hard denials, server denials, and elevation checks run first. A listed command run with `sudo` still follows the `sudo` policy.
 
-Los modos de ejecución son **Deny** (`disabled`), **Listed Commands Only** (`allowlist_only`, deniega comandos no listados y operadores shell), **Allow Listed, Ask for Others** (`allowlist`, permite los listados y pide aprobación para los demás y para operadores shell), **Always Ask** (`ask_all`) y **Allow Except Blocked Commands** (`allow_except_denylist`). Las prohibiciones duras, las del servidor y la comprobación de elevación se evalúan primero. Un comando listado con sudo conserva la decisión de sudo.
+`SAFE_CHECKS` contains `ls *`, `df *`, `free *`, `uptime`, `ps *`, `uname *`, `systemctl status *`, `docker ps`, `docker ps *`, `docker logs *`, `nginx -t`, `journalctl *`, and `ss *`. The Docker pattern respects word boundaries. A match does not count as listed if `journalctl` includes `--vacuum-size`, `--vacuum-time`, `--vacuum-files`, `--rotate`, `--flush`, `--relinquish-var`, `--smart-relinquish-var`, `--setup-keys`, `--update-catalog`, or `--sync` (including `--flag=value`), or if `ss` includes `-K`, `--kill`, or combined short flags containing `K` such as `-tK` or `-Kt`. Unambiguous prefixes of those long options (`--vacuum-t`, `--rot`, `--ki`) also disqualify the match, because `getopt_long` accepts them. Diagnostics denies these; Supervised and Development ask for approval.
 
-`SAFE_CHECKS` comparte estos patrones: `ls *`, `df *`, `free *`, `uptime`, `ps *`, `uname *`, `systemctl status *`, `docker ps`, `docker ps *`, `docker logs *`, `nginx -t`, `journalctl *` y `ss *`. El patrón de Docker respeta el límite entre palabras. Un match no cuenta como listado si `journalctl` incluye `--vacuum-size`, `--vacuum-time`, `--vacuum-files`, `--rotate`, `--flush`, `--relinquish-var`, `--smart-relinquish-var`, `--setup-keys`, `--update-catalog` o `--sync` (también `--flag=value`), o si `ss` incluye `-K`, `--kill` o flags cortos combinados con K, como `-tK` y `-Kt`. También cuentan las abreviaturas de esas opciones largas (`--vacuum-t`, `--rot`, `--ki`), porque `getopt_long` acepta cualquier prefijo no ambiguo. Diagnostics los deniega; Supervised y Development piden aprobación.
+When loading older development configs, Vela maps `production_protected` to `supervised` in server policies. An edited profile with the old ID is renamed only if no user `supervised` profile exists; otherwise both stay untouched. The migration persists on the next normal save, never on load. Approvals and temporary grants only turn `Ask` into `Allow`, never `Deny`. The simulator follows the same rules. Any explicit `Deny` wins.
 
-Al cargar configuraciones de desarrollo antiguas, `production_protected` pasa a `supervised` en las políticas de servidor. Un perfil editado con el ID antiguo se renombra solo si no hay un perfil de usuario `supervised`; si existe, ambos se conservan sin sobrescribirlos. La migración se guarda con la siguiente escritura normal, sin escribir al cargar. Las aprobaciones y concesiones temporales solo convierten Ask en Allow, nunca Deny. El simulador aplica las mismas reglas. Cualquier denegación explícita tiene prioridad.
+Open **Test a Rule** at the bottom of the card to evaluate the same policy assuming a connected server and an active GUI. If you pick a server, the simulation includes its rules. It evaluates raw input paths and skips remote symlink resolution and temporary grants.
 
-Abre **Test a Rule** al final de la tarjeta para evaluar la misma política con el servidor conectado y la interfaz disponible como condiciones simuladas. Si eliges un servidor, la simulación también evalúa sus reglas. Usa las rutas de entrada y omite la resolución de enlaces remotos y las concesiones temporales.
+Open the access sheet from **MCP Access...** in the server row menu or from the shield button **MCP: Read-Only** (or the assigned profile) in the session header and server details. The button shows **MCP: Off** when the server or global switch is off. Hovering shows the full profile name or the reason for **Off**. In a session, **Agents** (with an activity icon to distinguish it from the **MCP** shield) appears beside **MCP** when there is activity. **Edits** and the external terminal button form another group, and **Disconnect** sits at the end.
 
-Abre la hoja de acceso desde **MCP Access…** en el menú de la fila del servidor o desde el botón con escudo **MCP: Read-Only** (o el perfil asignado) en la cabecera de sesión y en los detalles del servidor. El botón muestra **MCP: Off** si el servidor o el interruptor global están apagados. Al pasar el cursor, muestra el nombre completo del perfil o la razón del estado **Off**. En la sesión, **Agents** (con icono de actividad, para distinguirlo del escudo de **MCP**) aparece junto a **MCP** cuando hay actividad. **Edits** y la acción para abrir la terminal externa forman otro grupo, y **Disconnect** queda al final.
+When space is tight for the server name, the compact header moves actions onto a second row so it never exceeds two lines or changes height when **Agents** appears. The external terminal button and, if needed, **Disconnect** collapse to icons with tooltips. **Agents** and **MCP** keep their text labels.
 
-Cuando falta espacio para el nombre del servidor, la cabecera compacta coloca las acciones en una segunda fila, de modo que nunca ocupa más de dos líneas ni cambia de altura cuando aparece **Agents**. La acción para abrir la terminal externa y, si hace falta, **Disconnect** pasan a mostrarse como iconos con su etiqueta al pasar el cursor. **Agents** y **MCP** conservan texto.
+Initial availability is **Off**. **Unattended** requires SSH agent key authentication and disallows unattended elevation. Under **Permissions**, choose a profile and **Folder Access**. **Entire Server** saves `/**`. **Selected Folders** opens the allowed-paths editor. **Ask** leaves the server's path list empty. If the profile defines paths, they still apply and the sheet displays them. If neither list defines paths, out-of-scope operations ask for approval when policy allows asking. **Advanced Settings** contains SSH exec and `sudo` controls, custom denylists, local paths, privacy, notes, and saved rules. The command list appears when effective SSH exec is enabled. In this sheet and in the profile editor, press **Add** or **Enter** in the field to add a pending pattern before saving. If a valid profile is missing or availability conflicts with authentication, the footer explains why saving is blocked. Notes are exposed in `list_servers` with no schema length limit. Denylists always override allowed scopes. Remote path patterns must be absolute or start with `**/`. Local paths also accept `~/`. Vela's configuration directory, including `mcp.toml`, stays protected even under a broad local scope.
 
-La disponibilidad inicial es **Off**. **Unattended** requiere autenticación con clave mediante agente SSH y excluye la elevación desatendida. En **Permissions**, elige un perfil y el **Folder Access**. **Entire Server** guarda el patrón `/**`. **Selected Folders** abre el editor de rutas permitidas. **Ask** deja vacía la lista de rutas del servidor. Si el perfil aporta rutas, siguen aplicándose y la hoja las muestra. Si ninguna lista aporta rutas, las operaciones fuera de ámbito requieren aprobación cuando la política permite solicitarla. **Advanced Settings** muestra los controles de SSH exec y sudo, las prohibiciones personalizadas, las rutas locales, la privacidad, las notas y las reglas guardadas. La lista de comandos aparece cuando el SSH exec efectivo está habilitado. En esta hoja y en el editor de perfil, pulsa **Add** o **Enter** en el campo para incorporar un patrón pendiente antes de guardar. Si falta un perfil válido o la disponibilidad no es compatible con la autenticación, el pie explica por qué no se puede guardar. Las notas se exponen en `list_servers` y el esquema no fija una longitud máxima. Las prohibiciones siempre prevalecen sobre los ámbitos permitidos. Los patrones de rutas remotas son absolutos o empiezan por `**/`. Las rutas locales también admiten `~/`. El directorio de configuración de Vela, incluido `mcp.toml`, está protegido incluso con un ámbito local amplio.
+**Advanced & Storage** shows backup status and disk usage. Expanding it reveals **Rollback Backups** to toggle backups, check usage, and set per-file size, quota, and expiry in **Limits...**. **Open Folder** opens `mcp-rollback` and **Clear...** deletes backups after confirmation. **Local Socket** (Unix) or **Local Pipe** (Windows) displays the local endpoint and stdio transport.
 
-**Advanced & Storage** muestra el estado del respaldo y el espacio ocupado. Al abrirlo, **Rollback Backups** permite activar el respaldo, revisar el uso y ajustar el tamaño por archivo, la cuota y la caducidad en **Limits…**. **Open Folder** abre `mcp-rollback` y **Clear…** elimina las copias tras confirmación. **Local Socket** (Unix) o **Local Pipe** (Windows) muestra el endpoint local y el transporte stdio.
+Configuration stays on schema v1. Older files keep their default values. Global settings save immediately on change. Sheets and editors save when you click **Save**. Vela edits TOML with `toml_edit`, preserves key order and comments on edited entries, and validates the document before publishing it via atomic rename from a `0600` temporary file. If the file changed since it was read, the window reports the conflict and offers **Reload**.
 
-La configuración sigue en el formato v1. Los archivos antiguos conservan sus valores por defecto. Los ajustes globales guardan cada opción al cambiarla. Las hojas y editores guardan al pulsar **Save**. Vela edita el TOML con `toml_edit`, conserva el orden y los comentarios de las entradas editadas y valida el documento antes de publicarlo por renombrado atómico desde un temporal con permisos `0600`. Si el archivo cambió desde la lectura, la ventana informa del conflicto y ofrece **Reload**.
+A running `vela mcp` process rereads `mcp.toml` at the start of every tool call in headless mode. Published changes apply on the next call without restarting or waiting for a poll interval. If the file is invalid, the call is denied. In bridge mode, the client also checks the global switch before forwarding. Saves in **Settings > MCP** and **MCP Access...** update the live broker. Turning MCP off or closing Vela closes the listener and cancels waiting requests.
 
-El proceso `vela mcp` en marcha relee `mcp.toml` al comienzo de cada llamada de herramienta en modo headless. Un cambio publicado se aplica desde la siguiente llamada, sin reiniciar ni esperar un intervalo de sondeo. Si el archivo no es válido, la llamada se deniega. En modo puente, el cliente también comprueba el interruptor global antes de reenviar. Los guardados en **Settings → MCP** y **MCP Access…** actualizan al broker en vivo. Desactivar MCP o cerrar Vela cierra el listener y cancela las solicitudes en espera.
+### Approvals
 
-### Aprobaciones
+Hovering over the operation shows the full path or command. For moves and transfers, **From** and **To** label source and destination. Transfers also mark which path is local and which is remote. Control characters and directional marks render as visible escapes such as `\u{202e}`. Screen readers receive the full text as well.
 
-Al pasar el cursor sobre la operación, el panel muestra la ruta o el comando completo. En traslados y transferencias, **From** y **To** identifican el origen y el destino. Las transferencias también indican qué ruta es local y cuál corresponde al servidor. Los caracteres de control y las marcas de dirección aparecen como secuencias visibles, por ejemplo `\u{202e}`. El texto completo también está disponible para lectores de pantalla.
+The approval panel appears in the bottom-right corner without stealing focus. From top to bottom, it shows the agent and server, a one-sentence description of the operation with an icon (write, delete, command, upload, download, connect), the monospace target, the agent's reason, warnings, a diff or command preview, the backup note, and the remaining time. Deletions and danger warnings, such as `sudo`, use the danger tone. When Vela is in the background, the native notification includes only the agent name, operation, and server. Clients that request progress receive updates while waiting. When a call is canceled, disconnects, or times out, Vela removes and logs the approval. The panel keeps the visible request and its draft reason when another queued request is removed. If the visible request itself is removed, the panel moves to the first remaining request and discards the draft.
 
-El panel de aprobación aparece en la esquina inferior derecha sin cambiar el foco. De arriba abajo muestra el agente y el servidor, la operación explicada en una frase con un icono (escritura, borrado, comando, subida, descarga, conexión…), el destino en tipografía monoespaciada, el motivo del agente, los avisos, la vista previa del diff o del comando, la nota sobre la copia de seguridad y el tiempo restante. El borrado y los avisos de peligro, como el uso de `sudo`, usan el tono de peligro. Cuando Vela está en segundo plano, el aviso nativo incluye solo el nombre del agente, la operación y el servidor. Los clientes que solicitan progreso reciben actualizaciones mientras esperan. Al cancelar la llamada, desconectarse o vencer el plazo, la aprobación se retira y se registra. El panel conserva la solicitud visible y su borrador aunque se retire otra solicitud de la cola. Si se retira la solicitud visible, el panel pasa a la primera disponible y descarta el borrador.
+Button layout prevents accidental approvals:
 
-Los botones evitan aprobaciones accidentales así:
+- **Deny** sits at the leading edge and denies in one click. It uses a close icon and an unfilled danger style. The three grant buttons sit grouped at the trailing edge, separated from **Deny**. If they do not fit on one row, the entire grant group wraps to a second trailing-aligned row without mixing with **Deny**.
+- No button is the default. Enter never approves anything; inside the reason field, Enter denies.
+- For 700 ms after a request appears, or after switching requests with **Previous** or **Next**, the grant buttons stay dimmed and ignore clicks. **Deny** works immediately.
 
-- **Deny** está en el lado inicial y deniega con un solo clic. Va con el icono de cerrar y en tono de peligro, sin relleno. Las tres concesiones van agrupadas en el lado final, separadas de **Deny**. Si no caben en una fila, el grupo pasa entero a una segunda fila alineada al final, sin mezclarse con **Deny**.
-- Ningún botón es el predeterminado: Intro no aprueba nada, salvo dentro del campo del motivo, donde deniega.
-- Durante 700 ms desde que aparece una solicitud, o desde que se cambia de solicitud con **Previous** o **Next**, los botones de concesión están atenuados y no responden. **Deny** funciona desde el primer momento.
+The grant buttons, from inner to outer, are:
 
-Las concesiones, de dentro hacia fuera, son:
+- **Always Allow** saves a rule for that exact operation in the server's MCP settings after the operation completes. Remove it in **MCP Access... > Advanced Settings > Saved Approval Rules**. The rule binds to the operation and canonical target, including a command's working directory if specified. It also applies while Vela is closed on **Unattended** servers, before checking whether any approval remains pending. Policy blocks and Edits conflicts still take precedence.
+- **Allow This for 15 Min** grants a temporary approval for the same operation and target. Revoke it early in **Agents > Temporary Approvals**.
+- **Allow Once** re-evaluates the request and applies the decision to that single call. If the target, diff, command, or risk changes, Vela asks again.
 
-- **Always Allow** guarda una regla para esa operación exacta en los ajustes MCP del servidor, tras completar la operación. Se puede quitar desde **MCP Access… → Advanced Settings → Saved Approval Rules**. La regla se limita a la operación y el destino canónico, incluido el directorio de trabajo de un comando si se especificó. También se aplica con Vela cerrada en servidores con disponibilidad **Unattended**, antes de decidir si queda alguna aprobación pendiente. Los bloqueos de política y de Ediciones prevalecen.
-- **Allow This for 15 Min** además concede una autorización temporal para la misma operación y el mismo destino. Se puede revocar antes desde **Agents → Temporary Approvals**.
-- **Allow Once** vuelve a evaluar la solicitud y aplica la decisión a esa llamada. Si el destino, el diff, el comando o el riesgo cambian, Vela vuelve a solicitar aprobación.
+**Add Reason...** opens an optional reason field returned to the agent. While the field is open, **Deny** sends that text, as does pressing Enter inside the field. Escape closes the field, restores previous focus, and leaves the request pending.
 
-**Add Reason…** despliega un campo con un motivo opcional que se devuelve al agente. Si el campo está visible, **Deny** envía ese texto, igual que Intro dentro del campo. Escape cierra el campo, recupera el foco anterior y deja la solicitud pendiente.
+### Activity, temporary approvals, and rollback
 
-### Actividad, autorizaciones temporales y rollback
+**Agents** opens the in-memory log of the last 200 operations and lists connected clients. The header button shows the pending approval count and, with a clock icon, the active temporary approval count when non-zero. Filters narrow the list by status or rollback availability. **Restore** restores a valid backup into the server's active session and refreshes the remote view. An operation blocked by pending local changes in Edits, including `transfer_upload`, is logged and shows a workspace warning.
 
-**Agents** abre el registro de las últimas 200 operaciones en memoria y muestra quién está conectado. El botón de la cabecera muestra el contador de aprobaciones pendientes y, con un icono de reloj, el número de autorizaciones temporales activas cuando corresponden. Los filtros limitan la lista por estado o por disponibilidad de rollback. **Restore** restaura una copia vigente en la sesión activa del servidor y actualiza la vista remota. Una operación bloqueada por cambios locales pendientes en Ediciones, incluida una subida con `transfer_upload`, queda registrada y muestra un aviso en el workspace.
-
-**Temporary Approvals** lista, mientras haya alguna viva, las autorizaciones concedidas con **Allow This for 15 Min**: servidor, operación, destino (la ruta o el comando completo aparece al pasar el cursor), el tiempo restante y un botón **Revoke** para retirar solo esa autorización. El grupo desaparece cuando no queda ninguna. Cada autorización vale solo para la operación y el destino exactos y no cambia el perfil del servidor. El perfil efectivo es siempre el configurado. **Disconnect Agents** cancela las aprobaciones pendientes, desconecta los clientes IPC actuales y revoca todas las autorizaciones temporales. Los clientes pueden establecer una nueva conexión con el broker mientras MCP siga habilitado. Las operaciones enviadas a SSH antes del corte pueden haber producido cambios.
+**Temporary Approvals** lists active grants from **Allow This for 15 Min**: server, operation, target (hover for full path or command), remaining time, and a **Revoke** button for that entry. The section hides when empty. Each grant covers only the exact operation and target and never changes the server profile. The effective profile is always the configured one. **Disconnect Agents** cancels pending approvals, disconnects current IPC clients, and revokes all temporary approvals. Clients can reconnect to the broker while MCP stays enabled. Operations already sent to SSH before the disconnect may still have taken effect.

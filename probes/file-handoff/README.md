@@ -1,25 +1,25 @@
-# Prueba de entrega de archivos
+# File handoff probe
 
-Comprueba si el gestor de archivos acepta un archivo local ya descargado a caché. La prueba usa GTK 4 en Linux y AppKit en macOS. La conexión SFTP y la interfaz definitiva se validarán por separado.
+This probe tests whether the OS file manager accepts a local file already downloaded to a cache. It uses GTK 4 on Linux and AppKit on macOS. SFTP transport and the main UI are validated separately.
 
-## Ejecutar en una sesión gráfica
+## Run in a graphical session
 
-En Linux se necesita un compilador C, `pkg-config` y GTK 4 con sus cabeceras. En macOS se necesita `swiftc` con el SDK de macOS.
+Linux needs a C compiler, `pkg-config`, and GTK 4 with its headers. macOS needs `swiftc` with the macOS SDK.
 
 ```bash
 bash probes/file-handoff/run.sh
 ```
 
-1. Con la ventana enfocada, pulsa **Copiar archivo**, **Ctrl+C** en Linux o **⌘C** en macOS.
-2. Pega en una carpeta vacía de Dolphin o Finder. Comprueba que aparece `Prueba vSCP #1.txt` y que contiene `Prueba de transferencia de archivos vSCP`.
-3. Arrastra el texto de la ventana a otra carpeta vacía. Comprueba el nombre y el contenido de la copia.
-4. Mantén la prueba abierta hasta terminar. Al cerrarla se borran el ejecutable y el archivo de ejemplo.
+1. Focus the window and press **Copy file**, **Ctrl+C** on Linux, or **Cmd+C** on macOS.
+2. Paste into an empty folder in Dolphin or Finder. Check that `Prueba vSCP #1.txt` appears and contains `Prueba de transferencia de archivos vSCP`.
+3. Drag the text from the window into another empty folder. Check the copied file name and contents.
+4. Keep the probe open until you finish. Closing it deletes the binary and the sample file.
 
-Puedes pasar un archivo existente como argumento. El script solo elimina su propio directorio temporal. En una sesión de HyDE, usa `GDK_BACKEND=wayland` para probar Wayland y `GDK_BACKEND=x11` para probar X11 o XWayland si está disponible. Anota el backend y el resultado de cada gesto.
+You can pass an existing file as an argument. The script removes only its own temporary directory. In a HyDE session, set `GDK_BACKEND=wayland` to test Wayland and `GDK_BACKEND=x11` to test X11 or XWayland if available. Record the backend and the result of each gesture.
 
-## Verificar compilación de Linux en Docker
+## Verify the Linux build in Docker
 
-Desde la raíz del proyecto, con Docker disponible y acceso al repositorio de paquetes de la imagen:
+From the repository root, with Docker and package registry access:
 
 ```bash
 docker run --rm --memory=512m --cpus=1 \
@@ -34,4 +34,4 @@ docker run --rm --memory=512m --cpus=1 \
   '
 ```
 
-El contenedor elimina los paquetes y el binario al salir. Esta comprobación cubre la compilación y el tratamiento de argumentos.
+The container removes the packages and binary on exit. This check covers compilation and argument handling.

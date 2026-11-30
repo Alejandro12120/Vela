@@ -119,7 +119,11 @@ pub fn socket_path(explicit: Option<PathBuf>) -> io::Result<PathBuf> {
 
 #[cfg(windows)]
 pub fn socket_path(explicit: Option<PathBuf>) -> io::Result<PathBuf> {
-    let path = match explicit.or_else(|| std::env::var_os("VELA_MCP_SOCK").map(PathBuf::from)) {
+    let path = match explicit.or_else(|| {
+        std::env::var_os("VELA_MCP_SOCK")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+    }) {
         Some(path) => path,
         None => windows::default_path()?,
     };

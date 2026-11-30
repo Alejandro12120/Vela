@@ -1499,6 +1499,11 @@ fn out_of_scope_warning_explains_an_empty_folder_scope() {
     use vela_mcp::path::{PathAccess, check_local_path, check_remote_path};
 
     let path = "/home/ContainsSudo";
+    let local_path = if cfg!(windows) {
+        r"C:\Users\ContainsSudo"
+    } else {
+        path
+    };
     let warning = |access| {
         let PathAccess::OutsideScope { reason } = access else {
             panic!("expected an out of scope path");
@@ -1516,7 +1521,7 @@ fn out_of_scope_warning_explains_an_empty_folder_scope() {
         "No allowed folders on this server"
     );
     assert_eq!(
-        warning_label(&warning(check_local_path(path, None, None, None, &[]))),
+        warning_label(&warning(check_local_path(local_path, None, None, None, &[]))),
         "No allowed local folders"
     );
     assert_eq!(
@@ -1863,12 +1868,13 @@ mod tests {
 
     fn live_server() -> tempfile::TempDir {
         // IPC requires a private parent and a short Unix socket path.
-        let builder = tempfile::Builder::new();
         #[cfg(unix)]
-        let mut builder = builder;
-        #[cfg(unix)]
-        builder.permissions(Permissions::from_mode(0o700));
-        let dir = builder.tempdir().unwrap();
+        let dir = tempfile::Builder::new()
+            .permissions(Permissions::from_mode(0o700))
+            .tempdir_in("/tmp")
+            .unwrap();
+        #[cfg(windows)]
+        let dir = tempfile::Builder::new().tempdir().unwrap();
         server(dir.path());
         dir
     }

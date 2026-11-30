@@ -491,7 +491,9 @@ fn concurrent_change_retries_once_then_leaves_the_other_writer_intact() {
                     let name = if calls == 1 { "otro" } else { "ext1" };
                     external = external.replacen(name, if calls == 1 { "ext1" } else { "ext2" }, 1);
                     fs::write(&f.path, &external).unwrap();
-                    fs::File::open(&f.path)
+                    fs::OpenOptions::new()
+                        .write(true)
+                        .open(&f.path)
                         .unwrap()
                         .set_modified(mtime)
                         .unwrap();

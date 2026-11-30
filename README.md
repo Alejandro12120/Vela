@@ -28,6 +28,8 @@ Vela puts a dual-pane SFTP file manager and an SSH terminal in one native binary
 - **Desktop integration.** On macOS, you can drag files to and from Finder and copy or paste remote files with Finder. Deleting local files moves them to macOS Trash or freedesktop Trash on Linux.
 - **Themes and translucency.** Six built-in themes come with separate light and dark selections, a live color editor with contrast checks, and optional frosted glass.
 
+The file-pane path bar suggests directories as you type, for local and remote folders. Use ↑/↓ to highlight a suggestion, Tab or a click to accept and continue editing, and Enter to accept a highlighted directory and navigate. Without a highlight, Tab completes the common prefix and Enter opens the typed path. Esc closes suggestions. Hidden directories appear when you type a dot or enable hidden files.
+
 <table>
   <tr>
     <td width="50%">

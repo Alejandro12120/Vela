@@ -1,6 +1,10 @@
 #[path = "edits_view.rs"]
 mod edits_view;
+#[cfg(unix)]
 #[path = "mcp_view.rs"]
+mod mcp_view;
+#[cfg(not(unix))]
+#[path = "mcp_unavailable.rs"]
 mod mcp_view;
 #[path = "settings_view.rs"]
 mod settings_view;
@@ -873,6 +877,7 @@ impl Workspace {
             }
             RowAction::Pin => self.toggle_pin(&id, cx),
             RowAction::Edit => self.open_form(Some(&id), window, cx),
+            #[cfg(unix)]
             RowAction::Mcp => self.open_mcp_server(id, window, cx),
             RowAction::Duplicate => self.open_duplicate_form(&id, window, cx),
             RowAction::Delete => self.open_delete(id, window, cx),
@@ -3713,6 +3718,7 @@ mod tests {
         assert!(key_path.exists());
     }
 
+    #[cfg(unix)]
     #[gpui::test]
     async fn the_server_menu_keeps_its_tab_wrap_and_opens_mcp(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();

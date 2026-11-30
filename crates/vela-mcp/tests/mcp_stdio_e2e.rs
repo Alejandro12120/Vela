@@ -1,4 +1,5 @@
 //! Sesiones SSH reales y tráfico NDJSON a través de pipes anónimos del SO.
+#![cfg(unix)]
 
 mod common;
 

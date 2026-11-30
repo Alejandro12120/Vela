@@ -11,6 +11,10 @@
 //! El motor de políticas es puro. El ejecutor hace E/S únicamente después de
 //! que la política permita la acción o de que la persona haya aprobado una
 //! llamada `Ask`, y vuelve a evaluar la política en ese segundo caso.
+//!
+//! Solo Unix: usa sockets Unix, `setsid` y `O_NOFOLLOW`. En Windows el crate
+//! queda vacío y Vela se compila sin MCP.
+#![cfg(unix)]
 
 pub mod cli;
 pub mod command;

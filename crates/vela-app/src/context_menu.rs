@@ -246,6 +246,7 @@ impl Menu {
 pub struct Tooltip(pub gpui::SharedString);
 
 impl Tooltip {
+    #[cfg(unix)]
     pub fn wrapped(text: gpui::SharedString) -> impl gpui::Render {
         WrappedTooltip(text)
     }
@@ -270,8 +271,10 @@ impl gpui::Render for Tooltip {
     }
 }
 
+#[cfg(unix)]
 struct WrappedTooltip(gpui::SharedString);
 
+#[cfg(unix)]
 impl gpui::Render for WrappedTooltip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
         let viewport = window.viewport_size();

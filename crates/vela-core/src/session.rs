@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use std::time::Instant;
 use std::{
     collections::{HashMap, VecDeque},
     future::Future,
@@ -9,12 +11,13 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use openssh_sftp_client::Sftp;
+#[cfg(unix)]
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::{
-    io::{AsyncRead, AsyncReadExt},
     runtime::Builder,
     sync::oneshot,
     task::{AbortHandle, JoinSet},
@@ -22,12 +25,14 @@ use tokio::{
 };
 
 use crate::{
-    ConnectionSpec, Entry, Error, ExecOptions, ExecOutput,
+    ConnectionSpec, Entry, Error,
     agent::{self, AgentError, AgentKey},
     askpass,
     path::remote,
     sftp, ssh, transfer,
 };
+#[cfg(unix)]
+use crate::{ExecOptions, ExecOutput};
 
 type Job = Pin<Box<dyn Future<Output = ()> + Send>>;
 type Operation = Box<dyn FnOnce(Arc<Sftp>) -> Job + Send>;
@@ -261,6 +266,7 @@ fn closed<T>(_: T) -> Error {
 
 /// Acumula como máximo `max` bytes y drena el resto hasta EOF para no bloquear
 /// al proceso hijo ni consumir memoria sin límite.
+#[cfg(unix)]
 async fn read_capped<R: AsyncRead + Unpin>(reader: &mut R, max: usize) -> (Vec<u8>, bool) {
     let mut bytes = Vec::new();
     let mut chunk = vec![0; 8192];
@@ -287,6 +293,7 @@ async fn read_capped<R: AsyncRead + Unpin>(reader: &mut R, max: usize) -> (Vec<u
 }
 
 /// Evita filtrar al agente la ruta interna del directorio de control.
+#[cfg(unix)]
 fn sanitize_stderr(stderr: &str, control_dir: &std::path::Path) -> String {
     let directory = control_dir.to_string_lossy();
     if directory.is_empty() {
@@ -295,7 +302,7 @@ fn sanitize_stderr(stderr: &str, control_dir: &std::path::Path) -> String {
     stderr.replace(directory.as_ref(), "<control-dir>")
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod exec_tests {
     use super::*;
 
@@ -536,6 +543,7 @@ impl Session {
     /// Ejecuta un comando no interactivo reutilizando el `ControlPath` de la
     /// sesión. Nunca abre un TTY, nunca reenvía el agente y nunca espera una
     /// contraseña. La salida se acota por stream y un vencimiento mata al hijo.
+    #[cfg(unix)]
     pub async fn exec(&self, command: String, options: ExecOptions) -> Result<ExecOutput, Error> {
         let spec = self.terminal.0.clone();
         let control_dir = self.terminal.1.clone();
@@ -640,6 +648,7 @@ impl Session {
     }
 
     /// SFTP v3 RENAME rejects an occupied destination.
+    #[cfg(unix)]
     pub async fn rename_exclusive(&self, from: PathBuf, to: PathBuf) -> Result<(), Error> {
         let connection = self.terminal.clone();
         self.run(move |sftp| async move {

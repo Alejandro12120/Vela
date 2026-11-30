@@ -103,6 +103,8 @@ On Wayland, file copy/paste works with Dolphin and other file managers when the 
 
 ## MCP
 
+The MCP server is available on Linux and macOS. Windows builds do not include it yet.
+
 Open **Settings → Agentes (MCP)** to register Vela with supported clients and manage permission profiles. Use **Acceso MCP…** in a server’s context menu or details header to choose its availability and rules. The global switch and new servers start disabled. While MCP is enabled, the **Agentes** control shows live activity, pending approvals, timed access and available rollbacks. Settings changes apply to the open app.
 
 Run `vela mcp` as a stdio MCP server for Vela's SSH and SFTP tools. The CLI also supports `vela mcp status`, `vela mcp install --all` and `vela mcp uninstall --harness <id>`. In builds with the `dev` feature, use temporary directories for `VELA_CONFIG_DIR` and `VELA_MCP_HARNESS_HOME`, then set `VELA_DEV_SETTINGS=mcp` to scroll to the section or `VELA_DEV_MCP_VIEW=harnesses|server:<display name>` to open a dialog at startup. `VELA_DEV_MCP_DIFF=<harness-id>` previews a pending dry-run diff in the installer. See the [MCP setup and integration guide](docs/MCP.md).

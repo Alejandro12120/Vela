@@ -214,6 +214,8 @@ impl ConnectionSpec {
     /// Arguments for a non-interactive command on the same master connection.
     /// Agent forwarding and all forwardings are disabled, no TTY is allocated
     /// and batch mode guarantees that `ssh` never prompts for credentials.
+    /// Needs the master connection, which Windows does not have.
+    #[cfg(unix)]
     pub fn exec_command(&self, control_dir: &Path, remote_command: &str) -> Vec<OsString> {
         self.argv(
             control_dir,
@@ -525,6 +527,7 @@ pub(crate) fn command(
 /// `ssh` process for a non-interactive command reusing an existing master.
 /// The local agent is removed from the environment too: with `ForwardAgent=no`
 /// the remote must never receive `SSH_AUTH_SOCK`.
+#[cfg(unix)]
 pub(crate) fn exec_process(spec: &ConnectionSpec, control_dir: &Path, remote: &str) -> Command {
     let mut cmd = Command::new(ssh_program());
     cmd.args(spec.exec_command(control_dir, remote))

@@ -1,5 +1,7 @@
 # MCP de Vela
 
+El servidor MCP está disponible en Linux y macOS; las compilaciones de Windows todavía no lo incluyen.
+
 Ejecuta `vela mcp` como proceso stdio de tu cliente MCP. El cliente envía una solicitud JSON-RPC por línea en stdin y recibe respuestas y notificaciones en stdout. Vela escribe los diagnósticos en stderr. El servidor negocia las versiones `2024-11-05` y `2025-03-26` y publica los esquemas de las 15 herramientas v1 en `tools/list`. [Especificación del transporte MCP stdio](https://modelcontextprotocol.io/specification/2025-03-26/basic/transports).
 
 ```sh

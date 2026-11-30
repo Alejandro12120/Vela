@@ -1,5 +1,6 @@
 //! Integración real contra un `sshd` de loopback: las herramientas MCP se
 //! ejecutan sobre una sesión SFTP/SSH auténtica, sin simulaciones.
+#![cfg(unix)]
 
 use std::{
     collections::HashSet,

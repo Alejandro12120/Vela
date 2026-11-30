@@ -1,3 +1,6 @@
+//! `vela mcp` solo existe en Unix.
+#![cfg(unix)]
+
 use std::{
     io::Write,
     process::{Command, Stdio},

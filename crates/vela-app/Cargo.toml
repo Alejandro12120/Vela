@@ -15,7 +15,6 @@ alacritty_terminal = { version = "=0.26.0", default-features = false }
 gpui = { package = "gpui-pre", version = "=0.3.11" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.11", features = ["runtime_shaders", "font-kit"] }
 vela-core = { path = "../vela-core" }
-vela-mcp = { path = "../vela-mcp" }
 unicode-segmentation = "=1.13.3"
 libc = "=0.2.191"
 tempfile = "=3.27.0"
@@ -30,6 +29,10 @@ vela-core = { path = "../vela-core", features = ["dev"] }
 
 [features]
 dev = ["vela-core/dev", "vela-mcp/dev"]
+
+# The MCP server uses Unix sockets and signals, so Windows builds leave it out.
+[target.'cfg(unix)'.dependencies]
+vela-mcp = { path = "../vela-mcp" }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 notify-rust = "=4.19.0"

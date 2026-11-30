@@ -3,28 +3,37 @@ use std::{
     future::{Future, poll_fn},
     io,
     path::Component,
-    path::{Path, PathBuf},
+    path::Path,
     process::Stdio,
     sync::atomic::{AtomicBool, Ordering},
     task::Poll,
     time::{Duration, SystemTime},
 };
 
+#[cfg(unix)]
+use std::path::PathBuf;
+
 use futures_lite::StreamExt;
 use openssh_sftp_client::{Sftp, SftpOptions, error::SftpErrorKind, metadata::MetaData};
 use sha2::{Digest, Sha256};
 use tokio::{
     fs,
-    io::{self as tokio_io, AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt},
-    process::Command,
+    io::{AsyncSeekExt, AsyncWriteExt},
     task::JoinSet,
     time::timeout,
 };
+#[cfg(unix)]
+use tokio::{
+    io::{self as tokio_io, AsyncRead, AsyncReadExt, AsyncWrite},
+    process::Command,
+};
 
+#[cfg(unix)]
+use crate::ssh::ConnectionSpec;
 use crate::{
     Error,
     path::remote,
-    ssh::{self, ConnectionSpec, Master, Process},
+    ssh::{self, Master, Process},
 };
 
 mod pipeline;
@@ -299,6 +308,7 @@ pub(crate) async fn remove_dir(sftp: &Sftp, path: &Path) -> Result<(), Error> {
     Err(error.into())
 }
 
+#[cfg(unix)]
 pub(crate) async fn rename_exclusive(
     sftp: &Sftp,
     spec: &ConnectionSpec,
@@ -329,6 +339,7 @@ pub(crate) async fn rename_exclusive(
     result
 }
 
+#[cfg(unix)]
 async fn rename_v3(
     spec: &ConnectionSpec,
     control_dir: &Path,
@@ -371,6 +382,7 @@ async fn rename_v3(
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "SFTP rename timed out"))?
 }
 
+#[cfg(unix)]
 async fn relay_without_extensions(
     mut server: impl AsyncRead + Unpin,
     mut client: impl AsyncWrite + Unpin,

@@ -236,11 +236,15 @@ impl Server {
         app: PathBuf,
         requests: async_channel::Sender<Request>,
         destination: String,
+        directory: Option<PathBuf>,
         auth: AuthContext,
     ) -> io::Result<Self> {
-        let directory = control_dir()?;
         #[cfg(unix)]
         {
+            let directory = match directory {
+                Some(path) => crate::ssh::isolated_control_dir(&path)?,
+                None => control_dir()?,
+            };
             let id = random_hex::<8>()?;
             let server = Self {
                 socket: directory.join(format!("askpass-{id}.sock")),
@@ -255,6 +259,9 @@ impl Server {
         }
         #[cfg(windows)]
         {
+            // Isolated control directories serve ControlMaster, which Windows lacks.
+            let _ = directory;
+            let directory = control_dir()?;
             let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
             listener.set_nonblocking(true)?;
             let channels = Arc::new(Channels::new(app, listener.local_addr()?));
@@ -917,6 +924,7 @@ mod tests {
             PathBuf::from("/unused"),
             send,
             "test".into(),
+            None,
             AuthContext::Password,
         )
         .unwrap();
@@ -948,6 +956,7 @@ mod tests {
                 PathBuf::from(r"C:\unused\vela.exe"),
                 send,
                 "test".into(),
+                None,
                 auth,
             )
             .unwrap();
@@ -1018,7 +1027,8 @@ mod tests {
             assert!(created.status.success(), "{created:?}");
 
             let (send, requests) = async_channel::bounded(4);
-            let server = Server::start(helper, send, "test".into(), AuthContext::Agent).unwrap();
+            let server =
+                Server::start(helper, send, "test".into(), None, AuthContext::Agent).unwrap();
             let mut command = Command::new(&keygen);
             command
                 .args(["-y", "-f"])

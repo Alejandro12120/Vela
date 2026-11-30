@@ -920,18 +920,20 @@ impl Workspace {
         count > 0
     }
 
-    pub(super) fn edit_header(
-        &self,
-        id: &str,
-        theme: Theme,
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let count = self
-            .edits
+    pub(super) fn edit_header_count(&self, id: &str) -> usize {
+        self.edits
             .rows()
             .iter()
             .filter(|row| row.target.server_id == id)
-            .count();
+            .count()
+    }
+
+    pub(super) fn edit_header(
+        &self,
+        count: usize,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         div().relative().flex_none().child(
             icon_text_button(
                 "edits",
@@ -950,6 +952,7 @@ impl Workspace {
                 }),
             )
             .h(px(26.))
+            .px_1()
             .when(Self::show_edit_count(count), |button| {
                 button.child(
                     div()

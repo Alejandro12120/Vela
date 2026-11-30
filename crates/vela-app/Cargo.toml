@@ -20,12 +20,22 @@ libc = "=0.2.191"
 tempfile = "=3.27.0"
 toml = "=1.2.1"
 
+serde_json = "=1.0.154"
+tokio = { version = "=1.54.1", features = ["rt", "net", "sync", "time", "macros"] }
+
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.11", features = ["test-support"] }
 vela-core = { path = "../vela-core", features = ["dev"] }
 
 [features]
-dev = ["vela-core/dev"]
+dev = ["vela-core/dev", "vela-mcp/dev"]
+
+# The MCP server uses Unix sockets and signals, so Windows builds leave it out.
+[target.'cfg(unix)'.dependencies]
+vela-mcp = { path = "../vela-mcp" }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+notify-rust = "=4.19.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 wl-clipboard-rs = "=0.9.5"

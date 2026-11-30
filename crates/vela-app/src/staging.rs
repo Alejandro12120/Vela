@@ -63,6 +63,10 @@ impl Directory {
 
 impl Drop for Directory {
     fn drop(&mut self) {
+        // Unlock explicitly so a child forked by another thread cannot hold the lock until execve.
+        if let Some(lock) = self._lock.take() {
+            let _ = lock.unlock();
+        }
         self.temp.disable_cleanup(self.keep.get());
     }
 }

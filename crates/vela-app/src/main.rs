@@ -18,6 +18,10 @@ mod form;
 mod icons;
 mod keybindings;
 mod left_pane;
+#[cfg(unix)]
+mod mcp_broker;
+#[cfg(unix)]
+mod mcp_model;
 mod move_paths;
 mod pane;
 #[cfg(target_os = "linux")]
@@ -57,6 +61,15 @@ fn main() {
         || std::env::var_os(vela_core::askpass::MODE_ENV).is_some()
     {
         std::process::exit(vela_core::askpass::client_main());
+    }
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "mcp") {
+        #[cfg(unix)]
+        std::process::exit(vela_mcp::cli::main(std::env::args_os().skip(2)));
+        #[cfg(not(unix))]
+        {
+            eprintln!("The MCP server is not available on Windows yet.");
+            std::process::exit(1);
+        }
     }
     // A previous update may have left the replaced vela.exe beside this one.
     vela_core::updater::remove_previous_binary();

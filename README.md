@@ -101,6 +101,16 @@ On Windows, Win32-OpenSSH has no dependable connection multiplexing, so the inte
 
 On Wayland, file copy/paste works with Dolphin and other file managers when the compositor supports `ext-data-control-v1` or `zwlr-data-control-v1` (such as Hyprland and KWin). Other compositors retain internal pane copy/paste. On Wayland, remote files and folders can also be dragged out to Dolphin through the standard data-device protocol, without data-control. The first drag prepares a local copy (up to 2 GB); wait for “Ready to drag” and drag again. A drop inside Vela cancels that preparation, since the other pane copies straight from the server with no size limit. A selection over 2 GB shows a notice only once the drag leaves the window, and copying it (Ctrl/Cmd+C) shows the same limit at once. Dolphin offers Move, Copy and Link without modifiers: Copy keeps the temporary copy, while Move moves only that copy; a later drag prepares it again if needed. Local drag-out on Linux is disabled while Dolphin’s modifier/drop behavior for original files remains unverified.
 
+## MCP
+
+The MCP server is available on Linux and macOS. Windows builds do not include it yet.
+
+Open **Settings → Agentes (MCP)** to register Vela with supported clients and manage permission profiles. Use **Acceso MCP…** in a server’s context menu or details header to choose its availability and rules. The global switch and new servers start disabled. While MCP is enabled, the **Agentes** control shows live activity, pending approvals, timed access and available rollbacks. Settings changes apply to the open app.
+
+Run `vela mcp` as a stdio MCP server for Vela's SSH and SFTP tools. The CLI also supports `vela mcp status`, `vela mcp install --all` and `vela mcp uninstall --harness <id>`. In builds with the `dev` feature, use temporary directories for `VELA_CONFIG_DIR` and `VELA_MCP_HARNESS_HOME`, then set `VELA_DEV_SETTINGS=mcp` to scroll to the section or `VELA_DEV_MCP_VIEW=harnesses|server:<display name>` to open a dialog at startup. `VELA_DEV_MCP_DIFF=<harness-id>` previews a pending dry-run diff in the installer. See the [MCP setup and integration guide](docs/MCP.md).
+
+Hover over the operation in an MCP approval to read the full paths or command. To preview a transfer with long paths in a `dev` build, save a sample server in the temporary configuration and launch with `VELA_DEV_MCP_LIVE=upload`.
+
 ## Keyboard shortcuts
 
 <details>

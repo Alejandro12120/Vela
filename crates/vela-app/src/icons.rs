@@ -40,9 +40,15 @@ pub enum IconName {
     ExternalLink,
     Undo,
     Warning,
+    #[cfg(unix)]
+    Clock,
     Error,
     Key,
     Lock,
+    #[cfg(unix)]
+    Shield,
+    #[cfg(unix)]
+    Activity,
     Plug,
     Unplug,
     Spinner,
@@ -96,9 +102,15 @@ impl IconName {
         IconName::ExternalLink,
         IconName::Undo,
         IconName::Warning,
+        #[cfg(unix)]
+        IconName::Clock,
         IconName::Error,
         IconName::Key,
         IconName::Lock,
+        #[cfg(unix)]
+        IconName::Shield,
+        #[cfg(unix)]
+        IconName::Activity,
         IconName::Plug,
         IconName::Unplug,
         IconName::Spinner,
@@ -150,9 +162,15 @@ impl IconName {
             Self::ExternalLink => "icons/external-link.svg",
             Self::Undo => "icons/undo-2.svg",
             Self::Warning => "icons/triangle-alert.svg",
+            #[cfg(unix)]
+            Self::Clock => "icons/clock.svg",
             Self::Error => "icons/circle-alert.svg",
             Self::Key => "icons/key-round.svg",
             Self::Lock => "icons/lock.svg",
+            #[cfg(unix)]
+            Self::Shield => "icons/shield.svg",
+            #[cfg(unix)]
+            Self::Activity => "icons/activity.svg",
             Self::Plug => "icons/plug.svg",
             Self::Unplug => "icons/unplug.svg",
             Self::Spinner => "icons/loader-circle.svg",
@@ -171,6 +189,18 @@ impl IconName {
 }
 
 const ICONS: &[(&str, &[u8])] = &[
+    (
+        "icons/clock.svg",
+        include_bytes!("../assets/icons/clock.svg"),
+    ),
+    (
+        "icons/shield.svg",
+        include_bytes!("../assets/icons/shield.svg"),
+    ),
+    (
+        "icons/activity.svg",
+        include_bytes!("../assets/icons/activity.svg"),
+    ),
     (
         "icons/search.svg",
         include_bytes!("../assets/icons/search.svg"),

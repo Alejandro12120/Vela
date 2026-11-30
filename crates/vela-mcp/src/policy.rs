@@ -263,9 +263,18 @@ struct PathTarget<'a> {
 }
 
 /// Normaliza el ámbito de una concesión efímera igual que se normalizan las rutas.
-fn normalized_scope(value: &str, home: Option<&std::path::Path>) -> Option<String> {
-    let expanded = path::expand_tilde(value, home)?;
-    path::normalize_lexical(&expanded).ok()
+fn normalized_scope(value: &str, home: Option<&std::path::Path>, local: bool) -> Option<String> {
+    let value = if cfg!(windows) && local {
+        value.replace('\\', "/")
+    } else {
+        value.to_owned()
+    };
+    let expanded = path::expand_tilde(&value, home)?;
+    if cfg!(windows) && local {
+        path::normalize_windows_local(&expanded).ok()
+    } else {
+        path::normalize_lexical(&expanded).ok()
+    }
 }
 
 /// Una concesión sobre una ruta no puede aprovechar un symlink que apunta a
@@ -277,21 +286,25 @@ fn scoped_allow_for_target(
     target: &PathTarget<'_>,
     ctx: &EvalContext,
 ) -> bool {
-    let Some(requested) = normalized_scope(target.requested, ctx.home_dir.as_deref()) else {
+    let Some(requested) = normalized_scope(target.requested, ctx.home_dir.as_deref(), target.local)
+    else {
         return false;
     };
     let granted_scope = |scope: &str| {
-        normalized_scope(scope, ctx.home_dir.as_deref()).as_deref() == Some(requested.as_str())
+        normalized_scope(scope, ctx.home_dir.as_deref(), target.local).as_deref()
+            == Some(requested.as_str())
     };
     if !jit.any_scoped_allow(server_id, operation, ctx.now, granted_scope) {
         return false;
     }
     if let Some(canonical) = target.canonical {
-        let Some(canonical) = normalized_scope(canonical, ctx.home_dir.as_deref()) else {
+        let Some(canonical) = normalized_scope(canonical, ctx.home_dir.as_deref(), target.local)
+        else {
             return false;
         };
         let granted_canonical = |scope: &str| {
-            normalized_scope(scope, ctx.home_dir.as_deref()).as_deref() == Some(canonical.as_str())
+            normalized_scope(scope, ctx.home_dir.as_deref(), target.local).as_deref()
+                == Some(canonical.as_str())
         };
         if !jit.any_scoped_allow(server_id, operation, ctx.now, granted_canonical) {
             return false;
@@ -999,8 +1012,16 @@ mod tests {
             server_connected: true,
             vela_gui_open: true,
             open_in_edits_dirty: false,
-            home_dir: Some(PathBuf::from("/home/alice")),
-            vela_config_dir: Some(PathBuf::from("/home/alice/.config/vela")),
+            home_dir: Some(PathBuf::from(if cfg!(windows) {
+                "C:/Users/Alice"
+            } else {
+                "/home/alice"
+            })),
+            vela_config_dir: Some(PathBuf::from(if cfg!(windows) {
+                "C:/Users/Alice/.config/vela"
+            } else {
+                "/home/alice/.config/vela"
+            })),
             now: at(100),
         }
     }
@@ -1487,7 +1508,12 @@ mod tests {
         let engine = engine(ServerAvailability::ConnectedOnly, "supervised");
         let action = McpAction::TransferUpload {
             server_id: "srv".into(),
-            local_path: "/home/alice/proyectos/app.js".into(),
+            local_path: if cfg!(windows) {
+                "C:/Users/Alice/proyectos/app.js"
+            } else {
+                "/home/alice/proyectos/app.js"
+            }
+            .into(),
             local_canonical_path: None,
             remote_path: "/srv/api/app.js".into(),
             remote_canonical_path: None,

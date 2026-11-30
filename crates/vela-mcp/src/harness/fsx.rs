@@ -219,8 +219,15 @@ pub(crate) fn lock_directory(parent: &Path, name: &str) -> io::Result<File> {
     }
     #[cfg(windows)]
     {
-        vela_core::platform::no_follow(OpenOptions::new().write(true).create(true).truncate(false))
-            .open(parent.join(name))
+        let file = vela_core::platform::no_follow(
+            OpenOptions::new().write(true).create(true).truncate(false),
+        )
+        .open(parent.join(name))?;
+        let metadata = file.metadata()?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(file)
     }
 }
 

@@ -459,6 +459,7 @@ impl HarnessScan {
 
     fn development_program(path: &Path) -> bool {
         path.starts_with("/tmp")
+            || cfg!(windows) && path.starts_with(std::env::temp_dir())
             || path.starts_with("/private/tmp")
             || path.components().any(|part| part.as_os_str() == "target")
             || std::env::var_os("CARGO_TARGET_DIR").is_some_and(|dir| path.starts_with(dir))

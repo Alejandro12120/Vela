@@ -406,7 +406,7 @@ impl Workspace {
             return;
         }
         let context = EvalContext {
-            home_dir: std::env::var_os("HOME").map(PathBuf::from),
+            home_dir: std::env::home_dir(),
             vela_config_dir: self.dir.clone(),
             ..EvalContext::default()
         };
@@ -482,7 +482,11 @@ impl Workspace {
                                     .gap_1()
                                     .px(px(14.))
                                     .py_2()
-                                    .child(heading("Local Socket"))
+                                    .child(heading(if cfg!(windows) {
+                                        "Local Pipe"
+                                    } else {
+                                        "Local Socket"
+                                    }))
                                     .child(
                                         div()
                                             .flex()
@@ -492,8 +496,8 @@ impl Workspace {
                                                 ellipsis(
                                                     "mcp-socket",
                                                     vela_mcp::ipc::socket_path(None)
-                                                        .display()
-                                                        .to_string(),
+                                                        .map(|path| path.display().to_string())
+                                                        .unwrap_or_else(|error| error.to_string()),
                                                     theme,
                                                 )
                                                 .font_family(crate::theme::monospace())

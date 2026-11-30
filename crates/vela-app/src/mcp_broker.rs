@@ -2,7 +2,7 @@ use std::{
     collections::{HashMap, VecDeque},
     future::Future,
     io,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant, SystemTime},
 };
@@ -104,7 +104,7 @@ impl McpBackend for Backend {
     fn edits_dirty(&self, id: &str, canonical: &str) -> bool {
         self.edits.iter().any(|row| {
             row.target.server_id == id
-                && row.canonical_remote_path() == Path::new(canonical)
+                && row.canonical_remote_path().to_string_lossy() == canonical
                 && row.has_local_changes()
         })
     }
@@ -307,16 +307,21 @@ impl Broker {
                 "Some edits haven’t been uploaded, or the backup belongs to another server.".into(),
             );
         }
+        if cfg!(windows) && entry.remote_path.contains('\\') {
+            return Err("This remote path cannot be addressed safely on Windows.".into());
+        }
         let path = PathBuf::from(&entry.remote_path);
         // The original canonical destination may have been replaced with a symlink.
-        let parent = path
-            .parent()
+        let (parent, _) = entry
+            .remote_path
+            .rsplit_once('/')
             .ok_or("The backup destination has no parent folder.")?;
+        let parent = if parent.is_empty() { "/" } else { parent };
         let canonical_parent = session
-            .realpath(parent.to_owned())
+            .realpath(PathBuf::from(parent))
             .await
             .map_err(|e| e.to_string())?;
-        if canonical_parent != parent
+        if canonical_parent.to_string_lossy() != parent
             || session
                 .stat(path)
                 .await
@@ -864,3 +869,47 @@ impl ToolHandler for Handler {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+    use vela_mcp::ipc::{IpcClient, test_socket_path};
+
+    #[tokio::test]
+    async fn worker_authenticates_a_local_client_and_releases_its_endpoint() {
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("mcp-worker-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let dir = builder.tempdir().unwrap();
+        let path = test_socket_path(dir.path());
+        let (ui, _requests) = mpsc::unbounded_channel();
+        let worker = Worker::start(Broker::default(), path.clone(), ui).unwrap();
+        let info = ClientInfo {
+            name: "worker-test".into(),
+            version: "1".into(),
+        };
+        let client = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match IpcClient::connect(&path, &info).await {
+                    Ok(client) => break client,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            }
+        })
+        .await
+        .unwrap();
+        worker.shutdown().await;
+        drop(client);
+        assert_eq!(
+            IpcClient::connect(&path, &info).await.err().unwrap().kind(),
+            io::ErrorKind::NotFound
+        );
+    }
+}

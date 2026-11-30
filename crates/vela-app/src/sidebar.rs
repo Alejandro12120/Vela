@@ -255,7 +255,6 @@ pub enum RowAction {
     Pin,
     Edit,
     Duplicate,
-    #[cfg(unix)]
     Mcp,
     Delete,
 }
@@ -961,7 +960,7 @@ pub fn row_menu(
         connection,
         Some(Connection::Connecting { .. } | Connection::Disconnecting)
     );
-    let items = [
+    let items: [(RowAction, IconName, &'static str, bool, bool); 6] = [
         (
             RowAction::Session,
             if connected {
@@ -985,7 +984,6 @@ pub fn row_menu(
             false,
         ),
         (RowAction::Edit, IconName::Pencil, "Edit…", !working, false),
-        #[cfg(unix)]
         (RowAction::Mcp, IconName::Shield, "MCP Access…", true, false),
         (
             RowAction::Duplicate,

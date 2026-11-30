@@ -1,6 +1,3 @@
-//! `vela mcp` solo existe en Unix.
-#![cfg(unix)]
-
 use std::{
     io::Write,
     process::{Command, Stdio},
@@ -73,6 +70,17 @@ fn vela_mcp_responds_and_exits_without_a_display() {
 fn isolated_command(home: &std::path::Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_vela"));
     command.env_clear().env("HOME", home).arg("mcp");
+    #[cfg(windows)]
+    {
+        for name in ["SystemRoot", "PATHEXT"] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+        for name in ["USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"] {
+            command.env(name, home);
+        }
+    }
     #[cfg(feature = "dev")]
     command.env("VELA_MCP_HARNESS_HOME", home);
     command
@@ -120,6 +128,11 @@ fn vela_mcp_registers_and_removes_cursor_only_in_the_selected_home() {
     let path = home.join(".cursor/mcp.json");
     let config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     let exe = std::fs::canonicalize(env!("CARGO_BIN_EXE_vela")).unwrap();
+    let exe = if cfg!(windows) {
+        vela_mcp::path::clean_windows_path(&exe.to_string_lossy())
+    } else {
+        exe.to_string_lossy().into_owned()
+    };
     assert_eq!(
         config["mcpServers"]["vela"],
         json!({"type":"stdio", "command":exe, "args":["mcp"]})
@@ -196,10 +209,14 @@ fn vela_mcp_status_describes_conflicts_and_outdated_paths_without_secrets() {
             "url: example.org",
         ),
         (
-            json!({"command":"/old/vela","args":["mcp"],"env":{"SECRET":"fake"}}),
+            json!({"command":if cfg!(windows) { r"C:\old\vela.exe" } else { "/old/vela" },"args":["mcp"],"env":{"SECRET":"fake"}}),
             "outdated",
             "Ejecutable anterior",
-            "/old/vela",
+            if cfg!(windows) {
+                r"C:\old\vela.exe"
+            } else {
+                "/old/vela"
+            },
         ),
     ] {
         std::fs::write(&path, json!({"mcpServers":{"vela":entry}}).to_string()).unwrap();

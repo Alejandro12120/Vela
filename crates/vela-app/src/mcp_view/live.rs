@@ -108,12 +108,11 @@ impl Workspace {
         }
         if enabled {
             let path = if cfg!(test) {
-                self.dir
-                    .as_ref()
-                    .expect("isolated test configuration")
-                    .join("mcp.sock")
+                vela_mcp::ipc::test_socket_path(
+                    self.dir.as_ref().expect("isolated test configuration"),
+                )
             } else {
-                socket_path(None)
+                socket_path(None).unwrap_or_default()
             };
             self.start_mcp_broker(path, window, cx);
         }
@@ -1544,7 +1543,11 @@ fn local_time(time: SystemTime) -> String {
     let mut time = std::mem::MaybeUninit::<libc::tm>::uninit();
     // SAFETY: localtime_r writes a tm to a valid out pointer on success.
     unsafe {
-        if libc::localtime_r(&seconds, time.as_mut_ptr()).is_null() {
+        #[cfg(unix)]
+        let failed = libc::localtime_r(&seconds, time.as_mut_ptr()).is_null();
+        #[cfg(windows)]
+        let failed = libc::localtime_s(time.as_mut_ptr(), &seconds) != 0;
+        if failed {
             return "—".into();
         }
         let time = time.assume_init();
@@ -1824,8 +1827,12 @@ impl Workspace {
     }
 }
 
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn notify_approval(_: &Approval) {}
+
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::{
         fs::Permissions,
         os::unix::fs::{FileTypeExt, PermissionsExt},
@@ -1856,10 +1863,12 @@ mod tests {
 
     fn live_server() -> tempfile::TempDir {
         // IPC requires a private parent and a short Unix socket path.
-        let dir = tempfile::Builder::new()
-            .permissions(Permissions::from_mode(0o700))
-            .tempdir_in("/tmp")
-            .unwrap();
+        let builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        let mut builder = builder;
+        #[cfg(unix)]
+        builder.permissions(Permissions::from_mode(0o700));
+        let dir = builder.tempdir().unwrap();
         server(dir.path());
         dir
     }
@@ -1910,6 +1919,7 @@ mod tests {
             this.save_mcp(window, cx, false, |config| *config = fixture_config())
         });
         cx.run_until_parked();
+        #[cfg(unix)]
         assert!(
             dir.path()
                 .join("mcp.sock")

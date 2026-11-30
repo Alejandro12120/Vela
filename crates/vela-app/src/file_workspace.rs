@@ -66,13 +66,7 @@ impl SessionHeaderLayout {
     ) -> Self {
         // Header padding and the two gaps between the three action groups.
         let available = pane_width - px(16.);
-        // Windows has no MCP buttons, so the header reserves nothing for them.
-        let mcp = if cfg!(unix) {
-            px(24.) + HEADER_BUTTON_CHROME + mcp_label
-        } else {
-            px(0.)
-        };
-        let mut actions = mcp + edits + disconnect;
+        let mut actions = px(24.) + HEADER_BUTTON_CHROME + mcp_label + edits + disconnect;
         if let Some(agents) = agents {
             actions += agents + px(4.);
         }
@@ -555,8 +549,7 @@ pub fn session_switch(
         }))
 }
 
-// These tests cover the MCP controls, which Windows builds leave out.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

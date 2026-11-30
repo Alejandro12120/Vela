@@ -39,7 +39,7 @@ impl Default for RuntimeOptions {
     fn default() -> Self {
         Self {
             force_headless: false,
-            socket_path: crate::ipc::socket_path(None),
+            socket_path: crate::ipc::socket_path(None).unwrap_or_default(),
             config_dir: std::env::var_os("VELA_CONFIG_DIR")
                 .filter(|dir| !dir.is_empty())
                 .map(PathBuf::from),

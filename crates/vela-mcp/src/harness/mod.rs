@@ -106,10 +106,14 @@ impl VelaCommand {
                 return EntryState::Installed;
             }
             let path = Path::new(found);
-            if path.is_absolute()
+            // Also recognize entries imported from a Unix installation.
+            if (path.is_absolute() || cfg!(windows) && found.starts_with('/'))
                 && path.file_name().is_some_and(|name| {
                     name == "vela"
-                        || cfg!(windows) && name.to_string_lossy().eq_ignore_ascii_case("vela.exe")
+                        || cfg!(windows)
+                            && ["vela", "vela.exe"].iter().any(|expected| {
+                                name.to_string_lossy().eq_ignore_ascii_case(expected)
+                            })
                 })
             {
                 return EntryState::Outdated {

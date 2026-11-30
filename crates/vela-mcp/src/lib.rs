@@ -12,9 +12,7 @@
 //! que la política permita la acción o de que la persona haya aprobado una
 //! llamada `Ask`, y vuelve a evaluar la política en ese segundo caso.
 //!
-//! Solo Unix: usa sockets Unix, `setsid` y `O_NOFOLLOW`. En Windows el crate
-//! queda vacío y Vela se compila sin MCP.
-#![cfg(unix)]
+//! IPC local autenticado: sockets Unix o named pipes de Windows del mismo usuario.
 
 pub mod cli;
 pub mod command;

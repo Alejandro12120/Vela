@@ -69,7 +69,13 @@ pub fn clean_windows_path(value: &str) -> String {
     if let Some(rest) = value.strip_prefix(r"\\?\UNC\") {
         return format!(r"\\{rest}");
     }
-    value.strip_prefix(r"\\?\").unwrap_or(value).to_owned()
+    if let Some(rest) = value.strip_prefix(r"\\?\")
+        && rest.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && rest.as_bytes().get(1..3) == Some(b":\\")
+    {
+        return rest.to_owned();
+    }
+    value.to_owned()
 }
 
 /// Normalize a local Windows drive path without depending on the host OS.
@@ -84,6 +90,10 @@ pub fn normalize_windows_local(value: &str) -> Result<String, PathError> {
         .replace('\\', "/");
     let bytes = value.as_bytes();
     if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || &bytes[1..3] != b":/" {
+        return Err(PathError::NotAbsolute(value));
+    }
+    // An NTFS alternate stream can disguise a protected directory component.
+    if value[3..].contains(':') {
         return Err(PathError::NotAbsolute(value));
     }
     let tail = normalize_lexical(&value[2..])?;
@@ -163,6 +173,7 @@ pub fn valid_scope_pattern(pattern: &str, local: bool) -> bool {
     let has_root = pattern.starts_with('/') || pattern == "**" || pattern.starts_with("**/");
     let local_home = local && (pattern == "~" || pattern.starts_with("~/"));
     (has_root || local_home || drive)
+        && (!local || !pattern.starts_with("//"))
         && !pattern.chars().any(char::is_control)
         && !segments(pattern)
             .iter()
@@ -359,8 +370,8 @@ pub fn check_local_path(
             .flatten()
             .any(|path| {
                 if cfg!(windows) {
-                    normalize_windows_local(path)
-                        .ok()
+                    expand_tilde(&path.replace('\\', "/"), home_dir)
+                        .and_then(|path| normalize_windows_local(&path).ok())
                         .zip(normalize_windows_local(&config_dir.to_string_lossy()).ok())
                         .is_some_and(|(path, config)| {
                             path == config || path.starts_with(&format!("{config}/"))
@@ -389,6 +400,7 @@ pub fn check_local_path(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::path::PathBuf;
 
     #[test]
@@ -399,6 +411,7 @@ mod tests {
         );
         for invalid in [
             r"C:foo",
+            r"C:\Users\Alice\.ssh::$INDEX_ALLOCATION\id_rsa",
             r"C:\..\secret",
             r"\\?\GLOBALROOT\Device",
             r"\\.\C:\secret",
@@ -439,6 +452,28 @@ mod tests {
             ),
             PathAccess::Allowed { .. }
         ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_critical_local_paths_are_always_denied() {
+        let home = Path::new(r"C:\Users\Alice");
+        let config = Path::new(r"\\?\C:\Users\Alice\AppData\Roaming\Vela");
+        for requested in [
+            r"C:\Users\Alice\.SSH\id_rsa",
+            r"c:\users\alice\appdata\roaming\vela\mcp.toml",
+        ] {
+            assert!(matches!(
+                check_local_path(
+                    requested,
+                    None,
+                    Some(home),
+                    Some(config),
+                    &["C:/Users/**".into()]
+                ),
+                PathAccess::Denied { .. }
+            ));
+        }
     }
     #[test]
     fn normalize_collapses_separators_and_dot_segments() {
@@ -579,6 +614,7 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
     #[test]
     fn local_tilde_expands_and_scopes() {
         let home = PathBuf::from("/home/alice");
@@ -606,6 +642,7 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
     #[test]
     fn local_fixed_denylist_blocks_ssh_even_with_broad_allowlist() {
         let home = PathBuf::from("/home/alice");
@@ -631,6 +668,7 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
     #[test]
     fn local_ssh_paths_are_denied_even_without_a_home_directory() {
         for path in [
@@ -648,6 +686,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn local_fixed_denylist_blocks_vela_config_dir() {
         let home = PathBuf::from("/home/alice");
@@ -664,6 +703,7 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
     #[test]
     fn local_canonical_symlink_escape_is_blocked() {
         let home = PathBuf::from("/home/alice");

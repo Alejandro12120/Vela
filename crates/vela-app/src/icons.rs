@@ -40,14 +40,11 @@ pub enum IconName {
     ExternalLink,
     Undo,
     Warning,
-    #[cfg(unix)]
     Clock,
     Error,
     Key,
     Lock,
-    #[cfg(unix)]
     Shield,
-    #[cfg(unix)]
     Activity,
     Plug,
     Unplug,
@@ -102,14 +99,11 @@ impl IconName {
         IconName::ExternalLink,
         IconName::Undo,
         IconName::Warning,
-        #[cfg(unix)]
         IconName::Clock,
         IconName::Error,
         IconName::Key,
         IconName::Lock,
-        #[cfg(unix)]
         IconName::Shield,
-        #[cfg(unix)]
         IconName::Activity,
         IconName::Plug,
         IconName::Unplug,
@@ -162,14 +156,11 @@ impl IconName {
             Self::ExternalLink => "icons/external-link.svg",
             Self::Undo => "icons/undo-2.svg",
             Self::Warning => "icons/triangle-alert.svg",
-            #[cfg(unix)]
             Self::Clock => "icons/clock.svg",
             Self::Error => "icons/circle-alert.svg",
             Self::Key => "icons/key-round.svg",
             Self::Lock => "icons/lock.svg",
-            #[cfg(unix)]
             Self::Shield => "icons/shield.svg",
-            #[cfg(unix)]
             Self::Activity => "icons/activity.svg",
             Self::Plug => "icons/plug.svg",
             Self::Unplug => "icons/unplug.svg",

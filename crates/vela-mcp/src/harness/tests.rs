@@ -25,7 +25,14 @@ impl Fixture {
     fn new(id: HarnessId) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let env = HarnessEnv::isolated(dir.path().join("home"), TargetOs::Linux);
-        let executable = dir.path().join("Vela test \"build\"").join("vela");
+        let executable = dir
+            .path()
+            .join(if cfg!(windows) {
+                "Vela test build"
+            } else {
+                "Vela test \"build\""
+            })
+            .join("vela");
         fs::create_dir(executable.parent().unwrap()).unwrap();
         fs::write(&executable, "").unwrap();
         let cmd = VelaCommand::new(&executable).unwrap();
@@ -131,14 +138,14 @@ fn creates_missing_config_and_private_directories() {
         );
         #[cfg(unix)]
         assert_eq!(mode(&f.path), 0o600);
-        for dir in f
+        for _dir in f
             .path
             .ancestors()
             .skip(1)
             .take_while(|dir| *dir != f.dir.path())
         {
             #[cfg(unix)]
-            assert_eq!(mode(dir), 0o700, "{dir:?}");
+            assert_eq!(mode(_dir), 0o700, "{_dir:?}");
         }
         assert_eq!(f.state(id), EntryState::Installed);
         assert_eq!(f.uninstall(id, &DEFAULT).unwrap().action, Action::Removed);
@@ -746,6 +753,7 @@ fn supports_overrides_path_binaries_and_mac_app_bundles() {
     {
         let executable = bin.join(name);
         fs::write(&executable, "").unwrap();
+        #[cfg(unix)]
         assert_eq!(detect(id, &env, &f.cmd), HarnessStatus::NotDetected);
         #[cfg(unix)]
         fs::set_permissions(executable, fs::Permissions::from_mode(0o700)).unwrap();
@@ -792,12 +800,23 @@ fn supports_overrides_path_binaries_and_mac_app_bundles() {
 fn resolves_canonical_executable_and_mcp_argument() {
     let f = Fixture::new(HarnessId::Codex);
     let alias = f.dir.path().join("alias");
-    symlink(f.cmd.program(), &alias).unwrap();
+    if let Err(error) = symlink(f.cmd.program(), &alias) {
+        if error.kind() == io::ErrorKind::PermissionDenied {
+            return;
+        }
+        panic!("{error}");
+    }
     assert_eq!(VelaCommand::new(alias).unwrap(), f.cmd);
     let current = VelaCommand::current().unwrap();
     assert_eq!(
         current.program(),
-        std::env::current_exe().unwrap().canonicalize().unwrap()
+        PathBuf::from(crate::path::clean_windows_path(
+            &std::env::current_exe()
+                .unwrap()
+                .canonicalize()
+                .unwrap()
+                .to_string_lossy()
+        ))
     );
     assert!(current.program().is_absolute());
     assert_eq!(current.args(), ["mcp"]);
@@ -812,7 +831,12 @@ fn replaces_a_symlink_target_only_if_the_link_is_still_selected() {
     let new = f.dir.path().join("new");
     fs::write(&old, "{}").unwrap();
     fs::write(&new, "{}").unwrap();
-    symlink(&old, &f.path).unwrap();
+    if let Err(error) = symlink(&old, &f.path) {
+        if error.kind() == io::ErrorKind::PermissionDenied {
+            return;
+        }
+        panic!("{error}");
+    }
     let mut retargeted = false;
     change(id, &f.env, &f.cmd, &DEFAULT, true, || {
         if !retargeted {
@@ -864,7 +888,12 @@ fn cursor_detects_the_official_agent_alias_without_accepting_an_unrelated_agent(
 
     let target = versions.join("cursor-agent");
     fs::rename(&alias, &target).unwrap();
-    symlink(&target, &alias).unwrap();
+    if let Err(error) = symlink(&target, &alias) {
+        if error.kind() == io::ErrorKind::PermissionDenied {
+            return;
+        }
+        panic!("{error}");
+    }
     assert!(matches!(
         detect(id, &f.env, &f.cmd),
         HarnessStatus::Detected { .. }
@@ -927,4 +956,14 @@ fn windows_paths_and_command_extensions() {
         assert!(config.detected, "{id:?}");
         assert_eq!(config.path, env.home.join(relative));
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn old_windows_executables_are_outdated_and_not_conflicts() {
+    let f = Fixture::new(HarnessId::Codex);
+    assert!(matches!(
+        f.cmd.classify(Some(r"C:\old\VeLa.ExE"), true, None),
+        EntryState::Outdated { .. }
+    ));
 }

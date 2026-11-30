@@ -1015,15 +1015,28 @@ mod tests {
             let (server, requests) = start(AuthContext::Password);
             let channels = server.channels();
             let env = channels.env_cached_only().unwrap().into_iter().collect();
-            assert_eq!(ask(&env, "user@host's password: ").await, None);
+            assert_eq!(
+                timeout(Duration::from_secs(1), ask(&env, "user@host's password: "))
+                    .await
+                    .unwrap(),
+                None
+            );
             assert!(requests.is_empty());
             channels.remember_password(0, "cached");
             let env = channels.env_cached_only().unwrap().into_iter().collect();
             assert_eq!(
-                ask(&env, "user@host's password: ").await.as_deref(),
+                timeout(Duration::from_secs(1), ask(&env, "user@host's password: "))
+                    .await
+                    .unwrap()
+                    .as_deref(),
                 Some("cached")
             );
-            assert_eq!(ask(&env, "user@host's password: ").await, None);
+            assert_eq!(
+                timeout(Duration::from_secs(1), ask(&env, "user@host's password: "))
+                    .await
+                    .unwrap(),
+                None
+            );
             assert!(channels.lock().password.is_none());
             assert!(requests.is_empty());
         }

@@ -146,11 +146,17 @@ impl HarnessEnv {
             || self.has_binary(binaries)
             || id == HarnessId::Cursor
                 && self.path_dirs.iter().any(|dir| {
-                    let agent = dir.join("agent");
-                    executable(&agent)
-                        && agent.canonicalize().is_ok_and(|path| {
-                            path.file_name().is_some_and(|name| name == "cursor-agent")
+                    self.find_binary(dir, "agent").is_some_and(|agent| {
+                        agent.canonicalize().is_ok_and(|path| {
+                            path.file_stem().is_some_and(|name| {
+                                if self.os == TargetOs::Windows {
+                                    name.to_string_lossy().eq_ignore_ascii_case("cursor-agent")
+                                } else {
+                                    name == "cursor-agent"
+                                }
+                            })
                         })
+                    })
                 })
             || self.os == TargetOs::MacOs
                 && self
@@ -163,31 +169,34 @@ impl HarnessEnv {
             ambiguous,
         }
     }
-    fn binary(&self, dir: &Path, bin: &str) -> bool {
+    fn find_binary(&self, dir: &Path, bin: &str) -> Option<PathBuf> {
         if self.os != TargetOs::Windows {
-            return executable(&dir.join(bin));
+            let path = dir.join(bin);
+            return executable(&path).then_some(path);
         }
         let extensions = env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".into());
         let names: Vec<String> = extensions
             .split(';')
+            .filter(|ext| !ext.is_empty())
             .map(|ext| format!("{bin}{ext}"))
             .collect();
-        fs::read_dir(dir).is_ok_and(|entries| {
-            entries.flatten().any(|entry| {
-                names.iter().any(|name| {
-                    entry
-                        .file_name()
-                        .to_string_lossy()
-                        .eq_ignore_ascii_case(name)
-                }) && entry.path().is_file()
-            })
+        fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
+            (names.iter().any(|name| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(name)
+            }) && entry.path().is_file())
+            .then(|| entry.path())
         })
     }
 
     fn has_binary(&self, binaries: &[&str]) -> bool {
-        self.path_dirs
-            .iter()
-            .any(|dir| binaries.iter().any(|bin| self.binary(dir, bin)))
+        self.path_dirs.iter().any(|dir| {
+            binaries
+                .iter()
+                .any(|bin| self.find_binary(dir, bin).is_some())
+        })
     }
 }
 

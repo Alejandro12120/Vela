@@ -13,7 +13,6 @@ pub(super) use settings::bind;
 use std::{
     collections::HashMap,
     io,
-    path::PathBuf,
     time::{Duration, SystemTime},
 };
 

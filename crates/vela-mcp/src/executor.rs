@@ -310,7 +310,7 @@ impl<B: McpBackend> Executor<B> {
         value: &str,
         must_exist: bool,
     ) -> Result<String, ExecutorError> {
-        let normalized = normalize_lexical(value)
+        let normalized = normalize_remote_input(value)
             .map_err(|err| ExecutorError::InvalidPath(format!("{value}: {err}")))?;
         match session.realpath(PathBuf::from(&normalized)).await {
             Ok(path) => return Ok(path.to_string_lossy().into_owned()),
@@ -330,7 +330,7 @@ impl<B: McpBackend> Executor<B> {
     }
 
     async fn move_destination(session: &Session, value: &str) -> Result<String, ExecutorError> {
-        let normalized = normalize_lexical(value)
+        let normalized = normalize_remote_input(value)
             .map_err(|err| ExecutorError::InvalidPath(format!("{value}: {err}")))?;
         if normalized == "/" {
             return Ok(normalized);
@@ -1190,6 +1190,11 @@ async fn collect_entries(
     let mut listed = session.list_dir(directory.to_path_buf()).await?;
     listed.sort_by(|a, b| a.name.cmp(&b.name));
     for entry in listed {
+        // The core Windows path adapter treats backslashes as separators.
+        // Such names cannot be addressed faithfully and must never bypass scopes.
+        if cfg!(windows) && entry.name.to_string_lossy().contains('\\') {
+            continue;
+        }
         let full = PathBuf::from(join_remote(
             &directory.to_string_lossy(),
             &entry.name.to_string_lossy(),
@@ -1529,6 +1534,13 @@ pub struct TransferOutput {
     pub bytes: u64,
 }
 
+fn normalize_remote_input(value: &str) -> Result<String, path::PathError> {
+    if cfg!(windows) && value.contains('\\') {
+        return Err(path::PathError::NotAbsolute(value.to_owned()));
+    }
+    normalize_lexical(value)
+}
+
 fn join_remote(parent: &str, name: &str) -> String {
     format!("{}/{}", parent.trim_end_matches('/'), name)
 }
@@ -1590,6 +1602,19 @@ mod tests {
         let rollback =
             Arc::new(RollbackStore::new(dir.path().join("rollback"), Default::default()).unwrap());
         (dir, Executor::new(backend, config, rollback))
+    }
+
+    #[test]
+    fn remote_joins_keep_posix_scope_boundaries() {
+        assert_eq!(join_remote("/", "file"), "/file");
+        let full = join_remote("/srv/api", "nested/.ssh/id_rsa");
+        assert_eq!(full, "/srv/api/nested/.ssh/id_rsa");
+        assert!(matches!(
+            path::check_remote_path(&full, None, &["/srv/**".into()], &["**/.ssh/**".into()]),
+            PathAccess::Denied { .. }
+        ));
+        #[cfg(windows)]
+        assert!(normalize_remote_input(r"/srv/api\..\.ssh").is_err());
     }
 
     #[test]

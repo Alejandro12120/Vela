@@ -20,13 +20,13 @@ Vela puts a dual-pane SFTP file manager and an SSH terminal in one native binary
 
 ## What Vela does
 
-- **Dual-pane SFTP browser.** The selected server sits on the right. Use the left pane’s Local selector to browse another saved server and copy files directly between the two SFTP sessions through this machine. Each open server view remembers its left pane choice. Folders expand in place like Finder inside virtualized lists. Right-click either pane to create a New Folder or New Text File. Dragging inside a pane moves items, and dragging to the opposite pane copies them through a transfer queue.
-- **System OpenSSH transport.** Vela honors `~/.ssh/config`, `ProxyJump`, and `known_hosts`. It keeps one `ControlMaster` connection per server, so OpenSSH asks for a password, passphrase, or agent approval once per session.
+- **Dual-pane SFTP browser.** The selected server is in the right pane. Use the left pane's Local selector to browse another saved server and copy files directly between the two SFTP sessions through this machine. Each open server view remembers its left pane choice. Folders expand in place, as in Finder, and long lists are virtualized. Right-click either pane to create a New Folder or New Text File. Dragging inside a pane moves items, and dragging to the opposite pane copies them through a transfer queue.
+- **System OpenSSH transport.** Vela reads `~/.ssh/config` and uses its `ProxyJump` and `known_hosts` settings. It keeps one `ControlMaster` connection per server, so OpenSSH asks for a password, passphrase, or agent approval once per session.
 - **Bitwarden SSH agent and password auth.** The server form lists keys from your Bitwarden SSH agent and passes `IdentitiesOnly=yes` with the chosen public key, so extra keys do not exhaust authentication attempts. Password authentication prompts at connection time and never writes passwords to disk.
-- **Remote editing with upload on save.** Double-clicking a remote text file downloads a working copy and opens it in your editor, including VS Code, Cursor, Zed, Sublime Text, or the OS default. When you save, Vela checks the remote file for conflicts and uploads in place, keeping the remote inode, owner, and permissions.
+- **Remote editing with upload on save.** Double-clicking a remote text file downloads a working copy and opens it in your editor, such as VS Code, Cursor, Zed, Sublime Text, or the OS default. When you save, Vela checks the remote file for conflicts and overwrites it in place, so the remote inode, owner, and permissions stay the same.
 - **Integrated SSH terminal.** Each session has a full-window terminal built on `alacritty_terminal` and GPUI. Settings → Terminal lets you choose an external terminal, import font and color settings, and reload the configuration. Open the active SSH session or run a remote script in a new tab or window of your chosen terminal. See [Terminal settings](docs/TERMINALS.md).
-- **Desktop integration.** On macOS, you can drag files to and from Finder and copy or paste remote files with Finder. Deleting local files moves them to macOS Trash or freedesktop Trash on Linux.
-- **Themes and translucency.** Six built-in themes come with separate light and dark selections, a live color editor with contrast checks, and optional frosted glass.
+- **Desktop integration.** On macOS, you can drag files to and from Finder and copy or paste remote files with Finder. Deleting local files moves them to the macOS Trash, or to the freedesktop Trash on Linux.
+- **Themes and translucency.** Vela has six built-in themes, separate light and dark theme choices, a live color editor with contrast checks, and optional frosted glass.
 
 The file-pane path bar suggests directories as you type, for local and remote folders. Use ↑/↓ to highlight a suggestion, Tab or a click to accept and continue editing, and Enter to accept a highlighted directory and navigate. Without a highlight, Tab completes the common prefix and Enter opens the typed path. Esc closes suggestions. Hidden directories appear when you type a dot or enable hidden files.
 
@@ -34,7 +34,7 @@ The file-pane path bar suggests directories as you type, for local and remote fo
   <tr>
     <td width="50%">
       <img alt="Integrated SSH terminal" src="docs/screenshots/terminal-dark.png">
-      <p align="center"><sub>The integrated SSH terminal supports Vela theme colors and imported colors.</sub></p>
+      <p align="center"><sub>The integrated SSH terminal can use Vela theme colors or imported colors.</sub></p>
     </td>
     <td width="50%">
       <img alt="Settings and themes" src="docs/screenshots/settings-dark.png">
@@ -65,7 +65,7 @@ The install script detects your OS and CPU architecture, downloads the matching 
 - **Linux.** On x86_64 Wayland systems, the script installs the `vela` binary, its `.desktop` file, and its icon so Rofi, Fuzzel, Walker, and other launchers list it.
 - **Windows.** On x86_64, `install.ps1` installs `vela.exe` into `%LOCALAPPDATA%\Programs\Vela`, adds a **Vela** Start menu shortcut, and adds the folder to your user `PATH`. It verifies the release with the system `ssh-keygen.exe` and needs no administrator rights. Set `VELA_INSTALL_DIR`, `VELA_NO_SHORTCUT=1` or `VELA_NO_MODIFY_PATH=1` to change this.
 
-The installer defaults to the latest stable release. To include prereleases, use `sh -s -- --prerelease` at the end of the command above, or set `VELA_PRERELEASE=1` for the shell running the installer. Prerelease discovery requires Python 3. Use `--version <tag>` to install a specific release. On Windows, run the script with `-Prerelease` or `-Version <tag>`, for example `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Alejandro12120/Vela/main/install.ps1))) -Prerelease`, or set `VELA_PRERELEASE=1` or `VELA_VERSION` before `irm … | iex`. The PowerShell installer needs no Python.
+The installer defaults to the latest stable release. To include prereleases, append `sh -s -- --prerelease` to the command above, or set `VELA_PRERELEASE=1` in the shell that runs the installer. Finding prereleases requires Python 3. Use `--version <tag>` to install a specific release. On Windows, pass `-Prerelease` or `-Version <tag>` to the script, for example `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Alejandro12120/Vela/main/install.ps1))) -Prerelease`. You can also set `VELA_PRERELEASE=1` or `VELA_VERSION` before running `irm … | iex`. The PowerShell installer needs no Python.
 
 ### Manual install
 
@@ -89,7 +89,7 @@ You can also update by running the install script again or downloading a release
 
 Vela imports the legacy vSCP configuration on startup. It adds servers and trusted hosts, copies missing keys and themes, and fills default settings with legacy preferences. Existing Vela server entries, files, and customized preferences take precedence. The old built-in `vscp` theme becomes `vela`.
 
-Vela carries forward indexed remote-edit copies, including pending changes and conflicts. Close vSCP before migrating and reopen the working copies from Vela afterward. Vela keeps the legacy configuration directory if migration encounters invalid settings or a conflicting working copy.
+Vela carries forward indexed remote-edit copies, including pending changes and conflicts. Close vSCP before migrating and reopen the working copies from Vela afterward. Vela keeps the legacy configuration directory if migration finds invalid settings or a conflicting working copy.
 
 ## Requirements
 
@@ -97,15 +97,15 @@ Vela carries forward indexed remote-edit copies, including pending changes and c
 - **Linux.** An x86_64 machine running a Wayland compositor, a Vulkan driver such as `vulkan-intel` or `vulkan-radeon` or Mesa EGL, system OpenSSH, and `xdg-open`.
 - **Windows.** Windows 10 or 11 on x86_64, the built-in OpenSSH Client (`C:\Windows\System32\OpenSSH\ssh.exe`, an optional Windows feature that is installed by default on current releases), and a GPU with DirectX 11 or newer. Vela uses the system `ssh.exe`, `curl.exe` and `tar.exe`; it needs neither Git Bash nor MSYS2.
 
-On Windows, Win32-OpenSSH has no dependable connection multiplexing, so the integrated terminal opens its own SSH connection. Vela answers its password prompt from the session's memory, so you type the password once per session. The SSH agent defaults to the `\\.\pipe\openssh-ssh-agent` pipe served by the OpenSSH Authentication Agent service or Bitwarden Desktop. Deleted local items go to the Recycle Bin. File copy/paste and drag-out with Explorer are not available yet, as on Linux before data-control support; copy within Vela's panes works.
+On Windows, Win32-OpenSSH has no dependable connection multiplexing, so the integrated terminal opens its own SSH connection. Vela answers its password prompt with the password it keeps in memory for the session, so you type it once per session. The SSH agent defaults to the `\\.\pipe\openssh-ssh-agent` pipe served by the OpenSSH Authentication Agent service or Bitwarden Desktop. Deleted local items go to the Recycle Bin. Copying, pasting and dragging files to or from Explorer is not available yet. Copying between Vela's panes works.
 
-On Wayland, file copy/paste works with Dolphin and other file managers when the compositor supports `ext-data-control-v1` or `zwlr-data-control-v1` (such as Hyprland and KWin). Other compositors retain internal pane copy/paste. On Wayland, remote files and folders can also be dragged out to Dolphin through the standard data-device protocol, without data-control. The first drag prepares a local copy (up to 2 GB); wait for “Ready to drag” and drag again. A drop inside Vela cancels that preparation, since the other pane copies straight from the server with no size limit. A selection over 2 GB shows a notice only once the drag leaves the window, and copying it (Ctrl/Cmd+C) shows the same limit at once. Dolphin offers Move, Copy and Link without modifiers: Copy keeps the temporary copy, while Move moves only that copy; a later drag prepares it again if needed. Local drag-out on Linux is disabled while Dolphin’s modifier/drop behavior for original files remains unverified.
+On Wayland, file copy/paste works with Dolphin and other file managers when the compositor supports `ext-data-control-v1` or `zwlr-data-control-v1` (such as Hyprland and KWin). On other compositors, copy/paste works only between Vela's panes. You can also drag remote files and folders to Dolphin through the standard Wayland data-device protocol, which needs no data-control support. The first drag prepares a local copy of up to 2 GB. Wait for "Ready to drag" and drag again. Dropping inside Vela cancels that preparation, because the other pane copies straight from the server with no size limit. For a selection over 2 GB, Vela shows a notice when the drag leaves the window, and Ctrl/Cmd+C shows the same limit immediately. Without modifiers, Dolphin offers Move, Copy and Link. Both act on Vela's temporary copy, never on the remote file, and after a Move the next drag prepares the copy again. Dragging local files out of Vela is disabled on Linux until Dolphin's drop behavior with modifiers on original files has been verified.
 
 ## MCP
 
 The MCP server is available on Linux and macOS. Windows builds do not include it yet.
 
-Open **Settings → Agentes (MCP)** to register Vela with supported clients and manage permission profiles. Use **Acceso MCP…** in a server’s context menu or details header to choose its availability and rules. The global switch and new servers start disabled. While MCP is enabled, the **Agentes** control shows live activity, pending approvals, timed access and available rollbacks. Settings changes apply to the open app.
+Open **Settings → MCP** to register Vela with supported clients and manage permission profiles. Use **MCP Access…** in a server's context menu or details header to choose its availability and rules. The global switch and new servers start disabled. While MCP is enabled, the **Agents** control shows live activity, pending approvals, temporary approvals and available rollbacks. Settings changes apply to the open app.
 
 Run `vela mcp` as a stdio MCP server for Vela's SSH and SFTP tools. The CLI also supports `vela mcp status`, `vela mcp install --all` and `vela mcp uninstall --harness <id>`. In builds with the `dev` feature, use temporary directories for `VELA_CONFIG_DIR` and `VELA_MCP_HARNESS_HOME`, then set `VELA_DEV_SETTINGS=mcp` to scroll to the section or `VELA_DEV_MCP_VIEW=harnesses|server:<display name>` to open a dialog at startup. `VELA_DEV_MCP_DIFF=<harness-id>` previews a pending dry-run diff in the installer. See the [MCP setup and integration guide](docs/MCP.md).
 

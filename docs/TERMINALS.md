@@ -21,7 +21,7 @@ Automatic prefers Kitty and otherwise uses the first available preset in the ord
 | macOS | WezTerm | `wezterm` | The bundle's CLI uses the same `start` flags as on Linux. [WezTerm CLI](https://wezterm.org/config/launch.html) |
 | macOS | Alacritty | `alacritty` | The bundle's executable accepts `-e` and opens a window. [Alacritty CLI](https://alacritty.org/releases/0.16.1/cmd-alacritty.html) |
 
-Direct launch recipes append `/usr/bin/ssh` and the SSH argument vector. Terminal and iTerm2 receive only the path to the launcher. The launcher reads the arguments from a private file and passes them individually to SSH.
+Direct launches append `/usr/bin/ssh` and the SSH arguments. Terminal and iTerm2 receive only the path to the launcher. The launcher reads the arguments from a private file and passes them individually to SSH.
 
 ## Integrated terminal configuration
 
@@ -35,4 +35,4 @@ Direct launch recipes append `/usr/bin/ssh` and the SSH argument vector. Termina
 | foot | `foot/foot.ini` under XDG config home, then `XDG_CONFIG_DIRS` (default `/etc/xdg`) | First `font` family and its point `size`, style font families, `cursor.style`, `scrollback.lines`, `selection-target`, ANSI 0–15 and foreground/background/cursor/selection colors from the palette chosen by `initial-color-theme`, and in-place absolute or home-relative `include`. [foot configuration](https://man.archlinux.org/man/foot.ini.5.en) |
 | WezTerm (partial) | `WEZTERM_CONFIG_FILE`, XDG `wezterm/wezterm.lua`, `~/.config/wezterm/wezterm.lua`, or `~/.wezterm.lua` | Simple `config.font_size`, `config.font = wezterm.font("Family")`, `config.scrollback_lines`, and `config.send_composed_key_when_*_alt_is_pressed` assignments. Vela reads these as text. Lua evaluation, modules, and WezTerm palettes are unsupported. [WezTerm configuration](https://wezterm.org/config/files.html) |
 
-Vela skips missing includes and protects against cyclic references. Other terminal profiles, Ghostty named themes and colors, extended palettes above ANSI 15, and foot font sizes in pixels are outside the imported subset.
+Vela skips missing includes and stops at includes that form a cycle. It does not import other terminal profiles, Ghostty named themes and colors, palette entries above ANSI 15, or foot font sizes in pixels.

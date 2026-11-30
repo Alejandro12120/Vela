@@ -618,3 +618,7 @@ fn run(command: &mut std::process::Command, failure: &str) -> io::Result<()> {
         Err(io::Error::other(failure.to_owned()))
     }
 }
+
+pub fn path_input() -> Option<String> {
+    value("VELA_DEV_PATH_INPUT")
+}

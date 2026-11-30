@@ -1,6 +1,6 @@
 use std::{cell::Cell, collections::HashMap, fs, path::Path, rc::Rc};
 
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, Focusable, TestAppContext, VisualTestContext};
 
 use super::{Pane, Source, bind_keys};
 use crate::{components::text_input, context_menu::Action};
@@ -177,4 +177,105 @@ async fn enter_commits_new_text_file_with_an_edited_extension(cx: &mut TestAppCo
 
     assert_eq!(fs::read(dir.path().join("x.py")).unwrap(), b"");
     assert!(!file.exists());
+}
+
+#[gpui::test]
+async fn path_completion_keeps_editing_and_enter_navigates(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("Documents")).unwrap();
+    fs::create_dir(dir.path().join("Downloads")).unwrap();
+    let (pane, cx) = open_pane(dir.path(), cx);
+    pane.update_in(cx, |pane, window, cx| {
+        pane.input.read(cx).focus_handle(cx).focus(window, cx);
+        assert!(pane.completion_names.is_empty());
+        pane.completion_cache.insert(
+            dir.path().to_owned(),
+            vec![
+                ("Documents".into(), true),
+                ("Downloads".into(), true),
+                ("Dog.txt".into(), false),
+            ],
+        );
+        pane.input
+            .update(cx, |input, _| input.select_bytes(0..input.value().len()));
+    });
+    cx.simulate_input("do");
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.completion_names, ["Documents", "Downloads"]);
+        assert_eq!(pane.completion_highlight, None);
+    });
+    cx.simulate_keystrokes("down tab");
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, cx| {
+        assert_eq!(pane.input.read(cx).value(), "Documents/");
+        assert_eq!(pane.tree.root, dir.path());
+    });
+    // A new edit in the same parent reuses its cached listing.
+    pane.update_in(cx, |pane, window, cx| {
+        pane.input
+            .update(cx, |input, cx| input.set_value("do", window, cx));
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.tree.root, dir.path().join("Documents"));
+        assert!(pane.completion_names.is_empty());
+        assert!(pane.completion_cache.is_empty());
+    });
+}
+
+#[gpui::test]
+async fn path_escape_closes_suggestions_without_changing_the_text(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (pane, cx) = open_pane(dir.path(), cx);
+    pane.update_in(cx, |pane, window, cx| {
+        pane.input.read(cx).focus_handle(cx).focus(window, cx);
+        pane.completion_cache
+            .insert(dir.path().to_owned(), vec![("Documents".into(), true)]);
+        pane.input
+            .update(cx, |input, _| input.select_bytes(0..input.value().len()));
+    });
+    cx.simulate_input("doc");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, cx| {
+        assert!(pane.completion_names.is_empty());
+        assert_eq!(pane.input.read(cx).value(), "doc");
+    });
+}
+
+#[gpui::test]
+async fn path_common_prefix_and_blur_preserve_navigation(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (pane, cx) = open_pane(dir.path(), cx);
+    pane.update_in(cx, |pane, window, cx| {
+        pane.input.read(cx).focus_handle(cx).focus(window, cx);
+        pane.completion_cache.insert(
+            dir.path().to_owned(),
+            vec![("Documents".into(), true), ("documentary".into(), true)],
+        );
+        pane.input
+            .update(cx, |input, _| input.select_bytes(0..input.value().len()));
+    });
+    cx.simulate_input("do");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, cx| {
+        assert_eq!(pane.input.read(cx).value(), "document");
+        assert_eq!(pane.tree.root, dir.path());
+        assert_eq!(pane.completion_highlight, None);
+        assert_eq!(pane.completion_cache.len(), 1);
+    });
+    pane.update_in(cx, |pane, window, cx| pane.list_focus.focus(window, cx));
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert!(pane.completion_cache.is_empty());
+        assert!(pane.completion_names.is_empty());
+        assert!(pane.completion_query.is_none());
+        assert!(pane.completion_task.is_none());
+    });
 }

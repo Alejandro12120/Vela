@@ -70,6 +70,7 @@ Use an isolated configuration directory for development runs. The `dev` Cargo fe
 - `VELA_DEV_FORM_FILE=<path>` opens the new form in file-key mode with that public key chosen, for key-row captures. `VELA_DEV_FORM_KEY=<comment>` preselects the agent key with that comment. `VELA_DEV_FORM_ADVANCED=1` opens “Advanced Options” and `VELA_DEV_FORM_PASSWORD=1` starts the form in password mode.
 - `VELA_DEV_AGENT_EDIT=1` opens the inline socket editor in Settings. `VELA_DEV_EDITOR_MENU=1` opens the editor dropdown after the first frame, attached to its button; combine it with `VELA_DEV_SETTINGS=editor-low` to see it open Above. `VELA_DEV_EMPTY_CONFIRM=1` opens the “Clear edit copies?” confirmation.
 - `VELA_DEV_SETTINGS=create|editor:<id>|picker:<token>` opens the theme editor or opens a color picker for a new theme, for example `picker:accent`. `create:terminal`, `create:contrast` and `create:dark` show the advanced terminal group, a low-contrast text warning and the dark draft preview.
+- `VELA_DEV_PATH_INPUT=<text>` fills and focuses the path bar after the initial listing, opening directory suggestions. Works in local panes and with `VELA_DEV_AUTOCONNECT` for remote panes.
 - `VELA_DEV_LOCAL_ROOT=<absolute path>` overrides the local pane's starting folder.
 - `VELA_DEV_REMOTE_DELAY_MS=<milliseconds>` delays each remote listing asynchronously.
 - `VELA_DEV_EXPAND=<relative path>[,...]` opens the named folders and their ancestors in the initial remote tree.

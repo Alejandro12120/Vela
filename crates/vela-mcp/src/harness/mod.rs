@@ -2,7 +2,7 @@
 //! Las operaciones de biblioteca usan un entorno explícito y no arrancan el agente.
 
 mod env;
-mod fsx;
+pub(crate) mod fsx;
 mod json;
 mod toml;
 
@@ -80,6 +80,11 @@ impl VelaCommand {
                     "The Vela executable path must be valid UTF-8.",
                 )
             })?;
+        let program = if cfg!(windows) {
+            crate::path::clean_windows_path(&program)
+        } else {
+            program
+        };
         Ok(Self { program })
     }
 
@@ -101,7 +106,16 @@ impl VelaCommand {
                 return EntryState::Installed;
             }
             let path = Path::new(found);
-            if path.is_absolute() && path.file_name().is_some_and(|name| name == "vela") {
+            // Also recognize entries imported from a Unix installation.
+            if (path.is_absolute() || cfg!(windows) && found.starts_with('/'))
+                && path.file_name().is_some_and(|name| {
+                    name == "vela"
+                        || cfg!(windows)
+                            && ["vela", "vela.exe"].iter().any(|expected| {
+                                name.to_string_lossy().eq_ignore_ascii_case(expected)
+                            })
+                })
+            {
                 return EntryState::Outdated {
                     found: display_program(found),
                 };

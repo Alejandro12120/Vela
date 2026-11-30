@@ -71,17 +71,14 @@ pub fn theme_ids() -> Option<(String, String)> {
     })
 }
 
-#[cfg(unix)]
 pub fn mcp_view() -> Option<String> {
     value("VELA_DEV_MCP_VIEW")
 }
 
-#[cfg(unix)]
 pub fn mcp_advanced() -> bool {
     value("VELA_DEV_MCP_ADVANCED").as_deref() == Some("1")
 }
 
-#[cfg(unix)]
 pub fn mcp_diff() -> Option<String> {
     value("VELA_DEV_MCP_DIFF")
 }

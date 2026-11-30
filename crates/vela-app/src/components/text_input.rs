@@ -82,7 +82,6 @@ impl TextInput {
         self
     }
 
-    #[cfg(unix)]
     pub fn keyboard_focus_only(mut self) -> Self {
         self.focus_visible_only = true;
         self

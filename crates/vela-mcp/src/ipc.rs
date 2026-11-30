@@ -2,10 +2,8 @@
 
 use std::{
     collections::HashMap,
-    fs::{self, DirBuilder, File},
     future::Future,
     io,
-    os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -14,11 +12,21 @@ use std::{
     time::Duration,
 };
 
+#[cfg(unix)]
+use std::{
+    fs::{self, DirBuilder, File},
+    os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
+};
+#[cfg(unix)]
+use tokio::net::{UnixListener, UnixStream};
+#[cfg(windows)]
+#[path = "ipc_windows.rs"]
+mod windows;
+
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use tokio::{
-    io::{AsyncBufRead, AsyncWrite, BufReader},
-    net::{UnixListener, UnixStream, unix::OwnedWriteHalf},
+    io::{AsyncBufRead, AsyncRead, AsyncWrite, BufReader},
     sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch},
     task::{AbortHandle, Id, JoinSet},
     time::timeout,
@@ -91,26 +99,60 @@ impl ServerMessage {
     }
 }
 
+#[cfg(unix)]
 fn uid() -> u32 {
     // SAFETY: geteuid has no preconditions.
     unsafe { libc::geteuid() }
 }
 
 /// Resuelve la ruta explícita, VELA_MCP_SOCK y la ruta compartida por defecto.
-pub fn socket_path(explicit: Option<PathBuf>) -> PathBuf {
-    explicit
+#[cfg(unix)]
+pub fn socket_path(explicit: Option<PathBuf>) -> io::Result<PathBuf> {
+    Ok(explicit
         .or_else(|| {
             std::env::var_os("VELA_MCP_SOCK")
                 .filter(|path| !path.is_empty())
                 .map(PathBuf::from)
         })
-        .unwrap_or_else(|| PathBuf::from(format!("/tmp/vela-{}/mcp.sock", uid())))
+        .unwrap_or_else(|| PathBuf::from(format!("/tmp/vela-{}/mcp.sock", uid()))))
+}
+
+#[cfg(windows)]
+pub fn socket_path(explicit: Option<PathBuf>) -> io::Result<PathBuf> {
+    let path = match explicit.or_else(|| {
+        std::env::var_os("VELA_MCP_SOCK")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+    }) {
+        Some(path) => path,
+        None => windows::default_path()?,
+    };
+    windows::validate(&path)?;
+    Ok(path)
+}
+
+/// A private endpoint suitable for a test's temporary directory.
+pub fn test_socket_path(dir: &Path) -> PathBuf {
+    #[cfg(unix)]
+    {
+        dir.join("mcp.sock")
+    }
+    #[cfg(windows)]
+    {
+        use sha2::{Digest, Sha256};
+        let key = format!("{}:{}", dir.display(), std::process::id());
+        PathBuf::from(format!(
+            r"\\.\pipe\vela-mcp-test-{:x}",
+            Sha256::digest(key.as_bytes())
+        ))
+    }
 }
 
 fn permission_denied(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, message)
 }
 
+#[cfg(unix)]
 fn private_parent(path: &Path, create: bool) -> io::Result<PathBuf> {
     if !path.is_absolute() || path.file_name().is_none() || path.as_os_str().len() >= 104 {
         return Err(io::Error::new(
@@ -135,6 +177,7 @@ fn private_parent(path: &Path, create: bool) -> io::Result<PathBuf> {
     Ok(parent.to_path_buf())
 }
 
+#[cfg(unix)]
 fn socket_metadata(path: &Path) -> io::Result<fs::Metadata> {
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.file_type().is_socket() || metadata.uid() != uid() {
@@ -145,6 +188,7 @@ fn socket_metadata(path: &Path) -> io::Result<fs::Metadata> {
     Ok(metadata)
 }
 
+#[cfg(unix)]
 fn verify_peer(stream: &UnixStream) -> io::Result<()> {
     if stream.peer_cred()?.uid() == uid() {
         Ok(())
@@ -183,12 +227,14 @@ async fn send(writer: &mut (impl AsyncWrite + Unpin), message: &impl Serialize) 
 }
 
 /// Se conserva el inode para no eliminar un socket que haya reemplazado al propio.
+#[cfg(unix)]
 struct SocketFile {
     path: PathBuf,
     dev: u64,
     ino: u64,
 }
 
+#[cfg(unix)]
 impl SocketFile {
     fn new(path: PathBuf, metadata: fs::Metadata) -> Self {
         Self {
@@ -204,6 +250,7 @@ impl SocketFile {
     }
 }
 
+#[cfg(unix)]
 impl Drop for SocketFile {
     fn drop(&mut self) {
         if self.matches() {
@@ -215,11 +262,16 @@ impl Drop for SocketFile {
 /// Listener IPC privado. La ruta se libera al terminar `run` o al descartar el listener.
 pub struct IpcServer {
     // Desenlazar mientras el listener propio todavía sigue vivo.
+    #[cfg(unix)]
     socket: SocketFile,
+    #[cfg(unix)]
     listener: UnixListener,
+    #[cfg(windows)]
+    listener: windows::Listener,
 }
 
 impl IpcServer {
+    #[cfg(unix)]
     pub async fn bind(path: PathBuf) -> io::Result<Self> {
         let parent = private_parent(&path, true)?;
         // Serializa bind, chmod y retirada de un socket huérfano entre instancias.
@@ -250,8 +302,36 @@ impl IpcServer {
         Ok(Self { socket, listener })
     }
 
+    #[cfg(windows)]
+    pub async fn bind(path: PathBuf) -> io::Result<Self> {
+        Ok(Self {
+            listener: windows::Listener::bind(path)?,
+        })
+    }
+
     pub fn path(&self) -> &Path {
-        &self.socket.path
+        #[cfg(unix)]
+        {
+            &self.socket.path
+        }
+        #[cfg(windows)]
+        {
+            self.listener.path()
+        }
+    }
+
+    #[cfg(unix)]
+    async fn accept(&mut self) -> io::Result<UnixStream> {
+        loop {
+            let (stream, _) = self.listener.accept().await?;
+            if verify_peer(&stream).is_ok() {
+                return Ok(stream);
+            }
+        }
+    }
+    #[cfg(windows)]
+    async fn accept(&mut self) -> io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+        self.listener.accept().await
     }
 
     /// Acepta clientes concurrentes hasta que se resuelve `shutdown`.
@@ -267,7 +347,7 @@ impl IpcServer {
 
     /// Drops current clients on reset while retaining the listener and socket.
     pub async fn run_with_client_reset(
-        self,
+        mut self,
         handler: impl ToolHandler,
         shutdown: impl Future<Output = ()>,
         mut resets: watch::Receiver<()>,
@@ -291,12 +371,12 @@ impl IpcServer {
                     }
                 }
                 _ = clients.join_next(), if !clients.is_empty() => {}
-                accepted = self.listener.accept(), if clients.len() < MAX_CLIENTS => {
-                    let (stream, _) = match accepted {
+                accepted = self.accept(), if clients.len() < MAX_CLIENTS => {
+                    let stream = match accepted {
                         Ok(connection) => connection,
                         Err(error) => break Err(error),
                     };
-                    if verify_peer(&stream).is_ok() {
+                    {
                         let handler = handler.clone();
                         let mut stopping = stopping.clone();
                         clients.spawn(async move {
@@ -313,11 +393,11 @@ impl IpcServer {
 }
 
 async fn serve_client(
-    stream: UnixStream,
+    stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
     handler: Arc<impl ToolHandler>,
     stopping: &mut watch::Receiver<()>,
 ) -> io::Result<()> {
-    let (reader, mut writer) = stream.into_split();
+    let (reader, mut writer) = tokio::io::split(stream);
     let mut reader = BufReader::new(reader);
     let mut frame = Vec::new();
     let hello = tokio::select! {
@@ -446,16 +526,24 @@ pub struct IpcClient {
 
 impl IpcClient {
     pub async fn connect(path: &Path, client: &ClientInfo) -> io::Result<Self> {
+        #[cfg(unix)]
         private_parent(path, false)?;
+        #[cfg(unix)]
         if socket_metadata(path)?.mode() & 0o7777 != 0o600 {
             return Err(permission_denied(
                 "The MCP socket must have permissions 0600.",
             ));
         }
         timeout(IO_TIMEOUT, async {
-            let stream = UnixStream::connect(path).await?;
-            verify_peer(&stream)?;
-            let (reader, mut writer) = stream.into_split();
+            #[cfg(unix)]
+            let stream = {
+                let stream = UnixStream::connect(path).await?;
+                verify_peer(&stream)?;
+                stream
+            };
+            #[cfg(windows)]
+            let stream = windows::connect(path).await?;
+            let (reader, mut writer) = tokio::io::split(stream);
             let mut reader = BufReader::new(reader);
             send(
                 &mut writer,
@@ -527,8 +615,8 @@ fn disconnected() -> ToolResponse {
 }
 
 async fn bridge(
-    mut reader: impl AsyncBufRead + Unpin,
-    mut writer: OwnedWriteHalf,
+    mut reader: impl AsyncBufRead + Unpin + Send + 'static,
+    mut writer: impl AsyncWrite + Unpin + Send + 'static,
     mut commands: mpsc::UnboundedReceiver<ClientCommand>,
 ) -> io::Result<()> {
     let mut frame = Vec::new();
@@ -591,12 +679,18 @@ mod tests {
     use super::*;
     use crate::protocol::CallContext;
 
+    #[cfg(unix)]
     fn private_dir() -> tempfile::TempDir {
         tempfile::Builder::new()
             .prefix("ipc-")
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir_in("/tmp")
             .unwrap()
+    }
+
+    #[cfg(windows)]
+    fn private_dir() -> tempfile::TempDir {
+        tempfile::tempdir().unwrap()
     }
 
     fn list() -> ToolCall {
@@ -606,9 +700,11 @@ mod tests {
     #[tokio::test]
     async fn recovers_stale_socket_and_refuses_to_replace_live_same_uid_listener() {
         let dir = private_dir();
-        let path = dir.path().join("mcp.sock");
+        let path = test_socket_path(dir.path());
+        #[cfg(unix)]
         drop(UnixListener::bind(&path).unwrap());
         let server = IpcServer::bind(path.clone()).await.unwrap();
+        #[cfg(unix)]
         assert_eq!(
             fs::symlink_metadata(server.path()).unwrap().mode() & 0o7777,
             0o600
@@ -644,10 +740,11 @@ mod tests {
         assert!(!path.exists());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn refuses_public_parents_and_non_socket_entries() {
         let dir = private_dir();
-        let path = dir.path().join("mcp.sock");
+        let path = test_socket_path(dir.path());
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
         let error = IpcServer::bind(path.clone()).await.err().unwrap();
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
@@ -675,7 +772,7 @@ mod tests {
     #[tokio::test]
     async fn streams_progress_and_cancels_one_call_without_blocking_other_clients() {
         let dir = private_dir();
-        let path = dir.path().join("mcp.sock");
+        let path = test_socket_path(dir.path());
         let server = IpcServer::bind(path.clone()).await.unwrap();
         let (stop, stopping) = oneshot::channel::<()>();
         let (drop_tx, dropped) = oneshot::channel();

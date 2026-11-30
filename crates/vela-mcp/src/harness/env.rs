@@ -1,8 +1,10 @@
 use std::{
     env, fs, io,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
+
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 
 use super::HarnessId;
 
@@ -10,6 +12,7 @@ use super::HarnessId;
 pub enum TargetOs {
     Linux,
     MacOs,
+    Windows,
 }
 
 #[derive(Clone, Debug)]
@@ -27,6 +30,8 @@ impl HarnessEnv {
     pub fn from_process() -> io::Result<Self> {
         let os = if cfg!(target_os = "macos") {
             TargetOs::MacOs
+        } else if cfg!(windows) {
+            TargetOs::Windows
         } else {
             TargetOs::Linux
         };
@@ -141,11 +146,17 @@ impl HarnessEnv {
             || self.has_binary(binaries)
             || id == HarnessId::Cursor
                 && self.path_dirs.iter().any(|dir| {
-                    let agent = dir.join("agent");
-                    executable(&agent)
-                        && agent.canonicalize().is_ok_and(|path| {
-                            path.file_name().is_some_and(|name| name == "cursor-agent")
+                    self.find_binary(dir, "agent").is_some_and(|agent| {
+                        agent.canonicalize().is_ok_and(|path| {
+                            path.file_stem().is_some_and(|name| {
+                                if self.os == TargetOs::Windows {
+                                    name.to_string_lossy().eq_ignore_ascii_case("cursor-agent")
+                                } else {
+                                    name == "cursor-agent"
+                                }
+                            })
                         })
+                    })
                 })
             || self.os == TargetOs::MacOs
                 && self
@@ -158,10 +169,34 @@ impl HarnessEnv {
             ambiguous,
         }
     }
+    fn find_binary(&self, dir: &Path, bin: &str) -> Option<PathBuf> {
+        if self.os != TargetOs::Windows {
+            let path = dir.join(bin);
+            return executable(&path).then_some(path);
+        }
+        let extensions = env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".into());
+        let names: Vec<String> = extensions
+            .split(';')
+            .filter(|ext| !ext.is_empty())
+            .map(|ext| format!("{bin}{ext}"))
+            .collect();
+        fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
+            (names.iter().any(|name| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(name)
+            }) && entry.path().is_file())
+            .then(|| entry.path())
+        })
+    }
+
     fn has_binary(&self, binaries: &[&str]) -> bool {
-        self.path_dirs
-            .iter()
-            .any(|dir| binaries.iter().any(|bin| executable(&dir.join(bin))))
+        self.path_dirs.iter().any(|dir| {
+            binaries
+                .iter()
+                .any(|bin| self.find_binary(dir, bin).is_some())
+        })
     }
 }
 
@@ -186,8 +221,16 @@ fn env_path(name: &str) -> Option<PathBuf> {
 }
 
 fn executable(path: &Path) -> bool {
-    fs::metadata(path)
-        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+    fs::metadata(path).is_ok_and(|metadata| {
+        #[cfg(unix)]
+        {
+            metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+        }
+        #[cfg(windows)]
+        {
+            metadata.is_file()
+        }
+    })
 }
 
 pub(super) struct Config {

@@ -415,7 +415,7 @@ pub(crate) struct Channels {
 #[derive(Default)]
 struct ChannelState {
     /// A token per `ssh.exe`, and whether that process already received a password.
-    tokens: std::collections::VecDeque<([u8; 64], bool)>,
+    tokens: std::collections::VecDeque<([u8; 64], bool, bool)>,
     password: Option<Vec<u8>>,
 }
 
@@ -440,6 +440,14 @@ impl Channels {
 
     /// Environment that sends one more `ssh.exe` process's prompts to this server.
     pub(crate) fn env(&self) -> io::Result<Vec<(String, String)>> {
+        self.environment(false)
+    }
+
+    pub(crate) fn env_cached_only(&self) -> io::Result<Vec<(String, String)>> {
+        self.environment(true)
+    }
+
+    fn environment(&self, cached_only: bool) -> io::Result<Vec<(String, String)>> {
         let token = random_hex::<32>()?;
         let mut bytes = [0; 64];
         bytes.copy_from_slice(token.as_bytes());
@@ -447,7 +455,7 @@ impl Channels {
         if state.tokens.len() == MAX_CHANNELS {
             state.tokens.pop_front();
         }
-        state.tokens.push_back((bytes, false));
+        state.tokens.push_back((bytes, false, cached_only));
         drop(state);
         Ok(vec![
             (
@@ -465,7 +473,7 @@ impl Channels {
     fn authorize(&self, supplied: &[u8; 64]) -> Option<usize> {
         let state = self.lock();
         let mut found = None;
-        for (index, (token, _)) in state.tokens.iter().enumerate() {
+        for (index, (token, _, _)) in state.tokens.iter().enumerate() {
             if ct_eq(supplied, token) {
                 found = Some(index);
             }
@@ -479,7 +487,7 @@ impl Channels {
     fn cached_password(&self, channel: usize) -> Option<String> {
         let mut state = self.lock();
         let state = &mut *state;
-        let (_, answered) = state.tokens.get_mut(channel)?;
+        let (_, answered, _) = state.tokens.get_mut(channel)?;
         if *answered {
             if let Some(mut password) = state.password.take() {
                 wipe(&mut password);
@@ -495,12 +503,16 @@ impl Channels {
     fn remember_password(&self, channel: usize, answer: &str) {
         let mut state = self.lock();
         let state = &mut *state;
-        if let Some((_, answered)) = state.tokens.get_mut(channel) {
+        if let Some((_, answered, _)) = state.tokens.get_mut(channel) {
             *answered = true;
         }
         if let Some(mut previous) = state.password.replace(answer.as_bytes().to_vec()) {
             wipe(&mut previous);
         }
+    }
+
+    fn cached_only(&self, channel: usize) -> bool {
+        self.lock().tokens.get(channel).is_none_or(|token| token.2)
     }
 
     fn forget_password(&self) {
@@ -654,6 +666,10 @@ async fn answer_prompt(
     let answer = match prompter.cached(channel, &kind) {
         Some(answer) => Some(answer),
         None => {
+            #[cfg(windows)]
+            if prompter.channels.cached_only(channel) {
+                return Ok(());
+            }
             let (reply, answer) = oneshot::channel();
             let request = Request {
                 destination: prompter.destination.clone(),
@@ -992,6 +1008,37 @@ mod tests {
             let kind = classify_copy(&request.kind);
             request.respond(Some(answer.into()));
             kind
+        }
+
+        #[tokio::test]
+        async fn cached_only_never_forwards_a_prompt() {
+            let (server, requests) = start(AuthContext::Password);
+            let channels = server.channels();
+            let env = channels.env_cached_only().unwrap().into_iter().collect();
+            assert_eq!(
+                timeout(Duration::from_secs(1), ask(&env, "user@host's password: "))
+                    .await
+                    .unwrap(),
+                None
+            );
+            assert!(requests.is_empty());
+            channels.remember_password(0, "cached");
+            let env = channels.env_cached_only().unwrap().into_iter().collect();
+            assert_eq!(
+                timeout(Duration::from_secs(1), ask(&env, "user@host's password: "))
+                    .await
+                    .unwrap()
+                    .as_deref(),
+                Some("cached")
+            );
+            assert_eq!(
+                timeout(Duration::from_secs(1), ask(&env, "user@host's password: "))
+                    .await
+                    .unwrap(),
+                None
+            );
+            assert!(channels.lock().password.is_none());
+            assert!(requests.is_empty());
         }
 
         /// Win32-OpenSSH starts the helper itself as `SSH_ASKPASS`, passes the

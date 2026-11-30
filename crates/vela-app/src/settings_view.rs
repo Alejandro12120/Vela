@@ -542,7 +542,6 @@ impl Workspace {
         }
     }
 
-    #[cfg(unix)]
     pub(super) fn align_mcp_preview(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_open() && crate::dev::settings_page().as_deref() == Some("mcp") {
             let scroll = self.settings_page.scroll.clone();
@@ -2989,7 +2988,6 @@ mod tests {
         assert_eq!(settings.scheme, Scheme::Dark);
     }
 
-    #[cfg(unix)]
     #[gpui::test]
     fn mcp_settings_disclosures_toggle_independently(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();

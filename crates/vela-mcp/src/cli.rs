@@ -29,7 +29,10 @@ fn options(
         match arg.to_str() {
             Some("--help" | "-h") => return Ok(None),
             Some("--headless") => options.force_headless = true,
-            Some("--socket") => options.socket_path = socket_path(Some(path_argument(&mut args)?)),
+            Some("--socket") => {
+                options.socket_path = socket_path(Some(path_argument(&mut args)?))
+                    .map_err(|_| "Invalid local MCP endpoint.")?
+            }
             Some("--config-dir") => options.config_dir = Some(path_argument(&mut args)?),
             _ => return Err("Opción no válida."),
         }
@@ -59,6 +62,15 @@ pub async fn run<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
 }
 
 pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
+    let args: Vec<OsString> = args.into_iter().collect();
+    #[cfg(windows)]
+    if args
+        .first()
+        .is_some_and(|arg| matches!(arg.to_str(), Some("status" | "install" | "uninstall")))
+        || args.iter().any(|arg| arg == "--help" || arg == "-h")
+    {
+        attach_parent_console();
+    }
     let mut args = args.into_iter().peekable();
     match args.peek().and_then(|arg| arg.to_str()) {
         Some("status") => {
@@ -287,4 +299,18 @@ fn change(mut args: impl Iterator<Item = OsString>, installing: bool) -> i32 {
         }
     }
     exit
+}
+
+#[cfg(windows)]
+fn attach_parent_console() {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE,
+    };
+    unsafe {
+        let stdout = GetStdHandle(STD_OUTPUT_HANDLE);
+        if stdout.is_null() || stdout == INVALID_HANDLE_VALUE {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
 }

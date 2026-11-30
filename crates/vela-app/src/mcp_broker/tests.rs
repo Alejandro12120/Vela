@@ -1,4 +1,5 @@
-use std::fs;
+#![cfg(unix)]
+use std::{fs, path::Path};
 
 use serde_json::{Value, json};
 use tokio::{

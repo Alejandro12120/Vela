@@ -71,7 +71,7 @@ impl RollbackStore {
 
     // The GUI and multiple MCP processes can use the same directory.
     fn lock(&self) -> io::Result<File> {
-        let directory = File::open(&self.dir)?;
+        let directory = crate::harness::fsx::lock_directory(&self.dir, ".lock")?;
         directory.lock()?;
         Ok(directory)
     }
@@ -290,31 +290,16 @@ fn hex(bytes: &[u8]) -> String {
     output
 }
 
-#[cfg(unix)]
 fn private_dir(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-
-    fs::DirBuilder::new()
+    vela_core::platform::private_dir_builder()
         .recursive(true)
-        .mode(0o700)
         .create(path)
-}
-
-#[cfg(not(unix))]
-fn private_dir(path: &Path) -> io::Result<()> {
-    fs::create_dir_all(path)
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-
-        temp.as_file()
-            .set_permissions(fs::Permissions::from_mode(0o600))?;
-    }
+    vela_core::platform::set_file_mode(temp.as_file(), 0o600)?;
     temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
     temp.persist(path)?;

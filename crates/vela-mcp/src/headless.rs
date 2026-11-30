@@ -2,9 +2,7 @@
 
 use std::{
     collections::HashMap,
-    fs::Permissions,
     io,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
@@ -41,7 +39,7 @@ impl Default for RuntimeOptions {
     fn default() -> Self {
         Self {
             force_headless: false,
-            socket_path: crate::ipc::socket_path(None),
+            socket_path: crate::ipc::socket_path(None).unwrap_or_default(),
             config_dir: std::env::var_os("VELA_CONFIG_DIR")
                 .filter(|dir| !dir.is_empty())
                 .map(PathBuf::from),
@@ -68,6 +66,7 @@ impl VelaLauncher for ProcessLauncher {
             command.env("VELA_CONFIG_DIR", dir);
         }
         // SAFETY: the child only calls the async-signal-safe setsid before exec.
+        #[cfg(unix)]
         unsafe {
             command.pre_exec(|| {
                 if libc::setsid() == -1 {
@@ -76,6 +75,8 @@ impl VelaLauncher for ProcessLauncher {
                 Ok(())
             });
         }
+        #[cfg(windows)]
+        command.creation_flags(0x0000_0008 | 0x0000_0200);
         let mut child = command.spawn()?;
         tokio::spawn(async move {
             let _ = child.wait().await;
@@ -128,10 +129,14 @@ impl crate::McpBackend for HeadlessBackend {
 }
 
 fn private_tempdir(prefix: &str, parent: &Path) -> io::Result<TempDir> {
-    Builder::new()
-        .prefix(prefix)
-        .permissions(Permissions::from_mode(0o700))
-        .tempdir_in(parent)
+    let mut builder = Builder::new();
+    builder.prefix(prefix);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir_in(parent)
 }
 
 struct SshRuntime {
@@ -142,7 +147,11 @@ struct SshRuntime {
 
 impl SshRuntime {
     fn start(app: PathBuf) -> io::Result<Self> {
-        let root = private_tempdir("vm-", Path::new("/tmp"))?;
+        #[cfg(unix)]
+        let parent = PathBuf::from("/tmp");
+        #[cfg(windows)]
+        let parent = std::env::temp_dir();
+        let root = private_tempdir("vm-", &parent)?;
         let client = Client::new(app)?;
         let prompts = tokio::spawn({
             let client = client.clone();

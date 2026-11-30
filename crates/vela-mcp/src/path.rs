@@ -64,6 +64,42 @@ pub fn normalize_lexical(path: &str) -> Result<String, PathError> {
     }
 }
 
+/// Remove the Win32 verbatim prefix from ordinary drive/UNC paths for launchers.
+pub fn clean_windows_path(value: &str) -> String {
+    if let Some(rest) = value.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{rest}");
+    }
+    if let Some(rest) = value.strip_prefix(r"\\?\")
+        && rest.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && rest.as_bytes().get(1..3) == Some(b":\\")
+    {
+        return rest.to_owned();
+    }
+    value.to_owned()
+}
+
+/// Normalize a local Windows drive path without depending on the host OS.
+/// Device namespaces and UNC paths are deliberately outside local MCP scopes.
+pub fn normalize_windows_local(value: &str) -> Result<String, PathError> {
+    if value.contains('\0') {
+        return Err(PathError::NulByte);
+    }
+    let value = value
+        .strip_prefix("\\\\?\\")
+        .unwrap_or(value)
+        .replace('\\', "/");
+    let bytes = value.as_bytes();
+    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || &bytes[1..3] != b":/" {
+        return Err(PathError::NotAbsolute(value));
+    }
+    // An NTFS alternate stream can disguise a protected directory component.
+    if value[3..].contains(':') {
+        return Err(PathError::NotAbsolute(value));
+    }
+    let tail = normalize_lexical(&value[2..])?;
+    Ok(format!("{}:{tail}", (bytes[0] as char).to_ascii_lowercase()).to_lowercase())
+}
+
 fn segments(value: &str) -> Vec<&str> {
     let trimmed = value.trim_start_matches('/');
     if trimmed.is_empty() {
@@ -121,9 +157,23 @@ fn match_segments(pattern: &[&str], path: &[&str]) -> bool {
 
 /// Valida patrones editados en la interfaz según la sintaxis de ámbitos de Vela.
 pub fn valid_scope_pattern(pattern: &str, local: bool) -> bool {
+    let normalized;
+    let pattern = if local {
+        normalized = pattern.replace('\\', "/");
+        &normalized
+    } else {
+        pattern
+    };
+    let drive = local
+        && pattern
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
+        && pattern.as_bytes().get(1..3) == Some(b":/");
     let has_root = pattern.starts_with('/') || pattern == "**" || pattern.starts_with("**/");
     let local_home = local && (pattern == "~" || pattern.starts_with("~/"));
-    (has_root || local_home)
+    (has_root || local_home || drive)
+        && (!local || !pattern.starts_with("//"))
         && !pattern.chars().any(char::is_control)
         && !segments(pattern)
             .iter()
@@ -175,8 +225,34 @@ fn access_for(
     denied: &[String],
     home: Option<&Path>,
     empty_scope_reason: &str,
+    windows: bool,
 ) -> PathAccess {
-    let requested_norm = match normalize_input(requested, home) {
+    let normalize = |value: &str| {
+        if windows {
+            let value = value.replace('\\', "/");
+            let expanded =
+                expand_tilde(&value, home).ok_or_else(|| PathError::NotAbsolute(value.clone()))?;
+            normalize_windows_local(&expanded)
+        } else {
+            normalize_input(value, home)
+        }
+    };
+    let expand = |pattern: &str| {
+        let pattern = if windows {
+            pattern.replace('\\', "/").to_lowercase()
+        } else {
+            pattern.to_owned()
+        };
+        let home = home.map(|home| {
+            if windows {
+                std::path::PathBuf::from(home.to_string_lossy().replace('\\', "/").to_lowercase())
+            } else {
+                home.to_owned()
+            }
+        });
+        expand_tilde(&pattern, home.as_deref())
+    };
+    let requested_norm = match normalize(requested) {
         Ok(path) => path,
         Err(err) => {
             return PathAccess::Denied {
@@ -185,7 +261,7 @@ fn access_for(
         }
     };
     let canonical_norm = match canonical {
-        Some(value) => match normalize_input(value, home) {
+        Some(value) => match normalize(value) {
             Ok(path) => Some(path),
             Err(err) => {
                 return PathAccess::Denied {
@@ -199,7 +275,7 @@ fn access_for(
     // La denylist se evalúa primero y sobre las dos rutas: un enlace simbólico
     // no puede sortearla apuntando a un archivo sensible.
     for pattern in denied {
-        let Some(expanded) = expand_tilde(pattern, home) else {
+        let Some(expanded) = expand(pattern) else {
             continue;
         };
         if glob_match(&expanded, &requested_norm)
@@ -221,7 +297,7 @@ fn access_for(
 
     let mut matched_rule = None;
     for pattern in allowed {
-        let Some(expanded) = expand_tilde(pattern, home) else {
+        let Some(expanded) = expand(pattern) else {
             continue;
         };
         if glob_match(&expanded, &requested_norm) {
@@ -237,7 +313,7 @@ fn access_for(
     if let Some(canonical) = canonical_norm.as_ref() {
         let canonical_allowed = allowed
             .iter()
-            .filter_map(|pattern| expand_tilde(pattern, home))
+            .filter_map(|pattern| expand(pattern))
             .any(|expanded| glob_match(&expanded, canonical));
         if !canonical_allowed {
             return PathAccess::OutsideScope {
@@ -269,6 +345,7 @@ pub fn check_remote_path(
         &all_denied,
         None,
         EMPTY_REMOTE_SCOPE_REASON,
+        false,
     )
 }
 
@@ -292,8 +369,17 @@ pub fn check_local_path(
             .into_iter()
             .flatten()
             .any(|path| {
-                normalize_input(path, home_dir)
-                    .is_ok_and(|path| Path::new(&path).starts_with(config_dir))
+                if cfg!(windows) {
+                    expand_tilde(&path.replace('\\', "/"), home_dir)
+                        .and_then(|path| normalize_windows_local(&path).ok())
+                        .zip(normalize_windows_local(&config_dir.to_string_lossy()).ok())
+                        .is_some_and(|(path, config)| {
+                            path == config || path.starts_with(&format!("{config}/"))
+                        })
+                } else {
+                    normalize_input(path, home_dir)
+                        .is_ok_and(|path| Path::new(&path).starts_with(config_dir))
+                }
             })
     {
         return PathAccess::Denied {
@@ -307,14 +393,88 @@ pub fn check_local_path(
         &fixed_denied,
         home_dir,
         EMPTY_LOCAL_SCOPE_REASON,
+        cfg!(windows),
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::path::PathBuf;
 
+    #[test]
+    fn windows_local_normalization_and_scopes() {
+        assert_eq!(
+            normalize_windows_local(r"\\?\C:\Users\Alice\Projects\..\File").unwrap(),
+            "c:/users/alice/file"
+        );
+        for invalid in [
+            r"C:foo",
+            r"C:\Users\Alice\.ssh::$INDEX_ALLOCATION\id_rsa",
+            r"C:\..\secret",
+            r"\\?\GLOBALROOT\Device",
+            r"\\.\C:\secret",
+            r"\\host\share",
+        ] {
+            assert!(normalize_windows_local(invalid).is_err(), "{invalid}");
+        }
+        assert_eq!(
+            clean_windows_path(r"\\?\C:\Vela\vela.exe"),
+            r"C:\Vela\vela.exe"
+        );
+        assert_eq!(clean_windows_path(r"\\?\UNC\host\share"), r"\\host\share");
+        assert!(valid_scope_pattern(r"C:\Users\**", true));
+        assert!(valid_scope_pattern(r"~\.ssh\**", true));
+        assert!(!valid_scope_pattern(r"C:\Users\**", false));
+        let home = Path::new("C:/Users/Alice");
+        assert!(matches!(
+            access_for(
+                r"C:\Users\Alice\.SSH\id_rsa",
+                None,
+                &["C:/Users/**".into()],
+                &["**/.ssh/**".into()],
+                Some(home),
+                "",
+                true
+            ),
+            PathAccess::Denied { .. }
+        ));
+        assert!(matches!(
+            access_for(
+                r"c:\USERS\ALICE\Projects\file",
+                None,
+                &["C:/Users/Alice/Projects/**".into()],
+                &[],
+                Some(home),
+                "",
+                true
+            ),
+            PathAccess::Allowed { .. }
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_critical_local_paths_are_always_denied() {
+        let home = Path::new(r"C:\Users\Alice");
+        let config = Path::new(r"\\?\C:\Users\Alice\AppData\Roaming\Vela");
+        for requested in [
+            r"C:\Users\Alice\.SSH\id_rsa",
+            r"c:\users\alice\appdata\roaming\vela\mcp.toml",
+        ] {
+            assert!(matches!(
+                check_local_path(
+                    requested,
+                    None,
+                    Some(home),
+                    Some(config),
+                    &["C:/Users/**".into()]
+                ),
+                PathAccess::Denied { .. }
+            ));
+        }
+    }
     #[test]
     fn normalize_collapses_separators_and_dot_segments() {
         assert_eq!(
@@ -454,6 +614,7 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
     #[test]
     fn local_tilde_expands_and_scopes() {
         let home = PathBuf::from("/home/alice");
@@ -481,6 +642,7 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
     #[test]
     fn local_fixed_denylist_blocks_ssh_even_with_broad_allowlist() {
         let home = PathBuf::from("/home/alice");
@@ -506,6 +668,7 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
     #[test]
     fn local_ssh_paths_are_denied_even_without_a_home_directory() {
         for path in [
@@ -523,6 +686,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn local_fixed_denylist_blocks_vela_config_dir() {
         let home = PathBuf::from("/home/alice");
@@ -539,6 +703,7 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
     #[test]
     fn local_canonical_symlink_escape_is_blocked() {
         let home = PathBuf::from("/home/alice");

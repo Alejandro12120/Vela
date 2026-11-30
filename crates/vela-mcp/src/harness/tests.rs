@@ -1,7 +1,7 @@
-use std::{
-    fs,
-    os::unix::fs::{PermissionsExt, symlink},
-};
+use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+use vela_core::platform::symlink;
 
 use super::*;
 
@@ -25,7 +25,14 @@ impl Fixture {
     fn new(id: HarnessId) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let env = HarnessEnv::isolated(dir.path().join("home"), TargetOs::Linux);
-        let executable = dir.path().join("Vela test \"build\"").join("vela");
+        let executable = dir
+            .path()
+            .join(if cfg!(windows) {
+                "Vela test build"
+            } else {
+                "Vela test \"build\""
+            })
+            .join("vela");
         fs::create_dir(executable.parent().unwrap()).unwrap();
         fs::write(&executable, "").unwrap();
         let cmd = VelaCommand::new(&executable).unwrap();
@@ -63,6 +70,7 @@ impl Fixture {
     }
 }
 
+#[cfg(unix)]
 fn mode(path: &Path) -> u32 {
     fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
@@ -128,14 +136,16 @@ fn creates_missing_config_and_private_directories() {
             expected(id, &f.cmd),
             "{id:?}"
         );
+        #[cfg(unix)]
         assert_eq!(mode(&f.path), 0o600);
-        for dir in f
+        for _dir in f
             .path
             .ancestors()
             .skip(1)
             .take_while(|dir| *dir != f.dir.path())
         {
-            assert_eq!(mode(dir), 0o700, "{dir:?}");
+            #[cfg(unix)]
+            assert_eq!(mode(_dir), 0o700, "{_dir:?}");
         }
         assert_eq!(f.state(id), EntryState::Installed);
         assert_eq!(f.uninstall(id, &DEFAULT).unwrap().action, Action::Removed);
@@ -182,11 +192,14 @@ fn preserves_other_servers_order_bytes_permissions_and_mtime() {
         let f = Fixture::new(id);
         let initial = original(id);
         f.put(initial);
+        #[cfg(unix)]
         fs::set_permissions(&f.path, fs::Permissions::from_mode(0o644)).unwrap();
         let first = f.install(id, &DEFAULT).unwrap();
+        #[cfg(unix)]
         assert_eq!(mode(&f.path), 0o644);
         let copy = backup(&fs::canonicalize(&f.path).unwrap());
         assert_eq!(first.backup.as_deref(), Some(copy.as_path()));
+        #[cfg(unix)]
         assert_eq!(mode(&copy), 0o600);
         assert_eq!(fs::read_to_string(&copy).unwrap(), initial);
         let bytes = fs::read_to_string(&f.path).unwrap();
@@ -205,6 +218,7 @@ fn preserves_other_servers_order_bytes_permissions_and_mtime() {
         f.uninstall(id, &DEFAULT).unwrap();
         assert_eq!(fs::read_to_string(&f.path).unwrap(), initial, "{id:?}");
         assert_eq!(fs::read_to_string(&copy).unwrap(), bytes);
+        #[cfg(unix)]
         assert_eq!(mode(&f.path), 0o644);
     }
 }
@@ -439,7 +453,12 @@ fn config_symlinks_remain_links_and_backup_is_by_target() {
         fs::create_dir_all(f.path.parent().unwrap()).unwrap();
         let target = f.dir.path().join("dotfiles");
         fs::write(&target, original(id)).unwrap();
-        symlink(&target, &f.path).unwrap();
+        if let Err(error) = symlink(&target, &f.path) {
+            if error.kind() == io::ErrorKind::PermissionDenied {
+                return;
+            }
+            panic!("{error}");
+        }
         let report = f.install(id, &DEFAULT).unwrap();
         assert_eq!(report.config_path, f.path);
         let resolved = target.canonicalize().unwrap();
@@ -472,7 +491,9 @@ fn concurrent_change_retries_once_then_leaves_the_other_writer_intact() {
                     let name = if calls == 1 { "otro" } else { "ext1" };
                     external = external.replacen(name, if calls == 1 { "ext1" } else { "ext2" }, 1);
                     fs::write(&f.path, &external).unwrap();
-                    fs::File::open(&f.path)
+                    fs::OpenOptions::new()
+                        .write(true)
+                        .open(&f.path)
                         .unwrap()
                         .set_modified(mtime)
                         .unwrap();
@@ -734,7 +755,9 @@ fn supports_overrides_path_binaries_and_mac_app_bundles() {
     {
         let executable = bin.join(name);
         fs::write(&executable, "").unwrap();
+        #[cfg(unix)]
         assert_eq!(detect(id, &env, &f.cmd), HarnessStatus::NotDetected);
+        #[cfg(unix)]
         fs::set_permissions(executable, fs::Permissions::from_mode(0o700)).unwrap();
         assert!(matches!(
             detect(id, &env, &f.cmd),
@@ -779,12 +802,23 @@ fn supports_overrides_path_binaries_and_mac_app_bundles() {
 fn resolves_canonical_executable_and_mcp_argument() {
     let f = Fixture::new(HarnessId::Codex);
     let alias = f.dir.path().join("alias");
-    symlink(f.cmd.program(), &alias).unwrap();
+    if let Err(error) = symlink(f.cmd.program(), &alias) {
+        if error.kind() == io::ErrorKind::PermissionDenied {
+            return;
+        }
+        panic!("{error}");
+    }
     assert_eq!(VelaCommand::new(alias).unwrap(), f.cmd);
     let current = VelaCommand::current().unwrap();
     assert_eq!(
         current.program(),
-        std::env::current_exe().unwrap().canonicalize().unwrap()
+        PathBuf::from(crate::path::clean_windows_path(
+            &std::env::current_exe()
+                .unwrap()
+                .canonicalize()
+                .unwrap()
+                .to_string_lossy()
+        ))
     );
     assert!(current.program().is_absolute());
     assert_eq!(current.args(), ["mcp"]);
@@ -799,7 +833,12 @@ fn replaces_a_symlink_target_only_if_the_link_is_still_selected() {
     let new = f.dir.path().join("new");
     fs::write(&old, "{}").unwrap();
     fs::write(&new, "{}").unwrap();
-    symlink(&old, &f.path).unwrap();
+    if let Err(error) = symlink(&old, &f.path) {
+        if error.kind() == io::ErrorKind::PermissionDenied {
+            return;
+        }
+        panic!("{error}");
+    }
     let mut retargeted = false;
     change(id, &f.env, &f.cmd, &DEFAULT, true, || {
         if !retargeted {
@@ -825,6 +864,7 @@ fn antigravity_prefers_the_current_file_for_agy_and_preserves_existing_legacy_co
     let bin = f.dir.path().join("bin");
     fs::create_dir(&bin).unwrap();
     fs::write(bin.join("agy"), "").unwrap();
+    #[cfg(unix)]
     fs::set_permissions(bin.join("agy"), fs::Permissions::from_mode(0o700)).unwrap();
     f.env.path_dirs.push(bin);
     assert_eq!(f.install(id, &DEFAULT).unwrap().config_path, f.path);
@@ -844,12 +884,18 @@ fn cursor_detects_the_official_agent_alias_without_accepting_an_unrelated_agent(
     f.env.path_dirs.push(bin.clone());
     let alias = bin.join("agent");
     fs::write(&alias, "").unwrap();
+    #[cfg(unix)]
     fs::set_permissions(&alias, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(detect(id, &f.env, &f.cmd), HarnessStatus::NotDetected);
 
     let target = versions.join("cursor-agent");
     fs::rename(&alias, &target).unwrap();
-    symlink(target, alias).unwrap();
+    if let Err(error) = symlink(&target, &alias) {
+        if error.kind() == io::ErrorKind::PermissionDenied {
+            return;
+        }
+        panic!("{error}");
+    }
     assert!(matches!(
         detect(id, &f.env, &f.cmd),
         HarnessStatus::Detected { .. }
@@ -883,4 +929,43 @@ fn codex_preserves_other_records_with_crlf_and_no_final_newline() {
         f.uninstall(id, &DEFAULT).unwrap();
         assert_eq!(fs::read_to_string(&f.path).unwrap(), original);
     }
+}
+
+#[test]
+fn windows_paths_and_command_extensions() {
+    let f = Fixture::new(HarnessId::Codex);
+    let mut env = HarnessEnv::isolated(f.env.home.clone(), TargetOs::Windows);
+    let bin = f.dir.path().join("windows-bin");
+    fs::create_dir(&bin).unwrap();
+    env.path_dirs.push(bin.clone());
+    for (id, name, relative) in [
+        (HarnessId::ClaudeCode, "claude.CMD", ".claude.json"),
+        (HarnessId::Codex, "codex.exe", ".codex/config.toml"),
+        (HarnessId::Cursor, "cursor.cmd", ".cursor/mcp.json"),
+        (
+            HarnessId::OpenCode,
+            "opencode.EXE",
+            ".config/opencode/opencode.json",
+        ),
+        (
+            HarnessId::Antigravity,
+            "agy.cmd",
+            ".gemini/config/mcp_config.json",
+        ),
+    ] {
+        fs::write(bin.join(name), "").unwrap();
+        let config = env.config(id);
+        assert!(config.detected, "{id:?}");
+        assert_eq!(config.path, env.home.join(relative));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn old_windows_executables_are_outdated_and_not_conflicts() {
+    let f = Fixture::new(HarnessId::Codex);
+    assert!(matches!(
+        f.cmd.classify(Some(r"C:\old\VeLa.ExE"), true, None),
+        EntryState::Outdated { .. }
+    ));
 }

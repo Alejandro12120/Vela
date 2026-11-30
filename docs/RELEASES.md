@@ -1,4 +1,4 @@
-# CI y Releases de Vela
+# CI y releases de Vela
 
 ## 1. Integración continua (`.github/workflows/ci.yml`)
 
@@ -13,7 +13,7 @@ Se ejecuta en cada `push` a cualquier rama y en cada Pull Request:
 
 ## 2. Clave de firma (Ed25519)
 
-Las releases se firman con una clave **Ed25519** mediante OpenSSL (`scripts/sign-release.py`). La firma sirve tanto para la verificación manual como para las actualizaciones desde Vela.
+`scripts/sign-release.py` firma las releases con una clave Ed25519 mediante OpenSSL. La misma firma permite verificar las descargas a mano y las actualizaciones desde Vela.
 
 ### Generar el par de claves (una sola vez, en local)
 
@@ -22,20 +22,20 @@ openssl genpkey -algorithm ED25519 -out vela-release-private.pem
 openssl pkey -in vela-release-private.pem -pubout -out vela-release-public.pem
 ```
 
-Guarda `vela-release-private.pem` en un gestor de contraseñas (por ejemplo Bitwarden) y **nunca** la subas al repositorio. Guarda también `vela-release-public.pem`: su clave pública de 32 bytes irá embebida en la app cuando se implemente el auto-updater.
+Guarda `vela-release-private.pem` en un gestor de contraseñas (por ejemplo Bitwarden) y nunca la subas al repositorio. Guarda también `vela-release-public.pem`. El actualizador lleva incrustada la clave pública (`DEFAULT_PUBKEY` en `crates/vela-core/src/updater.rs`, que debe coincidir con `packaging/vela-release.pub`).
 
 ### Secreto en GitHub
 
 En el repositorio: **Settings → Secrets and variables → Actions → New repository secret**:
 
 - **Nombre:** `VELA_SIGNING_KEY`
-- **Valor:** la clave privada Ed25519 **sin frase de paso** en formato PEM PKCS#8 (`-----BEGIN PRIVATE KEY-----`) o formato OpenSSH (`-----BEGIN OPENSSH PRIVATE KEY-----`). También se acepta codificada en base64.
+- **Valor:** la clave privada Ed25519 sin frase de paso, en formato PEM PKCS#8 (`-----BEGIN PRIVATE KEY-----`) o formato OpenSSH (`-----BEGIN OPENSSH PRIVATE KEY-----`). También se acepta codificada en base64.
 
 ## 3. Publicar una release (`.github/workflows/release.yml`)
 
 Abre **Actions → Release → Run workflow** y elige la rama que quieres publicar.
 
-- **`prerelease`** es el modo predeterminado. Puedes indicar una versión completa como `0.2.0-rc.3` o una base como `0.2.0` para usar el siguiente `rc.N` disponible. Con el campo vacío se usa la base de Cargo y se incrementa el parche si ya existe el tag estable. La versión se aplica durante la compilación de los artefactos. El tag apunta al commit seleccionado y la rama conserva su historial.
+- **`prerelease`** es el modo predeterminado. Puedes indicar una versión completa como `0.2.0-rc.3` o una base como `0.2.0` para usar el siguiente `rc.N` disponible. Con el campo vacío se usa la base de Cargo y se incrementa el parche si ya existe el tag estable. El workflow aplica la versión al compilar los artefactos. El tag apunta al commit seleccionado y la rama conserva su historial.
 - **`release`** publica una versión estable. Indica una versión `X.Y.Z` o deja el campo vacío para usar la base de Cargo. El tag debe estar disponible. Si cambia la versión, el workflow actualiza los dos manifiestos y `Cargo.lock`, publica el commit en la rama seleccionada y crea la release a partir de ese commit. El bot de Actions necesita permiso para hacer push a la rama.
 - **`draft`** está desactivado por defecto. Actívalo para revisar la release antes de que aparezca en el instalador o el actualizador.
 
@@ -47,7 +47,7 @@ Abre **Actions → Release → Run workflow** y elige la rama que quieres public
    git tag v0.1.0
    git push origin main v0.1.0
    ```
-   Si la versión lleva sufijo (por ejemplo `v0.1.0-rc.1`), la release se marca automáticamente como prerelease.
+   Si la versión lleva sufijo (por ejemplo `v0.1.0-rc.1`), el workflow marca la release como prerelease.
 
 ### Artefactos generados
 
@@ -59,7 +59,7 @@ Abre **Actions → Release → Run workflow** y elige la rama que quieres public
 
 `scripts/sign-release.py --notes-file <archivo.md>` incluye las notas Markdown en el campo opcional `notes` del manifiesto firmado. El flujo habitual genera las notas en GitHub. Si el manifiesto no incluye notas, el canal estable consulta el cuerpo de la release por su etiqueta con un límite de tres segundos. Con **Include Prereleases** activado, Vela usa las notas de la lista de releases de GitHub. Los repositorios espejo configurados con una URL personalizada usan las notas del manifiesto.
 
-Las firmas `.sig` (Ed25519 raw de 64 bytes) y `.sshsig` (OpenSSH SSHSIG, namespace `vela-release`) se generan a partir del mismo secreto `VELA_SIGNING_KEY`. Las claves públicas correspondientes están en [packaging/vela-release.pub](../packaging/vela-release.pub) y [packaging/vela-release-public.pem](../packaging/vela-release-public.pem).
+Las firmas `.sig` (Ed25519 raw de 64 bytes) y `.sshsig` (OpenSSH SSHSIG, namespace `vela-release`) salen del mismo secreto `VELA_SIGNING_KEY`. Las claves públicas están en [packaging/vela-release.pub](../packaging/vela-release.pub) y [packaging/vela-release-public.pem](../packaging/vela-release-public.pem).
 
 El canal estable instala versiones estables. Al desactivar **Include Prereleases**, Vela puede volver desde una versión preliminar a una versión estable anterior de la misma versión mayor, con un mínimo de `0.1.4`.
 
@@ -67,7 +67,7 @@ Vela extrae el paquete firmado con un límite de 4096 entradas y 512 MiB de cont
 
 ### Verificar una descarga manualmente
 
-Con OpenSSH (funciona igual en macOS, Linux y Windows; lo usan `install.sh` e `install.ps1`):
+Con OpenSSH en macOS, Linux y Windows, el mismo método que usan `install.sh` e `install.ps1`:
 
 ```sh
 printf 'vela@release %s\n' "$(cat packaging/vela-release.pub)" > allowed_signers
@@ -75,7 +75,7 @@ ssh-keygen -Y verify -f allowed_signers -I vela@release -n vela-release \
   -s manifest.json.sshsig < manifest.json
 ```
 
-Con OpenSSL 3+ (Linux):
+Con OpenSSL 3 o posterior, en Linux:
 
 ```sh
 openssl pkeyutl -verify -pubin -inkey packaging/vela-release-public.pem \

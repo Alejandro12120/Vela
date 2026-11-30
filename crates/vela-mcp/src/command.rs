@@ -367,28 +367,44 @@ fn hard_denylist_match(command: &str, tokens: &[Token]) -> Option<String> {
     None
 }
 
+/// Long journalctl options that change state.
+const JOURNALCTL_MUTATING: &[&str] = &[
+    "--vacuum-size",
+    "--vacuum-time",
+    "--vacuum-files",
+    "--rotate",
+    "--flush",
+    "--relinquish-var",
+    "--smart-relinquish-var",
+    "--setup-keys",
+    "--update-catalog",
+    "--sync",
+];
+
+/// Long ss options that change state.
+const SS_MUTATING: &[&str] = &["--kill"];
+
+/// `getopt_long` accepts any unambiguous prefix of a long option, so an
+/// argument counts as mutating when its name (before `=`) is a prefix of a
+/// mutating option. Ambiguous prefixes also count: the check stays conservative.
+fn abbreviates_mutating(arg: &str, mutating: &[&str]) -> bool {
+    if !arg.starts_with("--") || arg.len() <= 2 {
+        return false;
+    }
+    let name = arg.split('=').next().unwrap_or_default();
+    mutating.iter().any(|flag| flag.starts_with(name))
+}
+
 /// These flags turn otherwise observational tools into state-changing commands.
 fn mutating_check(tokens: &[String]) -> bool {
     tokens.iter().enumerate().any(|(index, token)| {
         let args = &tokens[index + 1..];
         match basename(token) {
-            "journalctl" => args.iter().any(|arg| {
-                matches!(
-                    arg.split('=').next().unwrap_or_default(),
-                    "--vacuum-size"
-                        | "--vacuum-time"
-                        | "--vacuum-files"
-                        | "--rotate"
-                        | "--flush"
-                        | "--relinquish-var"
-                        | "--smart-relinquish-var"
-                        | "--setup-keys"
-                        | "--update-catalog"
-                        | "--sync"
-                )
-            }),
+            "journalctl" => args
+                .iter()
+                .any(|arg| abbreviates_mutating(arg, JOURNALCTL_MUTATING)),
             "ss" => args.iter().any(|arg| {
-                arg == "--kill"
+                abbreviates_mutating(arg, SS_MUTATING)
                     || (arg.starts_with('-') && !arg.starts_with("--") && arg.contains('K'))
             }),
             _ => false,
@@ -1071,6 +1087,56 @@ mod tests {
                 if matches!(mode, ExecMode::AllowlistOnly | ExecMode::Allowlist) {
                     assert_eq!(result.matched_rule, "not_allowlisted");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn abbreviated_mutating_options_are_never_allowlisted() {
+        for command in [
+            "journalctl --vacuum-t=1s",
+            "journalctl --vacuum-s 1M",
+            "journalctl --rot",
+            "journalctl --flu",
+            "journalctl --relinq",
+            "journalctl --smart",
+            "journalctl --setup",
+            "journalctl --update",
+            "journalctl --sy",
+            "ss --ki",
+            "ss --k",
+        ] {
+            for (mode, expected) in [
+                (ExecMode::AllowlistOnly, Decision::Deny),
+                (ExecMode::Allowlist, Decision::Ask),
+            ] {
+                let result = check(
+                    command,
+                    mode,
+                    &["journalctl *", "ss *"],
+                    &[],
+                    Decision::Deny,
+                );
+                assert_eq!(result.outcome, expected, "{mode:?}: {command}");
+                assert_eq!(result.matched_rule, "not_allowlisted", "{command}");
+            }
+        }
+        for command in [
+            "journalctl --since today",
+            "journalctl -u nginx --no-pager",
+            "journalctl --reverse",
+            "journalctl --follow",
+            "ss -tlnp",
+        ] {
+            for mode in [ExecMode::AllowlistOnly, ExecMode::Allowlist] {
+                let result = check(
+                    command,
+                    mode,
+                    &["journalctl *", "ss *"],
+                    &[],
+                    Decision::Deny,
+                );
+                assert_eq!(result.outcome, Decision::Allow, "{mode:?}: {command}");
             }
         }
     }

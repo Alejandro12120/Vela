@@ -129,8 +129,8 @@ pub fn builtin_profiles() -> Vec<PermissionProfile> {
     vec![
         readonly_profile(),
         diagnostics_profile(),
+        supervised_profile(),
         development_profile(),
-        production_protected_profile(),
     ]
 }
 
@@ -163,85 +163,86 @@ pub fn all_profiles(config: &McpConfig) -> Vec<PermissionProfile> {
     profiles
 }
 
+/// Shared checks; state-changing journalctl/ss flags are guarded in command.rs.
+pub const SAFE_CHECKS: &[&str] = &[
+    "ls *",
+    "df *",
+    "free *",
+    "uptime",
+    "ps *",
+    "uname *",
+    "systemctl status *",
+    "docker ps",
+    "docker ps *",
+    "docker logs *",
+    "nginx -t",
+    "journalctl *",
+    "ss *",
+];
+
 pub fn readonly_profile() -> PermissionProfile {
     PermissionProfile {
         fs_list: Decision::Allow,
         fs_stat: Decision::Allow,
         fs_read: Decision::Allow,
+        fs_write: Decision::Deny,
+        fs_patch: Decision::Deny,
+        fs_mkdir: Decision::Deny,
+        fs_move: Decision::Deny,
         fs_delete: Decision::Deny,
+        fs_chmod: Decision::Deny,
+        transfer_upload: Decision::Deny,
         transfer_download: Decision::Allow,
         ..base(
             "readonly",
             "Read-Only",
-            "Browse and download. Edits need approval.",
+            "Can browse and read files. Can't change anything.",
         )
     }
 }
 
 pub fn diagnostics_profile() -> PermissionProfile {
     PermissionProfile {
-        fs_list: Decision::Allow,
-        fs_stat: Decision::Allow,
-        fs_read: Decision::Allow,
-        fs_delete: Decision::Deny,
-        transfer_download: Decision::Allow,
+        exec_mode: ExecMode::AllowlistOnly,
+        allowed_commands: SAFE_CHECKS.iter().map(|s| (*s).to_owned()).collect(),
+        id: "diagnostics".into(),
+        name: "Diagnostics".into(),
+        description: "Can read files and run safe checks, like disk space or service status. Can't change anything.".into(),
+        ..readonly_profile()
+    }
+}
+
+pub fn supervised_profile() -> PermissionProfile {
+    PermissionProfile {
+        fs_write: Decision::Ask,
+        fs_patch: Decision::Ask,
+        fs_mkdir: Decision::Ask,
+        fs_move: Decision::Ask,
+        fs_delete: Decision::Ask,
+        fs_chmod: Decision::Ask,
+        transfer_upload: Decision::Ask,
         exec_mode: ExecMode::Allowlist,
-        allowed_commands: vec![
-            "ls *".to_owned(),
-            "df *".to_owned(),
-            "free *".to_owned(),
-            "uptime".to_owned(),
-            "ps *".to_owned(),
-            "ss *".to_owned(),
-            "systemctl status *".to_owned(),
-            "journalctl *".to_owned(),
-            "docker ps*".to_owned(),
-            "docker logs *".to_owned(),
-            "nginx -t".to_owned(),
-            "uname *".to_owned(),
-        ],
-        ..base(
-            "diagnostics",
-            "Diagnostics",
-            "Inspect the server with read-only commands.",
-        )
+        id: "supervised".into(),
+        name: "Supervised".into(),
+        description:
+            "Can read files and run safe checks. Asks you before any change or other command."
+                .into(),
+        ..diagnostics_profile()
     }
 }
 
 pub fn development_profile() -> PermissionProfile {
     PermissionProfile {
-        fs_list: Decision::Allow,
-        fs_stat: Decision::Allow,
-        fs_read: Decision::Allow,
         fs_write: Decision::Allow,
         fs_patch: Decision::Allow,
         fs_mkdir: Decision::Allow,
         fs_move: Decision::Allow,
-        fs_delete: Decision::Ask,
-        fs_chmod: Decision::Ask,
-        transfer_upload: Decision::Ask,
-        transfer_download: Decision::Ask,
-        exec_mode: ExecMode::AskAll,
+        transfer_upload: Decision::Allow,
         sudo: Decision::Ask,
-        ..base(
-            "development",
-            "Development",
-            "Edit files. Commands require approval.",
-        )
-    }
-}
-
-pub fn production_protected_profile() -> PermissionProfile {
-    PermissionProfile {
-        fs_list: Decision::Allow,
-        fs_stat: Decision::Allow,
-        fs_read: Decision::Allow,
-        exec_mode: ExecMode::AskAll,
-        ..base(
-            "production_protected",
-            "Production Protected",
-            "Read files. Approve changes and commands.",
-        )
+        id: "development".into(),
+        name: "Development".into(),
+        description: "Can edit files and run safe checks. Asks you before deleting files or running other commands.".into(),
+        ..supervised_profile()
     }
 }
 
@@ -255,21 +256,11 @@ mod tests {
         assert_eq!(profiles.len(), 4);
         assert_eq!(
             profiles.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
-            vec![
-                "readonly",
-                "diagnostics",
-                "development",
-                "production_protected"
-            ]
+            vec!["readonly", "diagnostics", "supervised", "development"]
         );
         assert_eq!(
             profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
-            [
-                "Read-Only",
-                "Diagnostics",
-                "Development",
-                "Production Protected"
-            ]
+            ["Read-Only", "Diagnostics", "Supervised", "Development"]
         );
         assert!(profiles.iter().all(|profile| profile.builtin));
     }
@@ -281,12 +272,12 @@ mod tests {
         assert_eq!(profile.fs_stat, Decision::Allow);
         assert_eq!(profile.fs_read, Decision::Allow);
         assert_eq!(profile.fs_delete, Decision::Deny);
-        assert_eq!(profile.fs_write, Decision::Ask);
-        assert_eq!(profile.fs_patch, Decision::Ask);
-        assert_eq!(profile.fs_mkdir, Decision::Ask);
-        assert_eq!(profile.fs_move, Decision::Ask);
-        assert_eq!(profile.fs_chmod, Decision::Ask);
-        assert_eq!(profile.transfer_upload, Decision::Ask);
+        assert_eq!(profile.fs_write, Decision::Deny);
+        assert_eq!(profile.fs_patch, Decision::Deny);
+        assert_eq!(profile.fs_mkdir, Decision::Deny);
+        assert_eq!(profile.fs_move, Decision::Deny);
+        assert_eq!(profile.fs_chmod, Decision::Deny);
+        assert_eq!(profile.transfer_upload, Decision::Deny);
         assert_eq!(profile.transfer_download, Decision::Allow);
         assert_eq!(profile.exec_mode, ExecMode::Disabled);
         assert_eq!(profile.sudo, Decision::Deny);
@@ -315,7 +306,7 @@ mod tests {
                 "differ on {operation}"
             );
         }
-        assert_eq!(diagnostics.exec_mode, ExecMode::Allowlist);
+        assert_eq!(diagnostics.exec_mode, ExecMode::AllowlistOnly);
         assert_eq!(diagnostics.sudo, Decision::Deny);
     }
 
@@ -328,7 +319,7 @@ mod tests {
                 .any(|command| command == "systemctl status *")
         );
         assert!(commands.iter().any(|command| command == "journalctl *"));
-        assert!(commands.iter().any(|command| command == "docker ps*"));
+        assert!(commands.iter().any(|command| command == "docker ps *"));
         assert!(commands.iter().any(|command| command == "nginx -t"));
         for forbidden in ["cat", "head", "tail"] {
             assert!(
@@ -343,24 +334,26 @@ mod tests {
     #[test]
     fn development_permits_editing_and_asks_for_elevation() {
         let profile = development_profile();
-        for operation in ["fs_write", "fs_patch", "fs_mkdir", "fs_move"] {
-            assert_eq!(profile.decision_for(operation), Some(Decision::Allow));
-        }
         for operation in [
-            "fs_delete",
-            "fs_chmod",
+            "fs_write",
+            "fs_patch",
+            "fs_mkdir",
+            "fs_move",
             "transfer_upload",
             "transfer_download",
         ] {
+            assert_eq!(profile.decision_for(operation), Some(Decision::Allow));
+        }
+        for operation in ["fs_delete", "fs_chmod"] {
             assert_eq!(profile.decision_for(operation), Some(Decision::Ask));
         }
-        assert_eq!(profile.exec_mode, ExecMode::AskAll);
+        assert_eq!(profile.exec_mode, ExecMode::Allowlist);
         assert_eq!(profile.sudo, Decision::Ask);
     }
 
     #[test]
-    fn production_protected_asks_for_every_write() {
-        let profile = production_protected_profile();
+    fn supervised_asks_for_every_write() {
+        let profile = supervised_profile();
         assert_eq!(profile.fs_read, Decision::Allow);
         for operation in [
             "fs_write",
@@ -370,11 +363,10 @@ mod tests {
             "fs_delete",
             "fs_chmod",
             "transfer_upload",
-            "transfer_download",
         ] {
             assert_eq!(profile.decision_for(operation), Some(Decision::Ask));
         }
-        assert_eq!(profile.exec_mode, ExecMode::AskAll);
+        assert_eq!(profile.exec_mode, ExecMode::Allowlist);
         assert_eq!(profile.sudo, Decision::Deny);
     }
 

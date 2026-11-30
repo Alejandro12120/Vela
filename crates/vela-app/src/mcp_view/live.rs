@@ -1635,7 +1635,7 @@ impl Workspace {
             id.clone(),
             ServerMcpPolicy {
                 availability: ServerAvailability::ConnectedOnly,
-                profile_id: "production_protected".into(),
+                profile_id: "supervised".into(),
                 ..Default::default()
             },
         );
@@ -1871,7 +1871,7 @@ mod tests {
                 "srv".into(),
                 ServerMcpPolicy {
                     availability: ServerAvailability::ConnectedOnly,
-                    profile_id: "production_protected".into(),
+                    profile_id: "supervised".into(),
                     ..Default::default()
                 },
             )]

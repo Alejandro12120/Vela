@@ -367,6 +367,35 @@ fn hard_denylist_match(command: &str, tokens: &[Token]) -> Option<String> {
     None
 }
 
+/// These flags turn otherwise observational tools into state-changing commands.
+fn mutating_check(tokens: &[String]) -> bool {
+    tokens.iter().enumerate().any(|(index, token)| {
+        let args = &tokens[index + 1..];
+        match basename(token) {
+            "journalctl" => args.iter().any(|arg| {
+                matches!(
+                    arg.split('=').next().unwrap_or_default(),
+                    "--vacuum-size"
+                        | "--vacuum-time"
+                        | "--vacuum-files"
+                        | "--rotate"
+                        | "--flush"
+                        | "--relinquish-var"
+                        | "--smart-relinquish-var"
+                        | "--setup-keys"
+                        | "--update-catalog"
+                        | "--sync"
+                )
+            }),
+            "ss" => args.iter().any(|arg| {
+                arg == "--kill"
+                    || (arg.starts_with('-') && !arg.starts_with("--") && arg.contains('K'))
+            }),
+            _ => false,
+        }
+    })
+}
+
 /// Comprueba si los tokens del comando empiezan por un patrón configurado.
 fn command_matches_pattern(tokens: &[String], pattern: &str) -> bool {
     let pattern_tokens = match tokenize(pattern) {
@@ -531,14 +560,34 @@ pub fn evaluate_command(
                 )
             }
         }
-        ExecMode::Allowlist => {
+        ExecMode::AllowlistOnly | ExecMode::Allowlist => {
+            let unlisted = if mode == ExecMode::AllowlistOnly {
+                Decision::Deny
+            } else {
+                Decision::Ask
+            };
+            // Only a plain sudo wrapper is stripped: options remain unlisted.
+            let listed_tokens =
+                if escalation && plain.first().is_some_and(|s| basename(s) == "sudo") {
+                    &plain[1..]
+                } else {
+                    &plain[..]
+                };
+            let matched = (!mutating_check(listed_tokens))
+                .then(|| any_match(&plain, allowed).or_else(|| any_match(listed_tokens, allowed)))
+                .flatten();
             if operator_present {
                 (
-                    Decision::Ask,
+                    unlisted,
                     "shell_operator".to_owned(),
-                    "Shell operators require approval.".to_owned(),
+                    if mode == ExecMode::AllowlistOnly {
+                        "Shell operators are outside the allowed list."
+                    } else {
+                        "Shell operators require approval."
+                    }
+                    .to_owned(),
                 )
-            } else if let Some(pattern) = any_match(&plain, allowed) {
+            } else if let Some(pattern) = matched {
                 if sudo_ask {
                     (
                         Decision::Ask,
@@ -554,7 +603,7 @@ pub fn evaluate_command(
                 }
             } else {
                 (
-                    Decision::Ask,
+                    unlisted,
                     "not_allowlisted".to_owned(),
                     "The command is outside the allowed list.".to_owned(),
                 )
@@ -882,6 +931,7 @@ mod tests {
     #[test]
     fn denied_command_is_matched_in_every_subcommand() {
         for mode in [
+            ExecMode::AllowlistOnly,
             ExecMode::Allowlist,
             ExecMode::AskAll,
             ExecMode::AllowExceptDenylist,
@@ -979,5 +1029,123 @@ mod tests {
         );
         assert_eq!(result.outcome, Decision::Ask);
         assert!(!result.matched_rule.starts_with("hard_denylist:"));
+    }
+    #[test]
+    fn mutating_checks_are_never_allowlisted() {
+        let flags = [
+            "--vacuum-size",
+            "--vacuum-time",
+            "--vacuum-files",
+            "--rotate",
+            "--flush",
+            "--relinquish-var",
+            "--smart-relinquish-var",
+            "--setup-keys",
+            "--update-catalog",
+            "--sync",
+        ];
+        let commands = flags
+            .into_iter()
+            .flat_map(|flag| [format!("journalctl {flag}"), format!("journalctl {flag}=1")])
+            .chain(
+                ["ss -K", "ss --kill", "ss -tK", "ss -Kt"]
+                    .into_iter()
+                    .map(str::to_owned),
+            );
+        for command in commands {
+            for (mode, expected) in [
+                (ExecMode::Disabled, Decision::Deny),
+                (ExecMode::AllowlistOnly, Decision::Deny),
+                (ExecMode::Allowlist, Decision::Ask),
+                (ExecMode::AskAll, Decision::Ask),
+                (ExecMode::AllowExceptDenylist, Decision::Allow),
+            ] {
+                let result = check(
+                    &command,
+                    mode,
+                    &["journalctl *", "ss *"],
+                    &[],
+                    Decision::Deny,
+                );
+                assert_eq!(result.outcome, expected, "{mode:?}: {command}");
+                if matches!(mode, ExecMode::AllowlistOnly | ExecMode::Allowlist) {
+                    assert_eq!(result.matched_rule, "not_allowlisted");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn allowlist_only_denies_unlisted_and_shell_operators() {
+        for command in [
+            "touch /tmp/x",
+            "ls; ls",
+            "ls > /tmp/x",
+            "ls $(uptime)",
+            "ls `uptime`",
+        ] {
+            let result = check(
+                command,
+                ExecMode::AllowlistOnly,
+                &["ls *"],
+                &[],
+                Decision::Allow,
+            );
+            assert_eq!(result.outcome, Decision::Deny, "{command}");
+            assert_eq!(
+                result.matched_rule,
+                if command == "touch /tmp/x" {
+                    "not_allowlisted"
+                } else {
+                    "shell_operator"
+                }
+            );
+        }
+        for command in [
+            "ls",
+            "journalctl -n 10",
+            "ss -t",
+            "docker ps",
+            "docker ps -a",
+        ] {
+            let result = evaluate_command(
+                command,
+                ExecMode::AllowlistOnly,
+                &crate::presets::diagnostics_profile().allowed_commands,
+                &[],
+                Decision::Deny,
+            );
+            assert_eq!(result.outcome, Decision::Allow, "{command}");
+        }
+        assert_eq!(
+            check(
+                "docker psneaky",
+                ExecMode::AllowlistOnly,
+                &["docker ps", "docker ps *"],
+                &[],
+                Decision::Deny
+            )
+            .outcome,
+            Decision::Deny
+        );
+        for sudo in [Decision::Deny, Decision::Ask, Decision::Allow] {
+            let result = check(
+                "sudo nginx -t",
+                ExecMode::AllowlistOnly,
+                &["nginx -t"],
+                &[],
+                sudo,
+            );
+            assert_eq!(result.outcome, sudo);
+        }
+        let blocked = check(
+            "ls",
+            ExecMode::AllowlistOnly,
+            &["ls *"],
+            &["ls *"],
+            Decision::Allow,
+        );
+        assert_eq!(blocked.outcome, Decision::Deny);
+        assert_eq!(blocked.matched_rule, "ls *");
     }
 }

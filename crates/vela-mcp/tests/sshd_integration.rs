@@ -484,7 +484,7 @@ async fn fs_write_and_patch_keep_an_exact_restorable_snapshot() {
 async fn needs_approval_patch_shows_a_diff_and_changes_nothing_until_approved() {
     let fixture = Fixture::start();
     let session = connect(&fixture).await;
-    let harness = Harness::new(&fixture, session, "production_protected");
+    let harness = Harness::new(&fixture, session, "supervised");
     let executor = harness.executor();
     let remote = fixture.path("protegido.txt");
     fs::write(&remote, "antes\n").unwrap();

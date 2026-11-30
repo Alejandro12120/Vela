@@ -127,7 +127,7 @@ async fn stdio_ipc_approval_progress_rollback_rules_and_kill_switch() {
             "srv".into(),
             ServerMcpPolicy {
                 availability: ServerAvailability::ConnectedOnly,
-                profile_id: "production_protected".into(),
+                profile_id: "supervised".into(),
                 ..Default::default()
             },
         )]

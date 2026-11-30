@@ -231,8 +231,7 @@ impl Workspace {
                                         theme,
                                     )),
                             )
-                            .child(ellipsis(
-                                format!("mcp-profile-description-{profile_id}"),
+                            .child(muted(
                                 if profile.description.is_empty() {
                                     profile_summary(&profile).join(" · ")
                                 } else {

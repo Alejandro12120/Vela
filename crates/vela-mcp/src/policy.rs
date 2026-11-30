@@ -1125,7 +1125,7 @@ mod tests {
 
     #[test]
     fn headless_deny_fails_closed() {
-        let engine = engine(ServerAvailability::ConnectedOnly, "readonly");
+        let engine = engine(ServerAvailability::ConnectedOnly, "supervised");
         let action = McpAction::FsWrite {
             server_id: "srv".to_owned(),
             path: "/srv/api/app.js".to_owned(),
@@ -1142,7 +1142,7 @@ mod tests {
 
     #[test]
     fn headless_open_vela_keeps_ask_and_requests_launch() {
-        let mut policy_engine = engine(ServerAvailability::ConnectedOnly, "readonly");
+        let mut policy_engine = engine(ServerAvailability::ConnectedOnly, "supervised");
         policy_engine.config_mut().headless_ask = HeadlessAskBehavior::OpenVela;
         let action = McpAction::FsWrite {
             server_id: "srv".to_owned(),
@@ -1276,7 +1276,7 @@ mod tests {
         };
         assert_eq!(
             policy_engine.evaluate(&upload, &ctx()).outcome,
-            Decision::Ask
+            Decision::Allow
         );
         let bad_local = McpAction::TransferDownload {
             server_id: "srv".to_owned(),
@@ -1415,7 +1415,7 @@ mod tests {
             Decision::Deny
         );
         let patch = policy_engine.simulate("readonly", "fs_patch /srv/api/app.js");
-        assert_eq!(patch.outcome, Decision::Ask);
+        assert_eq!(patch.outcome, Decision::Deny);
         assert_eq!(
             policy_engine
                 .simulate("diagnostics", "exec systemctl status api")
@@ -1432,7 +1432,7 @@ mod tests {
             policy_engine
                 .simulate("readonly", "fs_move /srv/api/a /tmp/b")
                 .outcome,
-            Decision::Ask
+            Decision::Deny
         );
         assert_eq!(
             policy_engine.simulate("readonly", "chorrada rara").outcome,
@@ -1484,7 +1484,7 @@ mod tests {
 
     #[test]
     fn transfer_upload_denies_overwriting_a_dirty_edit() {
-        let engine = engine(ServerAvailability::ConnectedOnly, "production_protected");
+        let engine = engine(ServerAvailability::ConnectedOnly, "supervised");
         let action = McpAction::TransferUpload {
             server_id: "srv".into(),
             local_path: "/home/alice/proyectos/app.js".into(),
@@ -1506,7 +1506,7 @@ mod tests {
     fn saved_rule_resolves_headless_ask_but_never_overrides_denials() {
         use crate::executor::ApprovalPreview;
 
-        let mut engine = engine(ServerAvailability::Headless, "production_protected");
+        let mut engine = engine(ServerAvailability::Headless, "supervised");
         engine.config_mut().headless_ask = HeadlessAskBehavior::Deny;
         let mut ctx = ctx();
         ctx.vela_gui_open = false;
@@ -1556,7 +1556,7 @@ mod tests {
         assert_eq!(decision.outcome, Decision::Deny);
         assert_eq!(decision.matched_rule, "edits_conflict");
         ctx.open_in_edits_dirty = false;
-        let mut profile = presets::production_protected_profile();
+        let mut profile = presets::supervised_profile();
         profile.fs_write = Decision::Deny;
         engine.config_mut().profiles.push(profile);
         let decision = evaluate(&engine, &ctx, path);
@@ -1566,7 +1566,7 @@ mod tests {
 
     #[test]
     fn scoped_allow_promotes_in_scope_write_ask() {
-        let mut policy_engine = engine(ServerAvailability::ConnectedOnly, "production_protected");
+        let mut policy_engine = engine(ServerAvailability::ConnectedOnly, "supervised");
         policy_engine.jit_mut().grant_scoped_allow(
             "srv",
             "fs_write",
@@ -1598,17 +1598,17 @@ mod tests {
             command: command.to_owned(),
         };
         assert_eq!(
-            policy_engine.evaluate(&exec("uname -a"), &ctx()).outcome,
+            policy_engine.evaluate(&exec("printf a"), &ctx()).outcome,
             Decision::Ask
         );
         policy_engine
             .jit_mut()
-            .grant_scoped_allow("srv", "exec_command", "uname -a", at(900));
-        let decision = policy_engine.evaluate(&exec("uname -a"), &ctx());
+            .grant_scoped_allow("srv", "exec_command", "printf a", at(900));
+        let decision = policy_engine.evaluate(&exec("printf a"), &ctx());
         assert_eq!(decision.outcome, Decision::Allow);
         assert_eq!(decision.matched_rule, "jit_scoped_allow");
         assert_eq!(
-            policy_engine.evaluate(&exec("uname -b"), &ctx()).outcome,
+            policy_engine.evaluate(&exec("printf b"), &ctx()).outcome,
             Decision::Ask
         );
     }
@@ -1813,13 +1813,47 @@ mod tests {
         );
         assert_eq!(
             policy_engine.simulate("srv", "exec uname -a").outcome,
-            Decision::Ask
+            Decision::Allow
         );
         assert_eq!(
             policy_engine
                 .simulate("development", "exec uname -a")
                 .outcome,
-            Decision::Ask
+            Decision::Allow
         );
+    }
+    #[test]
+    fn ladder_denials_cannot_be_temporarily_approved() {
+        for (profile, operation, input) in [
+            ("readonly", "fs_write", "fs_write /srv/api/a"),
+            ("diagnostics", "fs_write", "fs_write /srv/api/a"),
+            ("diagnostics", "exec_command", "exec touch /srv/api/a"),
+        ] {
+            let mut policy_engine = engine(ServerAvailability::ConnectedOnly, profile);
+            policy_engine.jit_mut().grant_scoped_allow(
+                "srv",
+                operation,
+                if operation == "exec_command" {
+                    "touch /srv/api/a"
+                } else {
+                    "/srv/api/a"
+                },
+                at(900),
+            );
+            let action = parse_simulated_action(
+                "srv",
+                if operation == "exec_command" {
+                    "exec"
+                } else {
+                    operation
+                },
+                input.split_once(' ').unwrap().1,
+            )
+            .unwrap();
+            assert_eq!(
+                policy_engine.evaluate(&action, &ctx()).outcome,
+                Decision::Deny
+            );
+        }
     }
 }

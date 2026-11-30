@@ -171,7 +171,7 @@ impl Environment {
         };
         let policy = ServerMcpPolicy {
             availability: ServerAvailability::Headless,
-            profile_id: "production_protected".into(),
+            profile_id: "supervised".into(),
             allowed_remote_paths: vec![format!(
                 "{}/**",
                 fixture.root().canonicalize().unwrap().display()

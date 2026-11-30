@@ -604,7 +604,8 @@ pub fn simulation_tone(decision: &vela_mcp::PolicyDecision) -> Tone {
 pub fn exec_label(mode: ExecMode) -> &'static str {
     match mode {
         ExecMode::Disabled => "Deny",
-        ExecMode::Allowlist => "Allow Listed Commands",
+        ExecMode::AllowlistOnly => "Listed Commands Only",
+        ExecMode::Allowlist => "Allow Listed, Ask for Others",
         ExecMode::AskAll => "Always Ask",
         ExecMode::AllowExceptDenylist => "Allow Except Blocked Commands",
     }
@@ -618,7 +619,8 @@ pub fn profile_summary(profile: &PermissionProfile) -> [String; 4] {
     };
     let exec = match profile.exec_mode {
         ExecMode::Disabled => "denied",
-        ExecMode::Allowlist => "listed commands only",
+        ExecMode::AllowlistOnly => "listed commands only",
+        ExecMode::Allowlist => "listed commands; asks for others",
         ExecMode::AskAll => "ask",
         ExecMode::AllowExceptDenylist => "allowed except blocked commands",
     };
@@ -877,7 +879,7 @@ mod tests {
             profile_summary(&presets::readonly_profile()),
             [
                 "Read: allowed",
-                "Write: ask",
+                "Write: denied",
                 "Delete: denied",
                 "SSH: denied"
             ]
@@ -1170,7 +1172,7 @@ mod tests {
                 "fs_read /var/log/nginx.log",
                 Decision::Ask,
             ),
-            (false, "development", "exec uname -a", Decision::Ask),
+            (false, "development", "exec uname -a", Decision::Allow),
             (false, "readonly", "fs_read /srv/.env", Decision::Deny),
             (false, "readonly", "fs_read", Decision::Deny),
         ] {

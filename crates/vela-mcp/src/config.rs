@@ -53,6 +53,7 @@ pub enum ServerAvailability {
 pub enum ExecMode {
     #[default]
     Disabled,
+    AllowlistOnly,
     Allowlist,
     AskAll,
     AllowExceptDenylist,
@@ -234,6 +235,18 @@ pub fn load(dir: &Path) -> io::Result<McpConfig> {
 
 fn parse(text: &str) -> io::Result<McpConfig> {
     let mut config: McpConfig = toml::from_str(text).map_err(invalid_data)?;
+    for policy in config.servers.values_mut() {
+        if policy.profile_id == "production_protected" {
+            policy.profile_id = "supervised".into();
+        }
+    }
+    if !config.profiles.iter().any(|p| p.id == "supervised") {
+        for profile in &mut config.profiles {
+            if profile.id == "production_protected" {
+                profile.id = "supervised".into();
+            }
+        }
+    }
     config.validate();
     Ok(config)
 }
@@ -285,7 +298,14 @@ impl ConfigSnapshot {
             .unwrap_or("")
             .parse()
             .map_err(invalid_data)?;
-        let old = encode(&self.config)?;
+        let original: McpConfig = self
+            .source
+            .as_deref()
+            .map(toml::from_str)
+            .transpose()
+            .map_err(invalid_data)?
+            .unwrap_or_default();
+        let old = encode(&original)?;
         let new = encode(&config)?;
         patch_table(
             document.as_table_mut(),
@@ -595,7 +615,7 @@ mod tests {
             "prod".to_owned(),
             ServerMcpPolicy {
                 availability: ServerAvailability::ConnectedOnly,
-                profile_id: "production_protected".to_owned(),
+                profile_id: "supervised".to_owned(),
                 alias: Some("Producción".to_owned()),
                 notes: Some("solo lectura".to_owned()),
                 hide_server_identity: Some(true),
@@ -939,5 +959,52 @@ allowed_remote_paths = [
             assert!(text.contains(expected), "{expected}: {text}");
         }
         assert_eq!(load(dir.path()).unwrap(), config);
+    }
+    #[test]
+    fn legacy_profile_migrates_on_load_and_next_save() {
+        for collision in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut config = McpConfig::default();
+            config.servers.insert(
+                "srv".into(),
+                ServerMcpPolicy {
+                    profile_id: "production_protected".into(),
+                    ..Default::default()
+                },
+            );
+            let mut legacy = crate::presets::supervised_profile();
+            legacy.id = "production_protected".into();
+            legacy.fs_write = Decision::Allow;
+            config.profiles.push(legacy);
+            if collision {
+                config.profiles.push(crate::presets::supervised_profile());
+            }
+            let text = toml::to_string(&config).unwrap();
+            fs::write(dir.path().join(CONFIG_FILE_NAME), &text).unwrap();
+            let snapshot = ConfigSnapshot::load(dir.path()).unwrap();
+            assert_eq!(
+                fs::read_to_string(dir.path().join(CONFIG_FILE_NAME)).unwrap(),
+                text
+            );
+            assert_eq!(snapshot.config.servers["srv"].profile_id, "supervised");
+            assert_eq!(
+                snapshot.config.profiles[0].id,
+                if collision {
+                    "production_protected"
+                } else {
+                    "supervised"
+                }
+            );
+            assert_eq!(snapshot.config.profiles[0].fs_write, Decision::Allow);
+            snapshot.save(dir.path(), &snapshot.config).unwrap();
+            let saved: McpConfig =
+                toml::from_str(&fs::read_to_string(dir.path().join(CONFIG_FILE_NAME)).unwrap())
+                    .unwrap();
+            assert_eq!(saved, snapshot.config);
+        }
+        assert_eq!(
+            serde_json::to_string(&ExecMode::AllowlistOnly).unwrap(),
+            "\"allowlist_only\""
+        );
     }
 }

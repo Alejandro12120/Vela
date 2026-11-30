@@ -1102,8 +1102,9 @@ impl Workspace {
     ) -> Div {
         let modes = [
             Some(ExecMode::Disabled),
-            Some(ExecMode::AskAll),
+            Some(ExecMode::AllowlistOnly),
             Some(ExecMode::Allowlist),
+            Some(ExecMode::AskAll),
             Some(ExecMode::AllowExceptDenylist),
         ];
         let values = if profile {

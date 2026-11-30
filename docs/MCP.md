@@ -118,7 +118,31 @@ En **Behavior & Privacy**, **When Vela Is Closed** permite denegar una solicitud
 
 **Connect Agents…** enumera los cinco clientes. **Configured** permite quitar la entrada, **Detected** añadirla y **Update Available** actualizar el ejecutable. **Conflict** exige confirmar el reemplazo. **Not Found**, **Invalid File** y **Unreadable** informan del estado. **Manual Setup** muestra el motivo y el fragmento que se puede copiar. Al marcar una fila aparece la operación pendiente junto al estado detectado. **View Changes** muestra un resumen y un diff en seco con colores para las líneas añadidas y quitadas. **Apply** ejecuta las operaciones marcadas en segundo plano, mantiene la lista visible con los controles desactivados y vuelve a detectar antes de mostrar el resultado y la ruta de la copia `.vela.bak` cuando existe. Si no se detecta ningún cliente, el instalador indica dónde encontrar el JSON de configuración manual. **Cancel**, Escape y el fondo cierran el instalador sin aplicar los cambios marcados.
 
-**Permission Profiles** enumera los perfiles **Read-Only**, **Diagnostics**, **Development** y **Production Protected**, además de los perfiles guardados. **New Profile…** permite crear un perfil a partir de uno integrado. También se puede usar **Duplicate…** al abrir un perfil integrado con **View**. Las escrituras requieren aprobación en **Read-Only**, el borrado se deniega y los comandos SSH están desactivados. Un perfil asignado a un servidor no se puede borrar.
+**Permission Profiles** presenta una escalera, de menor a mayor permiso: **Read-Only → Diagnostics → Supervised → Development**. **New Profile…** crea un perfil a partir de uno integrado; **View → Duplicate…** permite copiarlo. Un perfil asignado no se puede borrar. El perfil inicial de servidores nuevos sigue siendo `readonly`.
+
+| Operación | Read-Only | Diagnostics | Supervised | Development |
+|---|---|---|---|---|
+| fs_list, fs_stat, fs_read, transfer_download | Allow | Allow | Allow | Allow |
+| fs_write, fs_patch, fs_mkdir, fs_move, transfer_upload | Deny | Deny | Ask | Allow |
+| fs_delete, fs_chmod | Deny | Deny | Ask | Ask |
+| exec_mode | Disabled | AllowlistOnly | Allowlist | Allowlist |
+| allowed_commands | — | SAFE_CHECKS | SAFE_CHECKS | SAFE_CHECKS |
+| sudo | Deny | Deny | Deny | Ask |
+
+Las descripciones de los perfiles son:
+
+- **Read-Only**: "Can browse and read files. Can't change anything."
+- **Diagnostics**: "Can read files and run safe checks, like disk space or service status. Can't change anything."
+- **Supervised**: "Can read files and run safe checks. Asks you before any change or other command."
+- **Development**: "Can edit files and run safe checks. Asks you before deleting files or running other commands."
+
+Todos conservan la misma denylist crítica de rutas. Los permisos Allow siguen sujetos a los ámbitos, las prohibiciones y las demás comprobaciones de seguridad.
+
+Los modos de ejecución son **Deny** (`disabled`), **Listed Commands Only** (`allowlist_only`, deniega comandos no listados y operadores shell), **Allow Listed, Ask for Others** (`allowlist`, permite los listados y pide aprobación para los demás y para operadores shell), **Always Ask** (`ask_all`) y **Allow Except Blocked Commands** (`allow_except_denylist`). Las prohibiciones duras, las del servidor y la comprobación de elevación se evalúan primero. Un comando listado con sudo conserva la decisión de sudo.
+
+`SAFE_CHECKS` comparte estos patrones: `ls *`, `df *`, `free *`, `uptime`, `ps *`, `uname *`, `systemctl status *`, `docker ps`, `docker ps *`, `docker logs *`, `nginx -t`, `journalctl *` y `ss *`. El patrón de Docker respeta el límite entre palabras. Un match no cuenta como listado si `journalctl` incluye `--vacuum-size`, `--vacuum-time`, `--vacuum-files`, `--rotate`, `--flush`, `--relinquish-var`, `--smart-relinquish-var`, `--setup-keys`, `--update-catalog` o `--sync` (también `--flag=value`), o si `ss` incluye `-K`, `--kill` o flags cortos combinados con K, como `-tK` y `-Kt`. Diagnostics los deniega; Supervised y Development piden aprobación.
+
+Al cargar configuraciones de desarrollo antiguas, `production_protected` pasa a `supervised` en las políticas de servidor. Un perfil editado con el ID antiguo se renombra solo si no hay un perfil de usuario `supervised`; si existe, ambos se conservan sin sobrescribirlos. La migración se guarda con la siguiente escritura normal, sin escribir al cargar. Las aprobaciones y concesiones temporales solo convierten Ask en Allow, nunca Deny. Estas reglas también rigen en el simulador. Tiene prioridad cualquier denegación explícita.
 
 Abre **Test a Rule** al final de la tarjeta para evaluar la misma política con el servidor conectado y la interfaz disponible como condiciones simuladas. Si eliges un servidor, la simulación también evalúa sus reglas. Usa las rutas de entrada y omite la resolución de enlaces remotos y las concesiones temporales.
 

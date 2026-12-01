@@ -11,6 +11,7 @@ use vela_core::settings::{ColumnWidths, FilePaneSettings, FilesSettings, SortCol
 pub struct FileLayout {
     pub settings: FilesSettings,
     pub commit: u64,
+    pub(crate) columns: [([bool; 3], f32); 2],
     pub(crate) drag: Option<Drag>,
 }
 impl Global for FileLayout {}
@@ -24,8 +25,16 @@ pub(crate) struct Drag {
     start: Pixels,
     initial: f32,
     bounds: Bounds<Pixels>,
+    columns: [bool; 3],
+    maximum: f32,
 }
 impl FileLayout {
+    pub fn visible_columns(&self, left: bool) -> Option<[bool; 3]> {
+        self.drag.as_ref().and_then(|d| match d.target {
+            Target::Column(side, _) if side == left => Some(d.columns),
+            _ => None,
+        })
+    }
     pub fn pane(&self, left: bool) -> FilePaneSettings {
         if left {
             self.settings.left
@@ -68,7 +77,7 @@ impl FileLayout {
                     f32::from(x - drag.bounds.left()) / f32::from(drag.bounds.size.width).max(1.)
                 }
                 // Metadata handles sit on the left edge of right-anchored columns.
-                Target::Column(..) => drag.initial + f32::from(drag.start - x),
+                Target::Column(..) => (drag.initial + f32::from(drag.start - x)).min(drag.maximum),
             };
             self.set(drag.target, value);
         }
@@ -141,6 +150,16 @@ pub fn handle(
                     start: event.position.x,
                     initial: layout.value(target),
                     bounds: bounds.get(),
+                    columns: match target {
+                        Target::Column(left, _) => layout.columns[left as usize].0,
+                        _ => [false; 3],
+                    },
+                    maximum: match target {
+                        Target::Column(left, _) => {
+                            layout.value(target) + layout.columns[left as usize].1
+                        }
+                        _ => f32::MAX,
+                    },
                 });
             }
             cx.refresh_windows();
@@ -150,7 +169,10 @@ pub fn handle(
 pub fn pointer() -> impl IntoElement {
     canvas(
         |_, _, _| (),
-        |_, _, window, _| {
+        |_, _, window, cx| {
+            if cx.global::<FileLayout>().drag.is_some() {
+                window.set_window_cursor_style(CursorStyle::ResizeColumn);
+            }
             window.on_mouse_event(|event: &MouseMoveEvent, phase, _, cx| {
                 if phase == DispatchPhase::Capture
                     && event.pressed_button == Some(MouseButton::Left)
@@ -167,8 +189,14 @@ pub fn pointer() -> impl IntoElement {
                 {
                     let layout = cx.global_mut::<FileLayout>();
                     layout.move_to(event.position.x);
+                    let changed = layout
+                        .drag
+                        .as_ref()
+                        .is_some_and(|d| layout.value(d.target) != d.initial);
                     layout.drag = None;
-                    layout.commit = layout.commit.wrapping_add(1);
+                    if changed {
+                        layout.commit = layout.commit.wrapping_add(1);
+                    }
                     cx.refresh_windows();
                 }
             });
@@ -218,9 +246,37 @@ mod tests {
         }
     }
 
+    #[test]
+    fn column_drag_freezes_visibility_and_limits_growth() {
+        let mut layout = FileLayout {
+            drag: Some(Drag {
+                target: Target::Column(true, SortColumn::Size),
+                start: px(100.),
+                initial: 65.,
+                bounds: Bounds::default(),
+                columns: [true, true, false],
+                maximum: 85.,
+            }),
+            ..Default::default()
+        };
+        layout.move_to(px(-100.));
+        assert_eq!(layout.settings.left.widths.size, 85.);
+        assert_eq!(layout.visible_columns(true), Some([true, true, false]));
+        assert_eq!(layout.visible_columns(false), None);
+        layout.move_to(px(200.));
+        assert_eq!(layout.settings.left.widths.size, 48.);
+        assert_eq!(layout.visible_columns(true), Some([true, true, false]));
+        layout.drag = None;
+        assert_eq!(layout.visible_columns(true), None);
+    }
+
     #[gpui::test]
     fn resizing_and_resetting_never_clicks_the_header(cx: &mut TestAppContext) {
-        cx.update(|cx| cx.set_global(FileLayout::default()));
+        cx.update(|cx| {
+            let mut layout = FileLayout::default();
+            layout.columns[1] = ([true; 3], 40.);
+            cx.set_global(layout);
+        });
         let (view, cx) = cx.add_window_view(|_, _| Harness {
             target: Target::Column(true, SortColumn::Size),
             bounds: Rc::default(),
@@ -262,7 +318,11 @@ mod tests {
 
     #[gpui::test]
     fn split_drag_clamps_and_double_click_resets(cx: &mut TestAppContext) {
-        cx.update(|cx| cx.set_global(FileLayout::default()));
+        cx.update(|cx| {
+            let mut layout = FileLayout::default();
+            layout.columns[1] = ([true; 3], 40.);
+            cx.set_global(layout);
+        });
         let (_, cx) = cx.add_window_view(|_, _| Harness {
             target: Target::Split,
             bounds: Rc::default(),

@@ -67,8 +67,8 @@ impl FileLayout {
                 Target::Split => {
                     f32::from(x - drag.bounds.left()) / f32::from(drag.bounds.size.width).max(1.)
                 }
-                // Metadata handles sit on the right edge of their column.
-                Target::Column(..) => drag.initial + f32::from(x - drag.start),
+                // Metadata handles sit on the left edge of right-anchored columns.
+                Target::Column(..) => drag.initial + f32::from(drag.start - x),
             };
             self.set(drag.target, value);
         }
@@ -100,7 +100,10 @@ pub fn handle(
         .absolute()
         .top_0()
         .bottom_0()
-        .right(px(-4.))
+        .map(|d| match target {
+            Target::Split => d.right(px(-4.)),
+            Target::Column(..) => d.left(px(-8.)),
+        })
         .w(px(8.))
         .cursor(CursorStyle::ResizeColumn)
         .occlude()
@@ -190,6 +193,7 @@ mod tests {
             let bounds = self.bounds.clone();
             div()
                 .size_full()
+                .pl(px(48.))
                 .child(
                     div()
                         .id("header")
@@ -225,7 +229,7 @@ mod tests {
         cx.run_until_parked();
         let start = cx.debug_bounds("file-resize").unwrap().center();
         cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
-        let end = start + point(px(40.), px(40.));
+        let end = start + point(px(-40.), px(40.));
         cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
         cx.update(|_, cx| {
             assert_eq!(cx.global::<FileLayout>().settings.left.widths.size, 105.);
@@ -252,7 +256,7 @@ mod tests {
             assert_eq!(this.clicks, 0);
             assert_eq!(cx.global::<FileLayout>().settings.left.widths.size, 65.);
         });
-        cx.simulate_click(point(px(30.), px(15.)), Modifiers::none());
+        cx.simulate_click(point(px(78.), px(15.)), Modifiers::none());
         assert_eq!(view.read_with(cx, |this, _| this.clicks), 1);
     }
 

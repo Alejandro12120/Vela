@@ -1514,7 +1514,30 @@ impl Render for Pane {
         let left = self.left_picker.is_some();
         let preferences = cx.global::<crate::file_layout::FileLayout>().pane(left);
         self.tree.set_sort(preferences.sort);
-        let columns = Columns::for_width(self.bounds.get().size.width, preferences.widths);
+        let mut columns = Columns::for_width(self.bounds.get().size.width, preferences.widths);
+        let layout = cx.global_mut::<crate::file_layout::FileLayout>();
+        if let Some([size, modified, permissions]) = layout.visible_columns(left) {
+            columns.size = size;
+            columns.modified = modified;
+            columns.permissions = permissions;
+        }
+        let used = if columns.size {
+            columns.widths.size + 8.
+        } else {
+            0.
+        } + if columns.modified {
+            columns.widths.modified + 8.
+        } else {
+            0.
+        } + if columns.permissions {
+            columns.widths.permissions + 8.
+        } else {
+            0.
+        };
+        layout.columns[left as usize] = (
+            [columns.size, columns.modified, columns.permissions],
+            (f32::from(self.bounds.get().size.width) - 174. - used).max(0.),
+        );
         let bounds = self.bounds.clone();
         let pane = cx.weak_entity();
         let entity = cx.entity();
@@ -1874,6 +1897,7 @@ impl Columns {
             let bounds = Rc::new(Cell::default());
             let measure = bounds.clone();
             let content = div()
+                .h_full()
                 .min_w_0()
                 .flex()
                 .items_center()
@@ -1904,10 +1928,15 @@ impl Columns {
                     d.flex_none()
                         .w(px(crate::file_layout::width(self.widths, column)))
                 })
-                .cursor_pointer()
-                .hover(|d| d.bg(theme.hover))
+                .when(
+                    cx.global::<crate::file_layout::FileLayout>().drag.is_none(),
+                    |d| d.cursor_pointer().hover(|d| d.bg(theme.hover)),
+                )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let layout = cx.global_mut::<crate::file_layout::FileLayout>();
+                    if layout.drag.is_some() {
+                        return;
+                    }
                     let current = &mut layout.pane_mut(left).sort;
                     *current = FileSort {
                         column,

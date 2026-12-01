@@ -1588,16 +1588,26 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(ready, "the shell output never reached the grid");
-        let (origin, width, height) = terminal.read_with(cx, |view, _| {
-            let geometry = view.geometry.unwrap();
-            (geometry.origin, geometry.width, geometry.height)
-        });
-        let start = point(origin.x + px(1.), origin.y + height / 2.);
-        let end = point(origin.x + width * 4. + px(1.), origin.y + height / 2.);
-        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
-        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
-        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
-        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        // ConPTY can repaint the screen after the first resize, briefly
+        // leaving the selected row empty, so retry until the output settles.
+        let mut copied = None;
+        for _ in 0..50 {
+            let (origin, width, height) = terminal.read_with(cx, |view, _| {
+                let geometry = view.geometry.unwrap();
+                (geometry.origin, geometry.width, geometry.height)
+            });
+            let start = point(origin.x + px(1.), origin.y + height / 2.);
+            let end = point(origin.x + width * 4. + px(1.), origin.y + height / 2.);
+            cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+            copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+            if copied.as_deref() == Some("hola") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            cx.run_until_parked();
+        }
         assert_eq!(copied.as_deref(), Some("hola"));
     }
 

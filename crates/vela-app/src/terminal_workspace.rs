@@ -206,7 +206,7 @@ impl Workspace {
         theme: crate::theme::Theme,
         cx: &Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        use crate::components::button::{Variant, small_icon_button};
+        use crate::components::button::tab_icon_button;
         use crate::icons::IconName;
         use gpui::{MouseButton, div, prelude::*, px};
         let Some(Connection::Connected { panes, .. }) = self.connections.get(id) else {
@@ -217,7 +217,8 @@ impl Workspace {
         }
         let mut strip = div()
             .id("terminal-tabs-scroll")
-            .flex_1()
+            .flex_none()
+            .w_full()
             .h(px(30.))
             .min_w_0()
             .flex()
@@ -250,7 +251,16 @@ impl Workspace {
                     } else {
                         theme.secondary_text
                     })
-                    .when(active, |tab| tab.bg(theme.selection))
+                    .when(active, |item| {
+                        item.bg(tab.read(cx).strip_background(theme))
+                            .rounded_t(px(6.))
+                    })
+                    .when(!active, |tab| {
+                        tab.bg(theme.chrome(theme.panel))
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .hover(move |style| style.bg(theme.chrome(theme.hover)))
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(Connection::Connected { panes, .. }) =
                             this.connections.get_mut(&server)
@@ -278,11 +288,10 @@ impl Workspace {
                             .child(tab.read(cx).label()),
                     )
                     .child(
-                        small_icon_button(
+                        tab_icon_button(
                             ("close-terminal", tab.entity_id()),
                             "Close Terminal",
                             IconName::Close,
-                            Variant::Secondary,
                             theme,
                             cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
@@ -297,28 +306,35 @@ impl Workspace {
                     ),
             );
         }
-        Some(
-            div()
-                .id("terminal-tabs")
-                .h(px(30.))
-                .flex_none()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .border_b_1()
-                .border_color(theme.border)
-                .bg(theme.chrome(theme.panel))
-                .child(strip)
-                .child(small_icon_button(
-                    "add-terminal-tab",
-                    "New Terminal",
-                    IconName::Plus,
-                    Variant::Secondary,
-                    theme,
-                    cx.listener(|this, _, window, cx| this.new_terminal(window, cx)),
-                ))
-                .into_any_element(),
-        )
+        // Tabs remain the first children so scroll_to_item(tab_index) is unchanged.
+        strip = strip
+            .child(
+                div()
+                    .h_full()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .px_1()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .bg(theme.chrome(theme.panel))
+                    .child(tab_icon_button(
+                        "add-terminal-tab",
+                        "New Terminal",
+                        IconName::Plus,
+                        theme,
+                        cx.listener(|this, _, window, cx| this.new_terminal(window, cx)),
+                    )),
+            )
+            .child(
+                div()
+                    .h_full()
+                    .flex_1()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .bg(theme.chrome(theme.panel)),
+            );
+        Some(strip.into_any_element())
     }
 
     pub(super) fn switch_session_view(

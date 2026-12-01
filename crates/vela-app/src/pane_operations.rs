@@ -888,18 +888,7 @@ impl Pane {
                 "delete" => self.delete_selected(cx),
                 "rename" => self.start_selected_rename(window, cx),
                 "menu" => {
-                    let sidebar = if self.sidebar.get() {
-                        px(crate::sidebar::WIDTH)
-                    } else {
-                        px(0.)
-                    };
-                    let pane_width = (window.viewport_size().width - sidebar) / 2.;
-                    let origin = sidebar
-                        + if self.left_picker.is_none() {
-                            pane_width
-                        } else {
-                            px(0.)
-                        };
+                    let origin = self.bounds.get().left();
                     self.open_menu(
                         Some(index),
                         gpui::point(origin + px(54.), px(125.)),

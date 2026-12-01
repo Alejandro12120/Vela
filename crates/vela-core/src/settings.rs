@@ -32,9 +32,103 @@ pub enum TerminalConfigSource {
     Auto,
 }
 
+/// Files view preferences. Widths are logical pixels; Name takes remaining space.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SortColumn {
+    #[default]
+    Name,
+    Size,
+    Modified,
+    Permissions,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct FileSort {
+    pub column: SortColumn,
+    pub descending: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct ColumnWidths {
+    pub size: f32,
+    pub modified: f32,
+    pub permissions: f32,
+}
+
+impl Default for ColumnWidths {
+    fn default() -> Self {
+        Self {
+            size: 65.,
+            modified: 122.,
+            permissions: 79.,
+        }
+    }
+}
+
+fn bounded(value: f32, default: f32, min: f32, max: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else {
+        default
+    }
+}
+
+impl ColumnWidths {
+    pub fn clamped(self) -> Self {
+        Self {
+            size: bounded(self.size, 65., 48., 240.),
+            modified: bounded(self.modified, 122., 80., 300.),
+            permissions: bounded(self.permissions, 79., 72., 240.),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct FilePaneSettings {
+    pub widths: ColumnWidths,
+    pub sort: FileSort,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct FilesSettings {
+    pub split_ratio: f32,
+    pub left: FilePaneSettings,
+    pub right: FilePaneSettings,
+}
+
+impl Default for FilesSettings {
+    fn default() -> Self {
+        Self {
+            split_ratio: 0.5,
+            left: FilePaneSettings::default(),
+            right: FilePaneSettings::default(),
+        }
+    }
+}
+
+impl FilesSettings {
+    pub fn clamped(mut self) -> Self {
+        self.split_ratio = bounded(self.split_ratio, 0.5, 0.15, 0.85);
+        self.left.widths = self.left.widths.clamped();
+        self.right.widths = self.right.widths.clamped();
+        self
+    }
+
+    pub fn effective_ratio(self, width: f32) -> f32 {
+        let min = (200. / width.max(1.)).min(0.5);
+        self.clamped().split_ratio.clamp(min, 1. - min)
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 pub struct Settings {
+    pub files: FilesSettings,
     pub editor: Option<PathBuf>,
     /// Installed terminal preset ID. When absent, prefer Kitty.
     pub external_terminal: Option<String>,
@@ -56,9 +150,12 @@ pub struct Settings {
 impl Settings {
     pub fn load(dir: &Path) -> io::Result<Self> {
         match fs::read_to_string(dir.join("settings.toml")) {
-            Ok(text) => {
-                toml::from_str(&text).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
-            }
+            Ok(text) => toml::from_str::<Self>(&text)
+                .map(|mut settings| {
+                    settings.files = settings.files.clamped();
+                    settings
+                })
+                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err)),
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(err) => Err(err),
         }
@@ -66,7 +163,9 @@ impl Settings {
 
     pub fn save(&self, dir: &Path) -> io::Result<()> {
         Self::load(dir)?;
-        let text = toml::to_string_pretty(self).map_err(io::Error::other)?;
+        let mut normalized = self.clone();
+        normalized.files = normalized.files.clamped();
+        let text = toml::to_string_pretty(&normalized).map_err(io::Error::other)?;
         crate::config::save_private(dir, "settings.toml", &text)
     }
 
@@ -143,6 +242,72 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_defaults_backwards_compatibility_roundtrip_and_clamping() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("settings.toml"), "terminal_font_size = 14").unwrap();
+        let mut settings = Settings::load(dir.path()).unwrap();
+        assert_eq!(settings.files, FilesSettings::default());
+        settings.files.split_ratio = 0.7;
+        settings.files.left.widths.size = 100.;
+        settings.files.left.sort = FileSort {
+            column: SortColumn::Size,
+            descending: true,
+        };
+        settings.files.right.widths.modified = 170.;
+        settings.files.right.sort.column = SortColumn::Permissions;
+        settings.save(dir.path()).unwrap();
+        assert_eq!(Settings::load(dir.path()).unwrap(), settings);
+        for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -10., 0., 1000.] {
+            settings.files.split_ratio = value;
+            settings.files.left.widths = ColumnWidths {
+                size: value,
+                modified: value,
+                permissions: value,
+            };
+            settings.files.right.widths = settings.files.left.widths;
+            settings.save(dir.path()).unwrap();
+            let actual = Settings::load(dir.path()).unwrap().files;
+            assert!((0.15..=0.85).contains(&actual.split_ratio));
+            assert!((48. ..=240.).contains(&actual.left.widths.size));
+            assert!((80. ..=300.).contains(&actual.left.widths.modified));
+            assert!((72. ..=240.).contains(&actual.left.widths.permissions));
+            assert_eq!(actual.left.widths, actual.right.widths);
+        }
+        fs::write(
+            dir.path().join("settings.toml"),
+            "[files]\nsplit_ratio = -2\n[files.left.widths]\nsize = 9999",
+        )
+        .unwrap();
+        let actual = Settings::load(dir.path()).unwrap().files;
+        assert_eq!(actual.split_ratio, 0.15);
+        assert_eq!(actual.left.widths.size, 240.);
+        assert_eq!(actual.left.widths.modified, 122.);
+        for width in [0., 200., 400., 600., 1200.] {
+            let ratio = actual.effective_ratio(width);
+            assert!((0. ..=1.).contains(&ratio));
+            if width >= 400. {
+                assert!(ratio * width >= 200.);
+                assert!((1. - ratio) * width >= 200.);
+            } else {
+                assert_eq!(ratio, 0.5);
+            }
+        }
+        for column in [
+            SortColumn::Name,
+            SortColumn::Size,
+            SortColumn::Modified,
+            SortColumn::Permissions,
+        ] {
+            for descending in [false, true] {
+                settings.files = FilesSettings::default();
+                settings.files.right.sort = FileSort { column, descending };
+                settings.save(dir.path()).unwrap();
+                assert_eq!(Settings::load(dir.path()).unwrap(), settings);
+            }
+        }
+    }
 
     #[test]
     fn prereleases_default_to_off_and_round_trip() {

@@ -13,7 +13,10 @@ use gpui::{
     Role, ScrollStrategy, Stateful, Task, UniformListScrollHandle, Window, actions, div,
     prelude::*, px, uniform_list,
 };
-use vela_core::{EntryKind, Error, Session, local};
+use vela_core::{
+    EntryKind, Error, Session, local,
+    settings::{ColumnWidths, FileSort, SortColumn},
+};
 
 use crate::{
     components::{dropdown, motion, text_input::TextInput},
@@ -319,7 +322,7 @@ pub struct Pane {
     focus: FocusHandle,
     list_focus: FocusHandle,
     other_focus: FocusHandle,
-    sidebar: Rc<Cell<bool>>,
+    bounds: Rc<Cell<gpui::Bounds<Pixels>>>,
     scroll: UniformListScrollHandle,
     revision: u64,
     tree_revision: u64,
@@ -356,11 +359,14 @@ impl Pane {
         source: Source,
         root: PathBuf,
         memory: ExpansionMemory,
-        sidebar: Rc<Cell<bool>>,
+        _sidebar: Rc<Cell<bool>>,
         list_focus: FocusHandle,
         other_focus: FocusHandle,
         cx: &mut Context<Self>,
     ) -> Self {
+        if !cx.has_global::<crate::file_layout::FileLayout>() {
+            cx.set_global(crate::file_layout::FileLayout::default());
+        }
         let expanded = memory.borrow().get(&root).cloned().unwrap_or_default();
         let label = match &source {
             Source::Local => "Local Path",
@@ -391,7 +397,7 @@ impl Pane {
             focus: cx.focus_handle(),
             list_focus,
             other_focus,
-            sidebar,
+            bounds: Rc::default(),
             scroll: UniformListScrollHandle::new(),
             revision: 0,
             tree_revision: 0,
@@ -1505,13 +1511,12 @@ impl Render for Pane {
                 .child(self.footer(theme, active))
                 .into_any_element();
         }
-        let width = window.viewport_size().width
-            - if self.sidebar.get() {
-                px(crate::sidebar::WIDTH)
-            } else {
-                px(0.)
-            };
-        let columns = Columns::for_width((width - px(1.)) / 2.);
+        let left = self.left_picker.is_some();
+        let preferences = cx.global::<crate::file_layout::FileLayout>().pane(left);
+        self.tree.set_sort(preferences.sort);
+        let columns = Columns::for_width(self.bounds.get().size.width, preferences.widths);
+        let bounds = self.bounds.clone();
+        let pane = cx.weak_entity();
         let entity = cx.entity();
         let style = RowStyle {
             theme,
@@ -1548,6 +1553,21 @@ impl Render for Pane {
         let empty = self.tree.rows.is_empty();
         div()
             .id("files")
+            .relative()
+            .child(
+                gpui::canvas(
+                    move |rect, _, cx| {
+                        if bounds.replace(rect) != rect {
+                            cx.defer(move |cx| {
+                                let _ = pane.update(cx, |_, cx| cx.notify());
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .flex_1()
             .min_h_0()
             .min_w_0()
@@ -1635,12 +1655,16 @@ impl Render for Pane {
                     motion::FAST,
                 ))
             })
-            .child(self.external_drop_zone(
-                columns.header(theme).id("column-headers"),
-                None,
-                theme,
-                cx,
-            ))
+            .child(
+                self.external_drop_zone(
+                    columns
+                        .header(theme, left, preferences.sort, cx)
+                        .id("column-headers"),
+                    None,
+                    theme,
+                    cx,
+                ),
+            )
             .child(
                 self.external_drop_zone(
                     div()
@@ -1818,6 +1842,7 @@ struct Columns {
     size: bool,
     modified: bool,
     permissions: bool,
+    widths: ColumnWidths,
 }
 
 struct RowStyle {
@@ -1828,15 +1853,88 @@ struct RowStyle {
 }
 
 impl Columns {
-    fn for_width(width: Pixels) -> Self {
+    fn for_width(width: Pixels, widths: ColumnWidths) -> Self {
+        let widths = widths.clamped();
+        // 16 px row padding, 38 px name inset and 120 px usable filename.
+        let available = f32::from(width) - 16. - 38. - 120.;
+        let size = available >= widths.size + 8.;
+        let modified = size && available >= widths.size + widths.modified + 16.;
+        let permissions =
+            modified && available >= widths.size + widths.modified + widths.permissions + 24.;
         Self {
-            size: width >= px(280.),
-            modified: width >= px(378.),
-            permissions: width >= px(488.),
+            size,
+            modified,
+            permissions,
+            widths,
         }
     }
 
-    fn header(self, theme: Theme) -> Div {
+    fn header(self, theme: Theme, left: bool, sort: FileSort, cx: &Context<Pane>) -> Div {
+        let cell = |column, label: &'static str| {
+            let bounds = Rc::new(Cell::default());
+            let measure = bounds.clone();
+            let content = div()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap_1()
+                .when(column == SortColumn::Size, |d| d.justify_end())
+                .child(div().truncate().child(label))
+                .when(sort.column == column, |d| {
+                    d.child(
+                        icon(IconName::ChevronDown)
+                            .text_color(theme.secondary_text)
+                            .size(px(12.))
+                            .flex_none()
+                            .when(!sort.descending, |i| {
+                                i.with_transformation(gpui::Transformation::rotate(
+                                    gpui::percentage(0.5),
+                                ))
+                            }),
+                    )
+                });
+            div()
+                .id(label)
+                .debug_selector(move || label.to_owned())
+                .relative()
+                .h_full()
+                .min_w_0()
+                .when(column == SortColumn::Name, |d| d.flex_1().pl(px(38.)))
+                .when(column != SortColumn::Name, |d| {
+                    d.flex_none()
+                        .w(px(crate::file_layout::width(self.widths, column)))
+                })
+                .cursor_pointer()
+                .hover(|d| d.bg(theme.hover))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let layout = cx.global_mut::<crate::file_layout::FileLayout>();
+                    let current = &mut layout.pane_mut(left).sort;
+                    *current = FileSort {
+                        column,
+                        descending: current.column == column && !current.descending,
+                    };
+                    let sort = *current;
+                    layout.commit = layout.commit.wrapping_add(1);
+                    this.tree.set_sort(sort);
+                    cx.refresh_windows();
+                    cx.notify();
+                }))
+                .child(content)
+                .child(
+                    gpui::canvas(move |rect, _, _| measure.set(rect), |_, _, _, _| {})
+                        .absolute()
+                        .size_full(),
+                )
+                .when(column != SortColumn::Name, |d| {
+                    d.child(crate::file_layout::handle(
+                        ("resize", column as u32),
+                        crate::file_layout::Target::Column(left, column),
+                        bounds,
+                        theme,
+                        cx,
+                    ))
+                })
+        };
         row_layout()
             .bg(theme.content(theme.sidebar))
             .border_b_1()
@@ -1845,18 +1943,13 @@ impl Columns {
             .text_color(theme.secondary_text)
             .text_size(px(12.))
             .font_weight(FontWeight::MEDIUM)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .pl(px(38.))
-                    .truncate()
-                    .child("Name"),
-            )
-            .when(self.size, |row| row.child(Self::size_cell("Size")))
-            .when(self.modified, |row| row.child(Self::date_cell("Modified")))
-            .when(self.permissions, |row| {
-                row.child(Self::mode_cell("Permissions"))
+            .child(cell(SortColumn::Name, "Name"))
+            .when(self.size, |r| r.child(cell(SortColumn::Size, "Size")))
+            .when(self.modified, |r| {
+                r.child(cell(SortColumn::Modified, "Modified"))
+            })
+            .when(self.permissions, |r| {
+                r.child(cell(SortColumn::Permissions, "Permissions"))
             })
     }
 
@@ -1869,10 +1962,12 @@ impl Columns {
         static TABULAR: LazyLock<FontFeatures> =
             LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
         [
-            self.size
-                .then(|| Self::size_cell(child.size_text.clone()).font_features(TABULAR.clone())),
+            self.size.then(|| {
+                self.size_cell(child.size_text.clone())
+                    .font_features(TABULAR.clone())
+            }),
             self.modified.then(|| {
-                Self::date_cell(
+                self.date_cell(
                     child
                         .mtime_parts
                         .as_ref()
@@ -1880,7 +1975,7 @@ impl Columns {
                 )
             }),
             self.permissions.then(|| {
-                Self::mode_cell(child.permissions_text.clone())
+                self.mode_cell(child.permissions_text.clone())
                     .font_family(crate::theme::monospace())
             }),
         ]
@@ -1889,21 +1984,29 @@ impl Columns {
         .map(move |cell| cell.text_color(theme.secondary_text).text_size(px(12.)))
     }
 
-    fn size_cell(text: impl Into<gpui::SharedString>) -> Div {
+    fn size_cell(self, text: impl Into<gpui::SharedString>) -> Div {
         div()
-            .w(px(65.))
+            .w(px(self.widths.size))
             .flex_none()
             .text_right()
             .truncate()
             .child(text.into())
     }
 
-    fn date_cell(text: impl Into<gpui::SharedString>) -> Div {
-        div().w(px(122.)).flex_none().truncate().child(text.into())
+    fn date_cell(self, text: impl Into<gpui::SharedString>) -> Div {
+        div()
+            .w(px(self.widths.modified))
+            .flex_none()
+            .truncate()
+            .child(text.into())
     }
 
-    fn mode_cell(text: impl Into<gpui::SharedString>) -> Div {
-        div().w(px(79.)).flex_none().truncate().child(text.into())
+    fn mode_cell(self, text: impl Into<gpui::SharedString>) -> Div {
+        div()
+            .w(px(self.widths.permissions))
+            .flex_none()
+            .truncate()
+            .child(text.into())
     }
 }
 
@@ -1914,3 +2017,47 @@ mod keyboard_tests;
 #[cfg(test)]
 #[path = "pane_perf_tests.rs"]
 mod perf_tests;
+
+#[cfg(test)]
+mod column_tests {
+    use super::*;
+
+    #[test]
+    fn columns_hide_progressively_without_changing_saved_widths() {
+        let widths = ColumnWidths::default();
+        for (width, expected) in [
+            (200., (false, false, false)),
+            (250., (true, false, false)),
+            (400., (true, true, false)),
+            (500., (true, true, true)),
+        ] {
+            let columns = Columns::for_width(px(width), widths);
+            assert_eq!(
+                (columns.size, columns.modified, columns.permissions),
+                expected
+            );
+            assert_eq!(columns.widths, widths);
+        }
+        let wide = ColumnWidths {
+            size: 200.,
+            modified: 250.,
+            permissions: 200.,
+        };
+        let columns = Columns::for_width(px(500.), wide);
+        assert!(columns.size);
+        assert!(!columns.modified);
+        assert!(!columns.permissions);
+        assert_eq!(columns.widths, wide);
+        for w in 180..1100 {
+            let c = Columns::for_width(px(w as f32), wide);
+            let metadata = if c.size { wide.size + 8. } else { 0. }
+                + if c.modified { wide.modified + 8. } else { 0. }
+                + if c.permissions {
+                    wide.permissions + 8.
+                } else {
+                    0.
+                };
+            assert!(w as f32 - 54. - metadata >= 120.);
+        }
+    }
+}

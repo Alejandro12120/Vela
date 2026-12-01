@@ -279,3 +279,54 @@ async fn path_common_prefix_and_blur_preserve_navigation(cx: &mut TestAppContext
         assert!(pane.completion_task.is_none());
     });
 }
+
+#[gpui::test]
+async fn clicking_headers_sorts_cached_rows_and_toggles_only_that_pane(cx: &mut TestAppContext) {
+    use gpui::Modifiers;
+    use vela_core::settings::{FileSort, SortColumn};
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("z-small"), "1").unwrap();
+    fs::write(dir.path().join("a-large"), "1234").unwrap();
+    let (pane, cx) = open_pane(dir.path(), cx);
+    let size = cx.debug_bounds("Size").unwrap().center();
+    cx.simulate_click(size, Modifiers::none());
+    pane.read_with(cx, |pane, cx| {
+        assert_eq!(
+            pane.tree.sort,
+            FileSort {
+                column: SortColumn::Size,
+                descending: false
+            }
+        );
+        assert_eq!(pane.tree.rows[0].entry().unwrap().name, "z-small");
+        assert_eq!(
+            cx.global::<crate::file_layout::FileLayout>()
+                .settings
+                .left
+                .sort,
+            FileSort::default()
+        );
+    });
+    cx.simulate_click(size, Modifiers::none());
+    pane.read_with(cx, |pane, _| {
+        assert!(pane.tree.sort.descending);
+        assert_eq!(pane.tree.rows[0].entry().unwrap().name, "a-large");
+    });
+}
+
+#[gpui::test]
+async fn columns_follow_the_allocated_width_after_a_quiet_resize(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, cx) = open_pane(dir.path(), cx);
+    cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(700.)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("Permissions").is_some());
+    cx.simulate_resize(gpui::size(gpui::px(300.), gpui::px(700.)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("Size").is_some());
+    assert!(cx.debug_bounds("Modified").is_none());
+    assert!(cx.debug_bounds("Permissions").is_none());
+    cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(700.)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("Permissions").is_some());
+}

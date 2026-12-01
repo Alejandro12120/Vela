@@ -536,6 +536,30 @@ impl TerminalView {
         }
     }
 
+    /// Match the renderer, including imported colors and OSC background overrides.
+    /// Resolve against this frame's theme before the child view has rendered.
+    pub(crate) fn strip_colors(&self, theme: Theme) -> (gpui::Rgba, gpui::Rgba) {
+        let palette = terminal_palette(
+            self.color_source,
+            self.settings.has_palette(),
+            self.settings.palette,
+            theme.terminal,
+        );
+        let colors =
+            self.terminal
+                .as_ref()
+                .map_or((palette.background, palette.foreground), |terminal| {
+                    use alacritty_terminal::vte::ansi::{Color, NamedColor};
+                    let grid = terminal.grid.lock();
+                    let colors = grid.renderable_content().colors;
+                    (
+                        palette.color(Color::Named(NamedColor::Background), colors),
+                        palette.color(Color::Named(NamedColor::Foreground), colors),
+                    )
+                });
+        (theme.content(gpui::rgb(colors.0)), gpui::rgb(colors.1))
+    }
+
     #[cfg(test)]
     pub fn settings(&self) -> &ImportedConfig {
         &self.settings

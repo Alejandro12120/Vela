@@ -88,6 +88,38 @@ pub fn small_icon_button(
         .px(px(0.))
 }
 
+/// A borderless 18 px control for compact tab strips.
+pub fn tab_icon_button(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    name: IconName,
+    theme: Theme,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(gpui::Role::Button)
+        .aria_label(label)
+        .tab_index(0)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(18.))
+        .rounded(px(4.))
+        .text_color(theme.secondary_text)
+        .cursor_pointer()
+        .hover(move |style| style.bg(theme.text.opacity(0.10)).text_color(theme.text))
+        .active(move |style| style.bg(theme.text.opacity(0.16)))
+        .focus(move |style| style.bg(theme.selection))
+        .tooltip(move |_, cx| {
+            cx.new(|_| crate::context_menu::Tooltip(label.into()))
+                .into()
+        })
+        .on_click(on_click)
+        .child(icon(name).size(px(12.)).text_color(theme.secondary_text))
+}
+
 /// A 24 px icon-and-text button for dense settings rows.
 #[allow(dead_code)]
 pub fn small_icon_text_button(

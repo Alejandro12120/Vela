@@ -117,7 +117,7 @@ pub fn tab_icon_button(
                 .into()
         })
         .on_click(on_click)
-        .child(icon(name).size(px(12.)))
+        .child(icon(name).size(px(12.)).text_color(theme.secondary_text))
 }
 
 /// A 24 px icon-and-text button for dense settings rows.

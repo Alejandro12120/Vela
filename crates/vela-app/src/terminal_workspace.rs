@@ -227,6 +227,12 @@ impl Workspace {
             .track_scroll(&panes.terminal_scroll);
         for tab in &panes.terminals {
             let active = panes.terminal.as_ref() == Some(tab);
+            let (background, foreground) = tab.read(cx).strip_colors(theme);
+            let mut control_theme = theme;
+            if active {
+                control_theme.text = foreground;
+                control_theme.secondary_text = foreground;
+            }
             let server = id.to_owned();
             let selected = tab.clone();
             let close_server = id.to_owned();
@@ -247,14 +253,11 @@ impl Workspace {
                     .px_2()
                     .text_size(px(12.))
                     .text_color(if active {
-                        theme.text
+                        foreground
                     } else {
                         theme.secondary_text
                     })
-                    .when(active, |item| {
-                        item.bg(tab.read(cx).strip_background(theme))
-                            .rounded_t(px(6.))
-                    })
+                    .when(active, |item| item.bg(background).rounded_t(px(6.)))
                     .when(!active, |tab| {
                         tab.bg(theme.chrome(theme.panel))
                             .border_b_1()
@@ -292,7 +295,7 @@ impl Workspace {
                             ("close-terminal", tab.entity_id()),
                             "Close Terminal",
                             IconName::Close,
-                            theme,
+                            control_theme,
                             cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.close_terminal(&close_server, &closed, window, cx);

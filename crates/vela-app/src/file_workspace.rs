@@ -160,6 +160,7 @@ pub struct Panes {
     pub next_terminal: usize,
     pub terminal_scroll: gpui::ScrollHandle,
     pub switched: Option<Instant>,
+    bounds: Rc<Cell<gpui::Bounds<Pixels>>>,
     local: Entity<Pane>,
     left_server: Option<(String, Entity<Pane>)>,
     remote: Entity<Pane>,
@@ -280,6 +281,7 @@ impl Panes {
             });
         }
         Self {
+            bounds: Rc::default(),
             view: SessionView::Files,
             terminal: None,
             terminals: Vec::new(),
@@ -382,15 +384,68 @@ impl Panes {
         }
     }
 
-    fn body(&self, theme: Theme) -> AnyElement {
+    fn body(&self, theme: Theme, cx: &App) -> AnyElement {
+        let ratio = cx
+            .global::<crate::file_layout::FileLayout>()
+            .settings
+            .effective_ratio(f32::from(self.bounds.get().size.width));
+        let bounds = self.bounds.clone();
         let files = || {
             div()
                 .size_full()
                 .flex()
                 .when(!theme.glassy, |body| body.bg(theme.panel))
-                .child(self.left().clone())
-                .child(div().w(px(1.)).flex_none().bg(theme.border))
-                .child(self.remote.clone())
+                .relative()
+                .child(
+                    gpui::canvas(
+                        {
+                            let bounds = bounds.clone();
+                            move |rect, _, cx| {
+                                if bounds.replace(rect) != rect {
+                                    cx.defer(|cx| cx.refresh_windows());
+                                }
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+                .child(
+                    div()
+                        .w(gpui::relative(ratio))
+                        .flex()
+                        .flex_col()
+                        .h_full()
+                        .flex_none()
+                        .min_w_0()
+                        .child(self.left().clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .h_full()
+                        .min_w_0()
+                        .child(self.remote.clone()),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(gpui::relative(ratio))
+                        .top_0()
+                        .bottom_0()
+                        .w(px(0.))
+                        .child(crate::file_layout::handle(
+                            "pane-divider",
+                            crate::file_layout::Target::Split,
+                            bounds.clone(),
+                            theme,
+                            cx,
+                        )),
+                )
+                .child(crate::file_layout::pointer())
         };
         let terminal = || {
             div()
@@ -431,8 +486,10 @@ impl Panes {
         body.into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn render(
         &self,
+        cx: &App,
         server: &Server,
         controls: (
             impl IntoElement,
@@ -521,7 +578,7 @@ impl Panes {
                     .child(actions),
             )
             .children(tab_strip)
-            .child(self.body(theme))
+            .child(self.body(theme, cx))
             .child(edit_status)
             .child(self.transfers.clone())
     }

@@ -7,7 +7,10 @@ use std::{
 };
 
 use gpui::SharedString;
-use vela_core::Entry;
+use vela_core::{
+    Entry,
+    settings::{FileSort, SortColumn},
+};
 
 use crate::file_metadata::{self, Modified};
 
@@ -16,6 +19,7 @@ pub type PathSet = HashSet<Arc<Path>>;
 pub type Child = Arc<ChildNode>;
 
 pub struct ChildNode {
+    lowercase: Option<String>,
     pub path: Arc<Path>,
     pub entry: Entry,
     pub display_name: SharedString,
@@ -70,6 +74,7 @@ pub enum Selection {
 }
 
 pub struct Tree {
+    pub sort: FileSort,
     pub root: PathBuf,
     pub rows: Vec<Row>,
     pub show_hidden: bool,
@@ -87,6 +92,7 @@ pub struct Tree {
 impl Tree {
     pub fn new(root: PathBuf, show_hidden: bool, expanded: PathSet) -> Self {
         Self {
+            sort: FileSort::default(),
             root,
             rows: Vec::new(),
             show_hidden,
@@ -100,6 +106,19 @@ impl Tree {
             directories: HashMap::new(),
             count: 0,
         }
+    }
+
+    pub fn set_sort(&mut self, sort: FileSort) {
+        if self.sort == sort {
+            return;
+        }
+        self.sort = sort;
+        for children in self.directories.values_mut() {
+            if let Children::Loaded(children) = children {
+                sort_children(children, sort);
+            }
+        }
+        self.rebuild();
     }
 
     pub fn begin(&mut self, path: Arc<Path>) {
@@ -116,7 +135,10 @@ impl Tree {
         self.directories.insert(
             path,
             match result {
-                Ok(entries) => Children::Loaded(entries),
+                Ok(mut entries) => {
+                    sort_children(&mut entries, self.sort);
+                    Children::Loaded(entries)
+                }
                 Err(error) => Children::Error(error.into()),
             },
         );
@@ -434,32 +456,11 @@ fn flatten(
 
 // Prepare the entries off the UI thread. Keep filesystem names intact in paths.
 pub fn prepare(path: &Path, entries: Vec<Entry>) -> Vec<Child> {
-    let mut named: Vec<_> = entries.into_iter()
+    entries.into_iter()
         .filter(|entry| matches!(Path::new(&entry.name).components().next(), Some(Component::Normal(name)) if name == entry.name))
         .map(|entry| {
-            let lowercase = (!entry.name.as_encoded_bytes().is_ascii())
-                .then(|| entry.name.to_string_lossy().to_lowercase());
-            (lowercase, entry)
-        })
-        .collect();
-    named.sort_unstable_by(|(a, aa), (b, bb)| {
-        bb.is_directory()
-            .cmp(&aa.is_directory())
-            .then_with(|| {
-                let a = a
-                    .as_deref()
-                    .map_or(aa.name.as_encoded_bytes(), str::as_bytes);
-                let b = b
-                    .as_deref()
-                    .map_or(bb.name.as_encoded_bytes(), str::as_bytes);
-                natural_cmp(a, b)
-            })
-            .then_with(|| aa.name.cmp(&bb.name))
-    });
-    named
-        .into_iter()
-        .map(|(_, entry)| {
             Arc::new(ChildNode {
+                lowercase: (!entry.name.as_encoded_bytes().is_ascii() || entry.name.as_encoded_bytes().iter().any(u8::is_ascii_uppercase)).then(|| entry.name.to_string_lossy().to_lowercase()),
                 path: path.join(&entry.name).into(),
                 display_name: entry.name.to_string_lossy().into_owned().into(),
                 size_text: file_metadata::size(&entry).into(),
@@ -468,8 +469,44 @@ pub fn prepare(path: &Path, entries: Vec<Entry>) -> Vec<Child> {
                 mtime_parts: entry.mtime.and_then(Modified::new),
                 entry,
             })
-        })
-        .collect()
+        }).collect()
+}
+
+fn sort_children(children: &mut [Child], sort: FileSort) {
+    children.sort_unstable_by(|a, b| {
+        b.entry
+            .is_directory()
+            .cmp(&a.entry.is_directory())
+            .then_with(|| {
+                let name = || {
+                    natural_cmp(
+                        a.lowercase
+                            .as_deref()
+                            .map_or(a.entry.name.as_encoded_bytes(), str::as_bytes),
+                        b.lowercase
+                            .as_deref()
+                            .map_or(b.entry.name.as_encoded_bytes(), str::as_bytes),
+                    )
+                    .then_with(|| a.entry.name.cmp(&b.entry.name))
+                };
+                let order = match sort.column {
+                    SortColumn::Name => name(),
+                    SortColumn::Size => a.entry.size.cmp(&b.entry.size),
+                    SortColumn::Modified => a.entry.mtime.cmp(&b.entry.mtime),
+                    SortColumn::Permissions => a
+                        .entry
+                        .mode
+                        .map(|m| m & 0o7777)
+                        .cmp(&b.entry.mode.map(|m| m & 0o7777)),
+                };
+                let order = if sort.descending {
+                    order.reverse()
+                } else {
+                    order
+                };
+                order.then_with(name)
+            })
+    });
 }
 
 fn natural_cmp(mut a: &[u8], mut b: &[u8]) -> Ordering {
@@ -490,7 +527,7 @@ fn natural_cmp(mut a: &[u8], mut b: &[u8]) -> Ordering {
                 .then_with(|| digits_a.len().cmp(&digits_b.len()))
         } else {
             (a, b) = (&a[1..], &b[1..]);
-            x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase())
+            x.cmp(&y)
         };
         if order != Ordering::Equal {
             return order;
@@ -580,6 +617,120 @@ mod tests {
             .iter()
             .filter_map(|row| Some((row.entry()?.name.to_str()?, row.depth)))
             .collect()
+    }
+
+    #[test]
+    fn all_columns_resort_cached_and_new_subtrees_with_directories_first() {
+        for column in [
+            SortColumn::Name,
+            SortColumn::Size,
+            SortColumn::Modified,
+            SortColumn::Permissions,
+        ] {
+            for descending in [false, true] {
+                let entries = || {
+                    let mut low = entry("a2", File);
+                    low.size = Some(2);
+                    low.mtime = Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(2));
+                    low.mode = Some(0o100600);
+                    let mut high = entry("a10", File);
+                    high.size = Some(10);
+                    high.mtime = Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(10));
+                    high.mode = Some(0o100755);
+                    vec![high, entry("z", Directory), low, entry("b", Directory)]
+                };
+                let mut tree = tree(entries());
+                tree.set_expanded(path("b"), true);
+                tree.finish(
+                    path("b"),
+                    Ok(prepare(
+                        &path("b"),
+                        entries()
+                            .into_iter()
+                            .filter(|e| !e.is_directory())
+                            .collect(),
+                    )),
+                );
+                let before = tree.version;
+                tree.set_sort(FileSort { column, descending });
+                if column != SortColumn::Name || descending {
+                    assert!(tree.version > before);
+                }
+                let expected = if descending && column == SortColumn::Name {
+                    vec![
+                        ("z", 0),
+                        ("b", 0),
+                        ("a10", 1),
+                        ("a2", 1),
+                        ("a10", 0),
+                        ("a2", 0),
+                    ]
+                } else if descending {
+                    vec![
+                        ("b", 0),
+                        ("a10", 1),
+                        ("a2", 1),
+                        ("z", 0),
+                        ("a10", 0),
+                        ("a2", 0),
+                    ]
+                } else {
+                    vec![
+                        ("b", 0),
+                        ("a2", 1),
+                        ("a10", 1),
+                        ("z", 0),
+                        ("a2", 0),
+                        ("a10", 0),
+                    ]
+                };
+                assert_eq!(names(&tree), expected, "{column:?} {descending}");
+                tree.finish(
+                    path("b"),
+                    Ok(prepare(
+                        &path("b"),
+                        entries()
+                            .into_iter()
+                            .filter(|e| !e.is_directory())
+                            .rev()
+                            .collect(),
+                    )),
+                );
+                assert_eq!(names(&tree), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn metadata_missing_values_and_ties_use_natural_then_exact_names() {
+        for column in [
+            SortColumn::Size,
+            SortColumn::Modified,
+            SortColumn::Permissions,
+        ] {
+            for descending in [false, true] {
+                let mut known = entry("known", File);
+                known.size = Some(0);
+                known.mtime = Some(std::time::UNIX_EPOCH);
+                known.mode = Some(0o100000);
+                let mut tree = tree(vec![
+                    known,
+                    entry("é2", File),
+                    entry("É2", File),
+                    entry("a10", File),
+                    entry("A2", File),
+                    entry("a2", File),
+                ]);
+                tree.set_sort(FileSort { column, descending });
+                let mut expected = vec![("A2", 0), ("a2", 0), ("a10", 0), ("É2", 0), ("é2", 0)];
+                if descending {
+                    expected.insert(0, ("known", 0));
+                } else {
+                    expected.push(("known", 0));
+                }
+                assert_eq!(names(&tree), expected);
+            }
+        }
     }
 
     #[test]

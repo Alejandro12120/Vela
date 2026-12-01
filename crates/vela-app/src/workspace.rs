@@ -297,6 +297,27 @@ impl Workspace {
         let preloaded = loaded.is_some();
         let (settings, settings_error) =
             loaded.map_or_else(|| (Settings::default(), None), |loaded| loaded.install(cx));
+        cx.set_global(crate::file_layout::FileLayout {
+            settings: settings.files,
+            ..Default::default()
+        });
+        let mut last_commit = 0;
+        cx.observe_global::<crate::file_layout::FileLayout>(move |_, cx| {
+            let layout = cx.global::<crate::file_layout::FileLayout>();
+            if layout.commit == last_commit {
+                return;
+            }
+            last_commit = layout.commit;
+            cx.spawn(async move |this, cx| {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    let mut next = this.settings.clone();
+                    next.files = cx.global::<crate::file_layout::FileLayout>().settings;
+                    this.save_settings(next, window, cx);
+                });
+            })
+            .detach();
+        })
+        .detach();
         font_size::apply_saved(settings.terminal_font_size, cx);
         copy_on_select::set(settings.terminal_copy_on_select, cx);
         cx.observe_global::<font_size::FontSize>(|this, cx| {
@@ -362,6 +383,7 @@ impl Workspace {
                         this.load_edits(index, window, cx);
                         if let Some(loaded) = loaded {
                             (this.settings, this.settings_error) = loaded.install(cx);
+                            cx.global_mut::<crate::file_layout::FileLayout>().settings = this.settings.files;
                             font_size::apply_saved(this.settings.terminal_font_size, cx);
                             copy_on_select::set(this.settings.terminal_copy_on_select, cx);
                         }
@@ -2273,6 +2295,7 @@ impl Workspace {
             );
             let tab_strip = self.terminal_strip(&id, theme, cx);
             return panes.render(
+                cx,
                 server,
                 (
                     self.sidebar_button(theme, cx),

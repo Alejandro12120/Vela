@@ -132,4 +132,6 @@ Build natively with the MSVC toolchain from `rust-toolchain.toml`, with a task-o
 
 Windows includes the MCP server, CLI, harness registration and Agents UI. IPC uses `\\.\pipe\vela-mcp-<sid>` with a protected user-only DACL and mutual process SID verification. Exec and exclusive rename start a separate `ssh.exe` with cached-only askpass, strict host checking and no forwarding; an empty or rejected cache fails without a prompt. Harness paths start at `%USERPROFILE%`, and binary discovery respects `PATHEXT`. Native Windows end-to-end verification remains pending; Linux cross-checks cannot verify named-pipe runtime behavior.
 
+Files panes have a draggable split and metadata column widths, plus per-pane header sorting. These preferences persist under `[files]` in settings.toml. See [Files layout and sorting](docs/FILES.md) for defaults, clamps and ordering.
+
 Dragging within a file pane moves items. Dragging into the opposite pane copies through the transfer queue.

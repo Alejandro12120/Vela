@@ -2791,6 +2791,8 @@ mod tests {
             while !flag.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        // BSD sockets inherit O_NONBLOCK from the listener on accept.
+                        stream.set_nonblocking(false).unwrap();
                         let mut request = [0u8; 5];
                         stream.read_exact(&mut request).unwrap();
                         let answer = [12u8, 0, 0, 0, 0];

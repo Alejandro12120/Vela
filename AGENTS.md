@@ -88,6 +88,7 @@ Use an isolated configuration directory for development runs. The `dev` Cargo fe
 - `VELA_DEV_PASTE=remote` runs the remote paste action after autoconnect.
 - `VELA_DEV_STAGING_ROOT=<absolute path>` isolates the Finder staging cache for development.
 - `VELA_DEV_DROP_HIGHLIGHT=1` previews an external drag over the remote root without submitting a drop.
+- `VELA_DEV_MARQUEE=<local|remote>:<from relative path>:<to relative path>` shows a frozen selection box over the named rows after listing, for local or remote captures.
 - `VELA_DEV_FILE_DRAG=<local|remote>:<source relative to the pane root>:<hover relative path or "." for root>` previews the internal drop target after listing, with no drag chip or spring-loading. For local previews, `VELA_DEV_EXPAND` also opens the named folders in the local tree.
 - `VELA_DEV_FILE_STATE=<local|remote>:<delete|rename|menu>` selects the first entry and opens the given state for visual checks. The delete trigger only opens the confirmation.
 - `VELA_DEV_EDIT=<absolute remote path>` opens a remote edit after autoconnect.

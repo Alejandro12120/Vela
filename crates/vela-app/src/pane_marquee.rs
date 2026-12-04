@@ -2,6 +2,7 @@ use super::*;
 use gpui::{MouseMoveEvent, MouseUpEvent, Point, point};
 
 pub(super) struct Marquee {
+    frozen_end: Option<Point<Pixels>>,
     start: Point<Pixels>,   // content coordinates; remains fixed while scrolling
     pointer: Point<Pixels>, // window coordinates
     base: PathSet,
@@ -32,6 +33,7 @@ impl Pane {
         self.suppress_click = false;
         self.list_focus.focus(window, cx);
         self.marquee = Some(Marquee {
+            frozen_end: None,
             start: self.content_point(event.position),
             pointer: event.position,
             base: self.tree.selected.clone(),
@@ -54,6 +56,9 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.marquee_preview && event.pressed_button != Some(MouseButton::Left) {
+            return;
+        }
         let content = self.content_point(event.position);
         let Some(m) = self.marquee.as_mut() else {
             return;
@@ -75,7 +80,9 @@ impl Pane {
         let Some(m) = self.marquee.as_ref() else {
             return;
         };
-        let end = self.content_point(m.pointer);
+        let end = m
+            .frozen_end
+            .unwrap_or_else(|| self.content_point(m.pointer));
         let height = ROW_HEIGHT * self.tree.rows.len();
         let edges = if self.tree.rows.is_empty()
             || m.start.y.min(end.y) >= height
@@ -153,7 +160,9 @@ impl Pane {
 
     pub(super) fn marquee_overlay(&self, theme: Theme) -> Option<Div> {
         let m = self.marquee.as_ref().filter(|m| m.active)?;
-        let end = self.content_point(m.pointer);
+        let end = m
+            .frozen_end
+            .unwrap_or_else(|| self.content_point(m.pointer));
         let offset = self.scroll.0.borrow().base_handle.offset().y;
         Some(
             div()
@@ -190,7 +199,8 @@ impl Pane {
             .select_rows(Some((a, b)), &PathSet::new(), Selection::Single);
         let bounds = self.marquee_bounds.get();
         self.marquee = Some(Marquee {
-            start: point(px(100.), ROW_HEIGHT * a),
+            frozen_end: Some(point(px(190.), ROW_HEIGHT * (a.max(b) + 1) - px(1.))),
+            start: point(px(100.), ROW_HEIGHT * a.min(b)),
             pointer: point(
                 bounds.left() + px(190.),
                 bounds.top() + ROW_HEIGHT * (b + 1) - px(1.),

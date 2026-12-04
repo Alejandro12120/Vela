@@ -295,6 +295,49 @@ impl Tree {
         self.selected_paths.take();
     }
 
+    /// Select entry rows between directed edges, retaining a fixed gesture base.
+    /// Visits visible model rows, including those outside the virtualized viewport.
+    pub fn select_rows(
+        &mut self,
+        edges: Option<(usize, usize)>,
+        base: &PathSet,
+        mode: Selection,
+    ) -> bool {
+        let range = edges.map(|(a, b)| a.min(b)..=a.max(b));
+        let mut changed = false;
+        for (index, row) in self.rows.iter().enumerate() {
+            if row.entry().is_none() {
+                continue;
+            }
+            let hit = range.as_ref().is_some_and(|range| range.contains(&index));
+            let selected = match mode {
+                Selection::Single => hit,
+                Selection::Range => hit || base.contains(row.path()),
+                Selection::Toggle => hit ^ base.contains(row.path()),
+            };
+            if selected {
+                changed |= self.selected.insert(row.path().clone());
+            } else {
+                changed |= self.selected.remove(row.path());
+            }
+        }
+        if let Some((a, b)) = edges {
+            let indices = a.min(b)..=a.max(b).min(self.rows.len().saturating_sub(1));
+            let mut entries =
+                indices.filter(|&i| self.rows.get(i).is_some_and(|r| r.entry().is_some()));
+            let first = entries.next();
+            let last = entries.next_back().or(first);
+            let (start, end) = if a <= b { (first, last) } else { (last, first) };
+            self.anchor = start.map(|i| self.rows[i].path().clone());
+            self.cursor_index = end;
+            self.cursor = end.map(|i| self.rows[i].path().clone());
+        }
+        if changed {
+            self.selected_paths.take();
+        }
+        changed
+    }
+
     pub fn step(&mut self, down: bool, mode: Selection) {
         let next = if down {
             let start = self.cursor_index.map_or(0, |cursor| cursor + 1);
@@ -787,6 +830,40 @@ mod tests {
             names(&tree),
             vec![("a", 0), ("b", 1), ("g", 2), ("f", 1), ("z", 0)]
         );
+    }
+
+    #[test]
+    fn marquee_modes_directed_edges_and_status_rows() {
+        let mut tree = tree(vec![
+            entry("a", Directory),
+            entry("b", File),
+            entry("c", File),
+            entry("d", File),
+        ]);
+        tree.set_expanded(path("a"), true);
+        tree.claim_loads(); // index 1 is Loading
+        let base = PathSet::from([path("a"), path("d")]);
+        assert!(tree.select_rows(Some((3, 1)), &base, Selection::Single));
+        assert_eq!(tree.selected, PathSet::from([path("b"), path("c")]));
+        assert_eq!(tree.anchor, Some(path("c")));
+        assert_eq!(tree.cursor_index(), Some(2));
+        assert!(!tree.select_rows(Some((3, 1)), &base, Selection::Single));
+        tree.select_rows(Some((0, 2)), &base, Selection::Range);
+        assert_eq!(
+            tree.selected,
+            PathSet::from([path("a"), path("b"), path("d")])
+        );
+        tree.select_rows(Some((0, 2)), &base, Selection::Toggle);
+        assert_eq!(tree.selected, PathSet::from([path("b"), path("d")]));
+        assert_eq!(tree.anchor, Some(path("a")));
+        assert_eq!(tree.cursor_index(), Some(2));
+        tree.select_rows(None, &base, Selection::Range);
+        assert_eq!(tree.selected, base);
+        tree.select_rows(None, &base, Selection::Single);
+        assert!(tree.selected_paths().is_empty());
+        tree.select_rows(Some((1, 1)), &base, Selection::Single);
+        assert!(tree.selected.is_empty());
+        assert_eq!(tree.cursor_index(), None);
     }
 
     #[test]

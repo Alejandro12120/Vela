@@ -330,3 +330,132 @@ async fn columns_follow_the_allocated_width_after_a_quiet_resize(cx: &mut TestAp
     cx.run_until_parked();
     assert!(cx.debug_bounds("Permissions").is_some());
 }
+
+#[gpui::test]
+async fn marquee_threshold_scroll_cancel_and_empty_click(cx: &mut TestAppContext) {
+    use crate::tree::Selection;
+    use gpui::{Modifiers, MouseDownEvent, MouseMoveEvent, MouseUpEvent, point, px};
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..60 {
+        fs::write(dir.path().join(format!("{i:03}.txt")), "").unwrap();
+    }
+    let (pane, cx) = open_pane(dir.path(), cx);
+    pane.update_in(cx, |pane, window, cx| {
+        assert_eq!(
+            Modifiers {
+                control: true,
+                ..Default::default()
+            }
+            .secondary(cx),
+            !cfg!(target_os = "macos")
+        );
+        pane.tree.select(0, Selection::Single);
+        let bounds = pane.marquee_bounds.get();
+        let start = point(bounds.left() + px(200.), bounds.top() + px(4.));
+        let down = MouseDownEvent {
+            position: start,
+            ..Default::default()
+        };
+        pane.begin_marquee(&down, window, cx);
+        pane.move_marquee(
+            &MouseMoveEvent {
+                position: start + point(px(2.), px(1.)),
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+        assert!(!pane.suppress_click);
+        pane.end_marquee(&MouseUpEvent::default(), window, cx);
+        assert_eq!(pane.tree.selected.len(), 1);
+        pane.scroll
+            .0
+            .borrow()
+            .base_handle
+            .set_offset(point(px(0.), px(-250.)));
+        pane.begin_marquee(&down, window, cx);
+        pane.move_marquee(
+            &MouseMoveEvent {
+                position: start + point(px(20.), px(50.)),
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+        assert!(pane.suppress_click);
+        assert_eq!(pane.tree.selected.len(), 3);
+        assert!(
+            pane.tree
+                .selected
+                .contains(dir.path().join("010.txt").as_path())
+        );
+        pane.cancel_marquee(cx);
+        assert_eq!(pane.tree.selected.len(), 1);
+        assert!(
+            pane.tree
+                .selected
+                .contains(dir.path().join("000.txt").as_path())
+        );
+        pane.scroll
+            .0
+            .borrow()
+            .base_handle
+            .set_offset(point(px(0.), px(0.)));
+        pane.begin_marquee(
+            &MouseDownEvent {
+                position: point(start.x, bounds.top() + px(2000.)),
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+        pane.end_marquee(&MouseUpEvent::default(), window, cx);
+        assert!(pane.tree.selected.is_empty());
+    });
+}
+
+#[gpui::test]
+async fn row_click_modifiers_and_marquee_release_suppression(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..8 {
+        fs::write(dir.path().join(format!("{i:03}.txt")), "").unwrap();
+    }
+    let (pane, cx) = open_pane(dir.path(), cx);
+    let bounds = pane.read_with(cx, |p, _| p.marquee_bounds.get());
+    let first = point(bounds.left() + px(190.), bounds.top() + px(12.));
+    let second = first + point(px(0.), px(25.));
+    cx.simulate_click(first, Modifiers::none());
+    cx.simulate_click(
+        second,
+        Modifiers {
+            control: !cfg!(target_os = "macos"),
+            platform: cfg!(target_os = "macos"),
+            ..Default::default()
+        },
+    );
+    assert_eq!(pane.read_with(cx, |p, _| p.tree.selected.len()), 2);
+    cx.simulate_click(
+        second,
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    cx.simulate_mouse_down(first, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(
+        first + point(px(10.), px(50.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.simulate_mouse_up(
+        first + point(px(10.), px(50.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    assert_eq!(pane.read_with(cx, |p, _| p.tree.selected.len()), 3);
+    cx.simulate_click(first, Modifiers::none());
+    assert_eq!(pane.read_with(cx, |p, _| p.tree.selected.len()), 1);
+    cx.simulate_click(first + point(px(0.), px(300.)), Modifiers::none());
+    assert!(pane.read_with(cx, |p, _| p.tree.selected.is_empty()));
+}

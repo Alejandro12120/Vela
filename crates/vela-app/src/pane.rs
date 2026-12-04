@@ -34,6 +34,9 @@ mod operations;
 #[path = "path_completion.rs"]
 mod completion;
 
+#[path = "pane_marquee.rs"]
+mod marquee;
+
 #[path = "finder.rs"]
 pub mod finder;
 
@@ -76,7 +79,8 @@ actions!(
         CancelRename,
         NewFolder,
         DeleteFiles,
-        DismissFileMenu
+        DismissFileMenu,
+        CancelMarquee
     ]
 );
 
@@ -102,6 +106,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("f5", CopyOther, Some("FileList")),
         KeyBinding::new("enter", StartRename, Some("FileList")),
         KeyBinding::new("enter", CommitRename, Some("FileRename > TextInput")),
+        KeyBinding::new("escape", CancelMarquee, Some("FileList")),
         KeyBinding::new("escape", CancelRename, Some("FileRename > TextInput")),
         KeyBinding::new("escape", DismissFileMenu, Some("FilePane")),
         crate::keybindings::binding(cx, "secondary-shift-n", NewFolder, Some("FileList")),
@@ -299,6 +304,10 @@ pub struct RunRemote {
 impl gpui::EventEmitter<RunRemote> for Pane {}
 
 pub struct Pane {
+    marquee: Option<marquee::Marquee>,
+    suppress_click: bool,
+    marquee_bounds: Rc<Cell<gpui::Bounds<Pixels>>>,
+    marquee_preview: bool,
     source: Source,
     server_name: Option<String>,
     left_picker: Option<Entity<crate::left_pane::LeftPicker>>,
@@ -387,6 +396,10 @@ impl Pane {
             completion_composing: false,
             completion_query: None,
             completion_cache: HashMap::new(),
+            marquee: None,
+            suppress_click: false,
+            marquee_bounds: Rc::default(),
+            marquee_preview: false,
             completion_names: Vec::new(),
             completion_highlight: None,
             completion_generation: 0,
@@ -543,6 +556,7 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.marquee = None;
         self.close_completion(true);
         if path == self.tree.root {
             // An explicit return to the current location supersedes a pending move.
@@ -1302,16 +1316,38 @@ impl Pane {
                     .overflow_hidden()
                     .pl(offset)
                     .child(disclosure)
-                    .child(icon(file_icon).text_color(theme.secondary_text))
                     .child(
                         div()
-                            .ml_1()
-                            .min_w_0()
-                            .flex_1()
-                            .when_some(editing, |cell, edit| {
-                                cell.key_context("FileRename").child(edit.input.clone())
-                            })
-                            .when(editing.is_none(), |cell| cell.truncate().child(name)),
+                            .id("name-handle")
+                            .flex()
+                            .items_center()
+                            .min_w(px(64.))
+                            .max_w_full()
+                            .when(editing.is_some(), |cell| cell.flex_1())
+                            .h_full()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.suppress_click = false;
+                                    this.marquee = None;
+                                    cx.stop_propagation();
+                                }),
+                            )
+                            .child(icon(file_icon).text_color(theme.secondary_text))
+                            .child(
+                                div()
+                                    .ml_1()
+                                    .min_w_0()
+                                    .when_some(editing, |cell, edit| {
+                                        cell.flex_1()
+                                            .key_context("FileRename")
+                                            .child(edit.input.clone())
+                                    })
+                                    .when(editing.is_none(), |cell| cell.truncate().child(name)),
+                            )
+                            .when_some(drag, |element, drag| {
+                                self.wire_finder_drag(element, drag, cx)
+                            }),
                     ),
             )
             .when(editing.is_none(), |element| {
@@ -1335,11 +1371,14 @@ impl Pane {
             )
             .when(editing.is_none(), |element| {
                 element.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    if this.suppress_click {
+                        return;
+                    }
                     this.list_focus.focus(window, cx);
                     let modifiers = event.modifiers();
                     let mode = if modifiers.shift {
                         Selection::Range
-                    } else if modifiers.platform {
+                    } else if modifiers.secondary(cx) {
                         Selection::Toggle
                     } else {
                         Selection::Single
@@ -1363,9 +1402,6 @@ impl Pane {
                     }
                     cx.notify();
                 }))
-            })
-            .when_some(drag, |element, drag| {
-                self.wire_finder_drag(element, drag, cx)
             });
         if expandable {
             self.external_drop_zone(element, Some(row.path().clone()), theme, cx)
@@ -1572,6 +1608,8 @@ impl Render for Pane {
             }))
         });
 
+        self.preview_marquee();
+        let marquee_bounds = self.marquee_bounds.clone();
         let selected = self.tree.selected.len();
         let empty = self.tree.rows.is_empty();
         div()
@@ -1702,15 +1740,22 @@ impl Render for Pane {
                         .flex_col()
                         .relative()
                         .overflow_hidden()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, window, cx| {
-                                if !this.rename.as_ref().is_some_and(|edit| {
-                                    edit.input.focus_handle(cx).is_focused(window)
-                                }) {
-                                    this.list_focus.focus(window, cx);
-                                }
-                            }),
+                        .on_mouse_down(MouseButton::Left, cx.listener(Self::begin_marquee))
+                        .on_mouse_move(cx.listener(Self::move_marquee))
+                        .on_mouse_up(MouseButton::Left, cx.listener(Self::end_marquee))
+                        .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_marquee))
+                        .on_action(
+                            cx.listener(|this, _: &CancelMarquee, _, cx| this.cancel_marquee(cx)),
+                        )
+                        .child(
+                            gpui::canvas(
+                                move |bounds, _, _| {
+                                    marquee_bounds.set(bounds);
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
                         )
                         .on_mouse_down(
                             MouseButton::Right,
@@ -1774,6 +1819,7 @@ impl Render for Pane {
                         }))
                         .when(theme.glassy, |list| list.bg(theme.content(theme.panel)))
                         .child(list)
+                        .children(self.marquee_overlay(theme))
                         .on_drag_move(cx.listener(Self::drag_move))
                         .on_drop(cx.listener(Self::drop_files))
                         .when(empty, |list| {

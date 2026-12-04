@@ -459,3 +459,64 @@ async fn row_click_modifiers_and_marquee_release_suppression(cx: &mut TestAppCon
     cx.simulate_click(first + point(px(0.), px(300.)), Modifiers::none());
     assert!(pane.read_with(cx, |p, _| p.tree.selected.is_empty()));
 }
+
+#[gpui::test]
+async fn clicking_a_name_selects_the_row(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, point, px};
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..4 {
+        fs::write(dir.path().join(format!("{i:03}.txt")), "").unwrap();
+    }
+    let (pane, cx) = open_pane(dir.path(), cx);
+    let bounds = pane.read_with(cx, |p, _| p.marquee_bounds.get());
+    // The icon and name handle starts near the left edge of the row.
+    let name = point(bounds.left() + px(40.), bounds.top() + px(37.));
+    cx.simulate_click(name, Modifiers::none());
+    pane.read_with(cx, |p, _| {
+        assert_eq!(p.tree.selected.len(), 1);
+        assert!(
+            p.tree
+                .selected
+                .contains(dir.path().join("001.txt").as_path())
+        );
+        assert!(p.marquee.is_none());
+    });
+    cx.simulate_click(
+        name + point(px(0.), px(25.)),
+        Modifiers {
+            control: !cfg!(target_os = "macos"),
+            platform: cfg!(target_os = "macos"),
+            ..Default::default()
+        },
+    );
+    assert_eq!(pane.read_with(cx, |p, _| p.tree.selected.len()), 2);
+}
+
+#[gpui::test]
+async fn double_clicking_a_folder_name_opens_it(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, point, px};
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Documents");
+    fs::create_dir(&folder).unwrap();
+    let (pane, cx) = open_pane(dir.path(), cx);
+    let bounds = pane.read_with(cx, |p, _| p.marquee_bounds.get());
+    let name = point(bounds.left() + px(40.), bounds.top() + px(12.));
+    cx.simulate_click(name, Modifiers::none());
+    cx.simulate_event(MouseDownEvent {
+        position: name,
+        button: MouseButton::Left,
+        click_count: 2,
+        ..Default::default()
+    });
+    cx.simulate_event(MouseUpEvent {
+        position: name,
+        button: MouseButton::Left,
+        click_count: 2,
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    pane.read_with(cx, |p, _| {
+        assert_eq!(p.tree.root, folder);
+        assert!(p.marquee.is_none());
+    });
+}

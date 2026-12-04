@@ -27,11 +27,17 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.suppress_click = false;
+        let name_press = std::mem::take(&mut self.name_press);
         if self.rename.is_some() || self.menu.is_some() {
             return;
         }
-        self.suppress_click = false;
         self.list_focus.focus(window, cx);
+        if name_press {
+            // A press on an icon or name selects on click or starts a file drag.
+            self.marquee = None;
+            return;
+        }
         self.marquee = Some(Marquee {
             frozen_end: None,
             start: self.content_point(event.position),

@@ -306,6 +306,7 @@ impl gpui::EventEmitter<RunRemote> for Pane {}
 pub struct Pane {
     marquee: Option<marquee::Marquee>,
     suppress_click: bool,
+    name_press: bool,
     marquee_bounds: Rc<Cell<gpui::Bounds<Pixels>>>,
     marquee_preview: bool,
     source: Source,
@@ -398,6 +399,7 @@ impl Pane {
             completion_cache: HashMap::new(),
             marquee: None,
             suppress_click: false,
+            name_press: false,
             marquee_bounds: Rc::default(),
             marquee_preview: false,
             completion_names: Vec::new(),
@@ -1327,11 +1329,9 @@ impl Pane {
                             .h_full()
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.suppress_click = false;
-                                    this.marquee = None;
-                                    cx.stop_propagation();
-                                }),
+                                // Let the press reach the row's click handler, but keep
+                                // the list from starting a marquee for it.
+                                cx.listener(|this, _, _, _| this.name_press = true),
                             )
                             .child(icon(file_icon).text_color(theme.secondary_text))
                             .child(

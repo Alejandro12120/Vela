@@ -566,3 +566,80 @@ async fn clicking_a_disclosure_arrow_does_not_arm_a_marquee(cx: &mut TestAppCont
         assert!(pane.marquee.is_none());
     });
 }
+
+#[gpui::test]
+async fn pressing_blank_space_of_a_selected_row_does_not_start_a_box(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..6 {
+        fs::write(dir.path().join(format!("{i:03}.txt")), "").unwrap();
+    }
+    let (pane, cx) = open_pane(dir.path(), cx);
+    let bounds = pane.read_with(cx, |p, _| p.marquee_bounds.get());
+    // x = 190 is past the name, in the gap before the metadata columns.
+    let first = point(bounds.left() + px(190.), bounds.top() + px(12.));
+    let second = first + point(px(0.), px(25.));
+    cx.simulate_click(first, Modifiers::none());
+    cx.simulate_click(
+        second,
+        Modifiers {
+            control: !cfg!(target_os = "macos"),
+            platform: cfg!(target_os = "macos"),
+            ..Default::default()
+        },
+    );
+    assert_eq!(pane.read_with(cx, |p, _| p.tree.selected.len()), 2);
+
+    // Pressing and dragging from a selected row's blank space is a file drag
+    // (wired when the pane has operations), never a selection box.
+    let end = first + point(px(10.), px(75.));
+    cx.simulate_mouse_down(first, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+    pane.read_with(cx, |p, _| {
+        assert!(p.marquee.is_none());
+        assert_eq!(p.tree.selected.len(), 2);
+    });
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+    pane.read_with(cx, |p, _| {
+        assert!(p.marquee.is_none());
+        assert_eq!(p.tree.selected.len(), 2);
+        assert!(
+            p.tree
+                .selected
+                .contains(dir.path().join("000.txt").as_path())
+        );
+        assert!(
+            p.tree
+                .selected
+                .contains(dir.path().join("001.txt").as_path())
+        );
+    });
+
+    // The same blank space on an unselected row still starts a box.
+    let fourth = first + point(px(0.), px(75.));
+    cx.simulate_mouse_down(fourth, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(
+        fourth + point(px(10.), px(25.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    pane.read_with(cx, |p, _| {
+        assert!(p.marquee.is_some());
+        assert_eq!(p.tree.selected.len(), 2);
+        assert!(
+            p.tree
+                .selected
+                .contains(dir.path().join("003.txt").as_path())
+        );
+        assert!(
+            p.tree
+                .selected
+                .contains(dir.path().join("004.txt").as_path())
+        );
+    });
+    cx.simulate_mouse_up(
+        fourth + point(px(10.), px(25.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+}

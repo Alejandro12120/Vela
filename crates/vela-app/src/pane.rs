@@ -1284,6 +1284,15 @@ impl Pane {
         } else {
             None
         };
+        // A selected row drags the selection from anywhere on it, as in Finder.
+        // Unselected rows keep the drag on the icon and name, so their blank
+        // space can start a selection box.
+        let row_handle = selected && editing.is_none();
+        let (row_drag, name_drag) = if row_handle {
+            (drag, None)
+        } else {
+            (None, drag)
+        };
         let element = base
             .id(ElementId::Path(row.path().clone()))
             .role(Role::TreeItem)
@@ -1351,7 +1360,7 @@ impl Pane {
                                     })
                                     .when(editing.is_none(), |cell| cell.truncate().child(name)),
                             )
-                            .when_some(drag, |element, drag| {
+                            .when_some(name_drag, |element, drag| {
                                 self.wire_finder_drag(element, drag, cx)
                             }),
                     ),
@@ -1408,6 +1417,15 @@ impl Pane {
                     }
                     cx.notify();
                 }))
+            })
+            .when(row_handle, |element| {
+                element.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, _| this.name_press = true),
+                )
+            })
+            .when_some(row_drag, |element, drag| {
+                self.wire_finder_drag(element, drag, cx)
             });
         if expandable {
             self.external_drop_zone(element, Some(row.path().clone()), theme, cx)

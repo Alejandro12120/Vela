@@ -276,7 +276,7 @@ impl IpcServer {
         let parent = private_parent(&path, true)?;
         // Serializa bind, chmod y retirada de un socket huérfano entre instancias.
         // Usar el directorio evita introducir un segundo fichero persistente.
-        let directory = File::open(parent)?;
+        let directory = File::open(&parent)?;
         directory.try_lock().map_err(|error| match error {
             std::fs::TryLockError::WouldBlock => in_use(),
             std::fs::TryLockError::Error(error) => error,
@@ -296,9 +296,37 @@ impl IpcServer {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        let listener = UnixListener::bind(&path)?;
-        let socket = SocketFile::new(path.clone(), socket_metadata(&path)?);
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        // bind() creates the socket with umask permissions. Bind and chmod under a
+        // temporary name, then rename it into place, so a client never finds the
+        // socket at its real path before it is 0600. The directory lock above makes
+        // the fixed name safe; rename keeps the inode the listener is bound to.
+        let staging = parent.join(".bind");
+        if path.file_name() == Some(std::ffi::OsStr::new(".bind"))
+            || staging.as_os_str().len() >= 104
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid Unix socket path.",
+            ));
+        }
+        match socket_metadata(&staging) {
+            // A crash between bind and rename leaves only our own socket here.
+            Ok(_) => fs::remove_file(&staging)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        let listener = UnixListener::bind(&staging)?;
+        let placed = fs::set_permissions(&staging, fs::Permissions::from_mode(0o600))
+            .and_then(|()| socket_metadata(&staging))
+            .and_then(|metadata| fs::rename(&staging, &path).map(|()| metadata));
+        let metadata = match placed {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                let _ = fs::remove_file(&staging);
+                return Err(error);
+            }
+        };
+        let socket = SocketFile::new(path.clone(), metadata);
         Ok(Self { socket, listener })
     }
 
@@ -737,6 +765,52 @@ mod tests {
         assert_eq!(result.content[0].text, "\"peer\"");
         stop.send(()).unwrap();
         task.await.unwrap().unwrap();
+        assert!(!path.exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_socket_only_appears_at_its_path_once_it_is_private() {
+        let dir = private_dir();
+        let path = test_socket_path(dir.path());
+        for _ in 0..50 {
+            let watched = path.clone();
+            // Spin until the socket shows up and report the mode it had then.
+            let watcher = std::thread::spawn(move || {
+                loop {
+                    if let Ok(metadata) = fs::symlink_metadata(&watched) {
+                        return metadata.mode() & 0o7777;
+                    }
+                    std::hint::spin_loop();
+                }
+            });
+            let server = IpcServer::bind(path.clone()).await.unwrap();
+            assert_eq!(watcher.join().unwrap(), 0o600);
+            assert!(!dir.path().join(".bind").exists());
+            drop(server);
+            assert!(!path.exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn replaces_a_stale_staging_socket_but_keeps_other_files() {
+        let dir = private_dir();
+        let path = test_socket_path(dir.path());
+        let staging = dir.path().join(".bind");
+        let error = IpcServer::bind(staging.clone()).await.err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(!staging.exists());
+
+        drop(UnixListener::bind(&staging).unwrap());
+        let server = IpcServer::bind(path.clone()).await.unwrap();
+        assert!(!staging.exists());
+        drop(server);
+
+        fs::write(&staging, b"keep").unwrap();
+        let error = IpcServer::bind(path.clone()).await.err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read(&staging).unwrap(), b"keep");
         assert!(!path.exists());
     }
 

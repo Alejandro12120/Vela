@@ -99,24 +99,75 @@ fn metadata_entry(name: OsString, metadata: fs::Metadata) -> Entry {
     }
 }
 
-const TEXT_EXTENSIONS: &[&str] = &[
-    "sh", "bash", "zsh", "fish", "txt", "md", "markdown", "rst", "log", "csv", "tsv", "json",
-    "jsonc", "yaml", "yml", "toml", "ini", "cfg", "conf", "env", "xml", "html", "htm", "css",
-    "scss", "js", "mjs", "cjs", "ts", "tsx", "jsx", "py", "rb", "pl", "php", "go", "rs", "c", "h",
-    "cc", "cpp", "hpp", "java", "kt", "swift", "sql", "lua", "vim", "service", "socket", "timer",
-];
-
 const SNIFF_BYTES: usize = 8 * 1024;
 
 /// Whether the extension alone marks the file as text. Performs no I/O.
 pub fn has_text_extension(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            TEXT_EXTENSIONS
-                .iter()
-                .any(|known| known.eq_ignore_ascii_case(extension))
-        })
+    let Some(extension) = path.extension() else {
+        return false;
+    };
+    let bytes = extension.as_encoded_bytes();
+    if !(1..=8).contains(&bytes.len()) {
+        return false;
+    }
+    let mut lower = [0; 8];
+    for (out, byte) in lower.iter_mut().zip(bytes) {
+        *out = byte.to_ascii_lowercase();
+    }
+    matches!(
+        &lower[..bytes.len()],
+        b"sh"
+            | b"bash"
+            | b"zsh"
+            | b"fish"
+            | b"txt"
+            | b"md"
+            | b"markdown"
+            | b"rst"
+            | b"log"
+            | b"csv"
+            | b"tsv"
+            | b"json"
+            | b"jsonc"
+            | b"yaml"
+            | b"yml"
+            | b"toml"
+            | b"ini"
+            | b"cfg"
+            | b"conf"
+            | b"env"
+            | b"xml"
+            | b"html"
+            | b"htm"
+            | b"css"
+            | b"scss"
+            | b"js"
+            | b"mjs"
+            | b"cjs"
+            | b"ts"
+            | b"tsx"
+            | b"jsx"
+            | b"py"
+            | b"rb"
+            | b"pl"
+            | b"php"
+            | b"go"
+            | b"rs"
+            | b"c"
+            | b"h"
+            | b"cc"
+            | b"cpp"
+            | b"hpp"
+            | b"java"
+            | b"kt"
+            | b"swift"
+            | b"sql"
+            | b"lua"
+            | b"vim"
+            | b"service"
+            | b"socket"
+            | b"timer"
+    )
 }
 
 /// Whether a file is text that an editor should open. Known extensions answer

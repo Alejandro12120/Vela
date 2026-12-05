@@ -42,7 +42,7 @@ pub(crate) use pipeline::{read_staged, relay_file, write_file};
 pub(crate) const CHUNK_SIZE: usize = 64 * 1024;
 const BULK_CHUNK_SIZE: usize = 3 * CHUNK_SIZE;
 pub(crate) const PIPELINE_THRESHOLD: u64 = 512 * 1024;
-pub(crate) const METADATA_CONCURRENCY: usize = 32;
+pub(crate) const METADATA_CONCURRENCY: usize = 64;
 // Keep each batch bounded and collect results in input order.
 pub(crate) async fn join_batch<F: Future>(futures: impl IntoIterator<Item = F>) -> Vec<F::Output> {
     let mut pending: Vec<_> = futures

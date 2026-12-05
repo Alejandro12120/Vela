@@ -5,7 +5,7 @@ use std::{collections::HashMap, ops::Range};
 use alacritty_terminal::{
     index::{Column, Direction, Line, Point as CellPoint},
     term::cell::Flags,
-    vte::ansi::{CursorShape, NamedColor},
+    vte::ansi::{Color, CursorShape, NamedColor},
 };
 use gpui::{
     App, Bounds, ContentMask, Element, ElementId, ElementInputHandler, Entity, GlobalElementId,
@@ -161,6 +161,89 @@ pub(crate) fn benchmark_prepaint(cx: &mut gpui::TestAppContext) {
     });
 }
 
+#[cfg(test)]
+thread_local! {
+    static FULL_ROWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[gpui::test]
+fn trimmed_rows_match_full_cell_rendering(cx: &mut gpui::TestAppContext) {
+    use alacritty_terminal::{
+        index::Side,
+        selection::{Selection, SelectionType},
+    };
+    let (terminal, cx) = cx.add_window_view(|_, cx| {
+        let mut view = TerminalView::new(cx);
+        let terminal = super::Terminal::new(
+            &view.settings,
+            GridSize {
+                cols: 40,
+                rows: 8,
+                cell_width: 8,
+                cell_height: 16,
+            },
+        );
+        {
+            let mut grid = terminal.grid.lock();
+            for row in 0..7 {
+                let cell = &mut grid.grid_mut()[CellPoint::new(Line(row), Column(2))];
+                cell.c = 'x';
+                cell.flags = [
+                    Flags::empty(),
+                    Flags::UNDERLINE,
+                    Flags::INVERSE,
+                    Flags::DIM,
+                    Flags::BOLD,
+                    Flags::ITALIC,
+                    Flags::STRIKEOUT,
+                ][row as usize];
+            }
+            grid.grid_mut()[CellPoint::new(Line(1), Column(2))]
+                .set_underline_color(Some(Color::Named(NamedColor::Red)));
+            grid.grid_mut()[CellPoint::new(Line(2), Column(2))].push_zerowidth('\u{301}');
+            grid.grid_mut()[CellPoint::new(Line(3), Column(2))].c = '界';
+            grid.grid_mut()[CellPoint::new(Line(3), Column(2))].flags = Flags::WIDE_CHAR;
+            grid.grid_mut()[CellPoint::new(Line(3), Column(3))].flags = Flags::WIDE_CHAR_SPACER;
+            let mut selection = Selection::new(
+                SelectionType::Simple,
+                CellPoint::new(Line(4), Column(0)),
+                Side::Left,
+            );
+            selection.update(CellPoint::new(Line(5), Column(39)), Side::Right);
+            grid.selection = Some(selection);
+        }
+        view.terminal = Some(terminal);
+        view
+    });
+    cx.update(|window, cx| {
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(332.), px(140.)));
+        let mut surface = Surface(terminal);
+        FULL_ROWS.set(true);
+        let full = surface.prepaint(None, None, bounds, &mut (), window, cx);
+        FULL_ROWS.set(false);
+        let trimmed = surface.prepaint(None, None, bounds, &mut (), window, cx);
+        assert_eq!(full.backgrounds, trimmed.backgrounds);
+        assert_eq!(full.cursor, trimmed.cursor);
+        let runs = |frame: &Frame| {
+            frame
+                .runs
+                .iter()
+                .map(|run| {
+                    (
+                        run.key,
+                        frame.text_buf[run.text.clone()].to_owned(),
+                        run.col,
+                        run.row,
+                        run.columns,
+                        run.fixed,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(runs(&full) == runs(&trimmed));
+    });
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct StyleKey {
     fg: u32,
@@ -293,138 +376,181 @@ impl Element for Surface {
             let mut background_run: Option<(Option<u32>, usize, i32, usize)> = None;
             let mut text_run: Option<Run> = None;
 
-            for cell in content.display_iter {
-                let row = cell.point.line.0 + content.display_offset as i32;
-                let col = cell.point.column.0;
-                let flags = cell.cell.flags;
-                if flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
-                    continue;
-                }
-                let columns = if flags.contains(Flags::WIDE_CHAR) {
-                    2
-                } else {
-                    1
-                };
-                let mut fg = palette.color(cell.cell.fg, content.colors);
-                let mut bg = palette.color(cell.cell.bg, content.colors);
-                let mut explicit = !matches!(
-                    cell.cell.bg,
-                    alacritty_terminal::vte::ansi::Color::Named(NamedColor::Background)
-                );
-                if flags.contains(Flags::INVERSE) {
-                    std::mem::swap(&mut fg, &mut bg);
-                    explicit = true;
-                }
-                if flags.contains(Flags::DIM) {
-                    fg = dim(fg, bg);
-                }
-                if content.selection.is_some_and(|selection| {
-                    selection.contains(cell.point)
-                        || (columns == 2
-                            && selection.contains(CellPoint::new(cell.point.line, Column(col + 1))))
-                }) {
-                    explicit = true;
-                    (fg, bg) = (
-                        palette.selection_foreground.unwrap_or(
-                            if palette.selection_background.is_none() {
-                                bg
-                            } else {
-                                fg
-                            },
-                        ),
-                        palette.selection_background.unwrap_or(fg),
-                    );
-                }
-                if cell.point == cursor {
-                    let rect = geometry.rect(col, row, columns);
-                    view.ime_bounds = Some(rect);
-                    let cursor_color = content.colors[NamedColor::Cursor]
-                        .map(|rgb| u32::from_be_bytes([0, rgb.r, rgb.g, rgb.b]))
-                        .or(palette.cursor)
-                        .unwrap_or(fg);
-                    if shape == CursorShape::Block {
-                        fg = palette
-                            .cursor_text
-                            .filter(|_| palette.cursor.is_some())
-                            .unwrap_or(bg);
-                        explicit = true;
-                        bg = cursor_color;
-                    } else {
-                        frame.cursor = Some((shape, cursor_color, rect));
-                    }
-                }
-                let bg = (bg != background || (glassy && explicit)).then_some(bg);
-                match &mut background_run {
-                    Some((color, start, line, count))
-                        if *color == bg && *line == row && *start + *count == col =>
-                    {
-                        *count += columns
-                    }
-                    _ => {
-                        if let Some((Some(color), start, line, count)) =
-                            background_run.replace((bg, col, row, columns))
+            let default_fg = palette.color(Color::Named(NamedColor::Foreground), content.colors);
+            let has_selection = content.selection.is_some();
+            for row in 0..geometry.size.rows as i32 {
+                let line = Line(row - content.display_offset as i32);
+                let cells = &grid.grid()[line];
+                let row_has_selection = has_selection
+                    && content.selection.is_some_and(|selection| {
+                        selection.start.line <= line && line <= selection.end.line
+                    });
+                let row_has_cursor = cursor.line == line;
+                let mut end = geometry.size.cols as usize;
+                #[cfg(test)]
+                let full_rows = FULL_ROWS.get();
+                #[cfg(not(test))]
+                let full_rows = false;
+                if !full_rows && !row_has_selection && !row_has_cursor {
+                    while end > 0 {
+                        let cell = &cells[Column(end - 1)];
+                        if cell.c != ' '
+                            || !cell.flags.is_empty()
+                            || cell.extra.is_some()
+                            || !matches!(cell.bg, Color::Named(NamedColor::Background))
                         {
-                            frame
-                                .backgrounds
-                                .push((color, geometry.rect(start, line, count)));
+                            break;
+                        }
+                        end -= 1;
+                    }
+                }
+                for col in 0..end {
+                    let cell = &cells[Column(col)];
+                    let point = CellPoint::new(line, Column(col));
+                    let flags = cell.flags;
+                    if flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                        continue;
+                    }
+                    let columns = if flags.contains(Flags::WIDE_CHAR) {
+                        2
+                    } else {
+                        1
+                    };
+                    let plain = cell.flags.is_empty() && cell.extra.is_none();
+                    let mut fg = if matches!(cell.fg, Color::Named(NamedColor::Foreground)) {
+                        default_fg
+                    } else {
+                        palette.color(cell.fg, content.colors)
+                    };
+                    let mut bg = if matches!(cell.bg, Color::Named(NamedColor::Background)) {
+                        background
+                    } else {
+                        palette.color(cell.bg, content.colors)
+                    };
+                    let mut explicit = !matches!(
+                        cell.bg,
+                        alacritty_terminal::vte::ansi::Color::Named(NamedColor::Background)
+                    );
+                    if flags.contains(Flags::INVERSE) {
+                        std::mem::swap(&mut fg, &mut bg);
+                        explicit = true;
+                    }
+                    if flags.contains(Flags::DIM) {
+                        fg = dim(fg, bg);
+                    }
+                    if row_has_selection
+                        && content.selection.is_some_and(|selection| {
+                            selection.contains(point)
+                                || (columns == 2
+                                    && selection
+                                        .contains(CellPoint::new(point.line, Column(col + 1))))
+                        })
+                    {
+                        explicit = true;
+                        (fg, bg) = (
+                            palette.selection_foreground.unwrap_or(
+                                if palette.selection_background.is_none() {
+                                    bg
+                                } else {
+                                    fg
+                                },
+                            ),
+                            palette.selection_background.unwrap_or(fg),
+                        );
+                    }
+                    if row_has_cursor && point == cursor {
+                        let rect = geometry.rect(col, row, columns);
+                        view.ime_bounds = Some(rect);
+                        let cursor_color = content.colors[NamedColor::Cursor]
+                            .map(|rgb| u32::from_be_bytes([0, rgb.r, rgb.g, rgb.b]))
+                            .or(palette.cursor)
+                            .unwrap_or(fg);
+                        if shape == CursorShape::Block {
+                            fg = palette
+                                .cursor_text
+                                .filter(|_| palette.cursor.is_some())
+                                .unwrap_or(bg);
+                            explicit = true;
+                            bg = cursor_color;
+                        } else {
+                            frame.cursor = Some((shape, cursor_color, rect));
                         }
                     }
-                }
-                let decoration = flags & (Flags::ALL_UNDERLINES | Flags::STRIKEOUT);
-                if flags.contains(Flags::HIDDEN) {
-                    continue;
-                }
-                let key = StyleKey {
-                    fg,
-                    variant: usize::from(flags.contains(Flags::BOLD))
-                        | (usize::from(flags.contains(Flags::ITALIC)) << 1),
-                    decoration,
-                    underline: cell
-                        .cell
-                        .underline_color()
-                        .map(|color| palette.color(color, content.colors)),
-                };
-                let combining = cell.cell.zerowidth().unwrap_or_default();
-                let fixed = columns == 1 && combining.is_empty();
-                let character = if cell.cell.c.is_control() {
-                    ' '
-                } else {
-                    cell.cell.c
-                };
-                let blank = character == ' ' && combining.is_empty() && decoration.is_empty();
-                if let Some(run) = &mut text_run
-                    && fixed
-                    && run.fixed
-                    && run.key == key
-                    && run.row == row
-                    && run.col + run.columns + run.trailing_spaces == col
-                {
-                    if blank {
-                        run.trailing_spaces += 1;
-                    } else {
-                        frame
-                            .text_buf
-                            .extend(std::iter::repeat_n(' ', run.trailing_spaces));
-                        frame.text_buf.push(character);
-                        run.text.end = frame.text_buf.len();
-                        run.columns += run.trailing_spaces + 1;
-                        run.trailing_spaces = 0;
+                    let bg = (bg != background || (glassy && explicit)).then_some(bg);
+                    match &mut background_run {
+                        Some((color, start, line, count))
+                            if *color == bg && *line == row && *start + *count == col =>
+                        {
+                            *count += columns
+                        }
+                        _ => {
+                            if let Some((Some(color), start, line, count)) =
+                                background_run.replace((bg, col, row, columns))
+                            {
+                                frame
+                                    .backgrounds
+                                    .push((color, geometry.rect(start, line, count)));
+                            }
+                        }
                     }
-                } else {
-                    frame.runs.extend(text_run.take());
-                    if !blank {
-                        let start = frame.text_buf.len();
-                        frame.text_buf.push(character);
-                        frame.text_buf.extend(combining);
-                        text_run = Some(Run {
-                            key,
-                            text: start..frame.text_buf.len(),
-                            trailing_spaces: 0,
-                            col,
-                            row,
-                            columns,
-                            fixed,
-                        });
+                    let decoration = flags & (Flags::ALL_UNDERLINES | Flags::STRIKEOUT);
+                    if flags.contains(Flags::HIDDEN) {
+                        continue;
+                    }
+                    let key = StyleKey {
+                        fg,
+                        variant: usize::from(flags.contains(Flags::BOLD))
+                            | (usize::from(flags.contains(Flags::ITALIC)) << 1),
+                        decoration,
+                        underline: if plain {
+                            None
+                        } else {
+                            cell.underline_color()
+                                .map(|color| palette.color(color, content.colors))
+                        },
+                    };
+                    let combining = if plain {
+                        &[][..]
+                    } else {
+                        cell.zerowidth().unwrap_or_default()
+                    };
+                    let fixed = columns == 1 && combining.is_empty();
+                    let character = if cell.c.is_control() { ' ' } else { cell.c };
+                    let blank = character == ' ' && combining.is_empty() && decoration.is_empty();
+                    if let Some(run) = &mut text_run
+                        && fixed
+                        && run.fixed
+                        && run.key == key
+                        && run.row == row
+                        && run.col + run.columns + run.trailing_spaces == col
+                    {
+                        if blank {
+                            run.trailing_spaces += 1;
+                        } else {
+                            frame
+                                .text_buf
+                                .extend(std::iter::repeat_n(' ', run.trailing_spaces));
+                            frame.text_buf.push(character);
+                            run.text.end = frame.text_buf.len();
+                            run.columns += run.trailing_spaces + 1;
+                            run.trailing_spaces = 0;
+                        }
+                    } else {
+                        frame.runs.extend(text_run.take());
+                        if !blank {
+                            let start = frame.text_buf.len();
+                            frame.text_buf.push(character);
+                            frame.text_buf.extend(combining);
+                            text_run = Some(Run {
+                                key,
+                                text: start..frame.text_buf.len(),
+                                trailing_spaces: 0,
+                                col,
+                                row,
+                                columns,
+                                fixed,
+                            });
+                        }
                     }
                 }
             }

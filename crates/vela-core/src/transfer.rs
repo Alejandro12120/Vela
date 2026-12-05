@@ -17,7 +17,7 @@ use openssh_sftp_client::{
     error::SftpErrorKind,
     metadata::{MetaData, MetaDataBuilder},
 };
-use tokio::{fs, task::JoinSet};
+use tokio::{fs, io::AsyncSeekExt, task::JoinSet};
 
 use crate::{Entry, EntryKind, Error, Session, local, path::remote, sftp};
 
@@ -190,7 +190,8 @@ type PreparedBatch<'a> = VecDeque<(Result<PreparedFile<'a>, Error>, u64)>;
 const MAX_TREE_DEPTH: usize = 128;
 const MAX_PLAN_ENTRIES: usize = 250_000;
 const SMALL_FILE_LIMIT: u64 = 256 * 1024;
-const SMALL_FILE_WIDTH: usize = 4;
+const SMALL_FILE_WIDTH: usize = 32;
+const SMALL_BATCH_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
 enum PlanLimit {
@@ -825,8 +826,12 @@ impl Work {
             key(target),
             key(&partial_path(target, hidden)),
         )];
+        let mut batch_bytes = entry.size.unwrap_or(0);
         for (source, next, entry) in rest.iter().take(SMALL_FILE_WIDTH - 1) {
-            if !small_file(entry) || next.parent() != planned.parent() {
+            if !small_file(entry)
+                || next.parent() != planned.parent()
+                || batch_bytes.saturating_add(entry.size.unwrap_or(0)) > SMALL_BATCH_BYTES
+            {
                 break;
             }
             let next = parent.join(next.file_name().expect("planned child"));
@@ -837,17 +842,40 @@ impl Work {
             }) {
                 break;
             }
+            batch_bytes += entry.size.unwrap_or(0);
             batch.push((source, entry, next, next_key, part_key));
         }
         if batch.len() < 2 {
             return (None, VecDeque::new());
         }
-        let mut existing = sftp::join_batch(
-            batch
+        let mut existing = if matches!(to, Endpoint::Local) {
+            let paths: Vec<_> = batch
                 .iter()
-                .map(|(_, _, target, _, _)| self.existing(to, target)),
-        )
-        .await;
+                .map(|(_, _, target, _, _)| target.clone())
+                .collect();
+            match tokio::task::spawn_blocking(move || {
+                paths
+                    .into_iter()
+                    .map(|path| match std::fs::symlink_metadata(&path) {
+                        Ok(info) => Ok(Some(local_entry(&path, &info))),
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                        Err(error) => Err(Error::from(error)),
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await
+            {
+                Ok(results) => results,
+                Err(error) => return (Some(Err(io::Error::other(error).into())), VecDeque::new()),
+            }
+        } else {
+            sftp::join_batch(
+                batch
+                    .iter()
+                    .map(|(_, _, target, _, _)| self.existing(to, target)),
+            )
+            .await
+        };
         let count = existing
             .iter()
             .take_while(|result| matches!(result, Ok(None)))
@@ -1232,6 +1260,50 @@ impl Work {
         start: u64,
     ) -> Result<PreparedFile<'a>, Error> {
         let FileMetadata { mode, mtime, size } = metadata;
+        if self.staging_limit.is_none()
+            && matches!(handling, FileTarget::Batch)
+            && size.is_some_and(|size| size <= SMALL_FILE_LIMIT)
+        {
+            let mut input = sftp.open(remote(source)).await?;
+            let result = async {
+                let mut bytes = Vec::with_capacity(size.unwrap_or(0) as usize);
+                loop {
+                    self.cancel.check()?;
+                    let offset = bytes.len() as u64;
+                    let chunk = input.read(64 * 1024, Default::default()).await?;
+                    let Some(chunk) = chunk else {
+                        break;
+                    };
+                    if chunk.is_empty() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "SFTP server returned an empty data packet",
+                        )
+                        .into());
+                    }
+                    if offset + chunk.len() as u64 > SMALL_FILE_LIMIT {
+                        // Fall back to the streaming path if the source grew.
+                        return Ok(None);
+                    }
+                    bytes.extend_from_slice(&chunk);
+                    input.seek(io::SeekFrom::Start(bytes.len() as u64)).await?;
+                    progress(bytes.len() as u64);
+                }
+                Ok::<_, Error>(Some(bytes))
+            }
+            .await;
+            let closed = input.close().await;
+            let bytes = result?;
+            closed?;
+            self.cancel.check()?;
+            if let Some(bytes) = bytes {
+                return Ok(PreparedFile::LocalBuffered {
+                    bytes,
+                    mode: sanitized_download_mode(mode, self.staging_limit.is_some()),
+                    mtime,
+                });
+            }
+        }
         let source = sftp.open(remote(source)).await?;
         let part = partial_path(target, false);
         self.cancel.check()?;
@@ -1285,6 +1357,11 @@ struct FileMetadata {
 }
 
 enum PreparedFile<'a> {
+    LocalBuffered {
+        bytes: Vec<u8>,
+        mode: Option<u32>,
+        mtime: Option<SystemTime>,
+    },
     InPlace(ItemResult),
     Remote {
         sftp: &'a Sftp,
@@ -1329,6 +1406,42 @@ impl PreparedFile<'_> {
                     Ok(result) => Ok(result),
                     Err(error) => Err(remove_partial(sftp, &part, error).await),
                 }
+            }
+            Self::LocalBuffered { bytes, mode, mtime } => {
+                let target = target.to_owned();
+                let cancel = cancel.clone();
+                tokio::task::spawn_blocking(move || {
+                    use std::io::Write;
+                    cancel.check()?;
+                    let part = partial_path(&target, false);
+                    let mut options = std::fs::OpenOptions::new();
+                    options.write(true).create_new(true);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::OpenOptionsExt;
+                        options.mode(0o600);
+                    }
+                    let mut output = options.open(&part)?;
+                    let mut partial = LocalPartial(Some(part));
+                    let written = (|| {
+                        output.write_all(&bytes)?;
+                        if let Some(mode) = mode {
+                            crate::platform::set_file_mode(&output, mode)?;
+                        }
+                        if let Some(mtime) = mtime {
+                            output.set_modified(mtime)?;
+                        }
+                        Ok::<_, Error>(())
+                    })();
+                    drop(output);
+                    written?;
+                    cancel.check()?;
+                    local::rename(partial.0.as_ref().expect("owned partial download"), &target)?;
+                    drop(partial.0.take());
+                    Ok(ItemResult::Copied)
+                })
+                .await
+                .map_err(io::Error::other)?
             }
             Self::Local {
                 mut partial,
@@ -1377,7 +1490,7 @@ impl PreparedFile<'_> {
                 })
                 .await;
             }
-            Self::InPlace(_) => {}
+            Self::InPlace(_) | Self::LocalBuffered { .. } => {}
         }
     }
 }
@@ -1745,6 +1858,44 @@ pub fn numbered_name(name: &OsStr, index: usize) -> OsString {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn buffered_publication_preserves_conflicts_metadata_and_cancellation() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("file");
+        let (_, work) = planning_work(None);
+        let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let prepared = || PreparedFile::LocalBuffered {
+            bytes: b"content".to_vec(),
+            mode: Some(0o600),
+            mtime: Some(modified),
+        };
+        prepared()
+            .publish(&target, &work.cancel, true)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"content");
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().modified().unwrap(),
+            modified
+        );
+        assert!(
+            prepared()
+                .publish(&target, &work.cancel, true)
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"content");
+        assert!(!partial_path(&target, false).exists());
+        std::fs::remove_file(&target).unwrap();
+        work.cancel.cancel();
+        assert!(matches!(
+            prepared().publish(&target, &work.cancel, true).await,
+            Err(Error::Cancelled)
+        ));
+        assert!(!target.exists());
+        assert!(!partial_path(&target, false).exists());
+    }
 
     #[test]
     fn download_permissions_strip_special_and_shared_write_bits() {

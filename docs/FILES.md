@@ -9,3 +9,11 @@ Drag the left edge of a metadata header to resize its column: dragging left wide
 `settings.toml` stores these preferences under `[files]` (`split_ratio`, default `0.5`), `[files.left]` and `[files.right]`. Each pane has a `sort` table (`column`, default `"name"`; `descending`, default `false`) and a `widths` table (`size = 65`, `modified = 122`, `permissions = 79`). Widths use logical pixels. Allowed ranges are 48–240, 80–300 and 72–240 respectively; the saved split ratio is limited to 0.15–0.85. Non-finite values fall back to defaults. Existing settings without these tables retain defaults.
 
 Preferences belong to the left/right positions across server views. Changes save after a header click, handle double-click or pointer release. Sorting cached roots and subdirectories does not contact the server. Incoming listings use the current sort, including when a request completes after a header click. Sort comparisons use raw metadata and prepared name keys, with in-place unstable sorting and deterministic name ties.
+
+## Selection
+
+Click a row to select it. Shift+click selects a range; Ctrl+click (Cmd+click on macOS) toggles an item. Shift+Up/Down extends the range and Ctrl/Cmd+A selects all entries.
+
+Drag in blank list space, including metadata and the space beside a name, to draw a selection box. Movement under 4 pixels remains a click. A click below the rows clears selection. The box selects intersecting rows, including rows reached by scrolling. Hold Shift to add to the selection at mouse-down, or Ctrl/Cmd to toggle against it. The list scrolls while the pointer stays near its top or bottom edge. Escape cancels the box and restores the original selection.
+
+Drag the icon or name to move selected files into a folder in the same pane, or copy them to the opposite pane through the transfer queue. Short names have a minimum 64 pixel drag area. Remote selections retain the usual external drag staging behavior.

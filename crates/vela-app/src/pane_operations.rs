@@ -918,6 +918,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn marquee_selection_drags_every_selected_path() {
+        let root = PathBuf::from("/files");
+        let mut tree = Tree::new(root.clone(), false, Default::default());
+        tree.finish(
+            root.as_path().into(),
+            Ok(crate::tree::prepare(
+                &root,
+                (0..5)
+                    .map(|i| vela_core::Entry {
+                        name: format!("{i}.txt").into(),
+                        kind: vela_core::EntryKind::File,
+                        symlink_target_kind: None,
+                        size: None,
+                        mtime: None,
+                        mode: None,
+                    })
+                    .collect(),
+            )),
+        );
+        tree.select_rows(Some((1, 3)), &PathSet::new(), Selection::Single);
+        for i in 1..=3 {
+            let (paths, label) = drag_selection(&tree, tree.rows[i].path(), &"file".into());
+            assert_eq!(label, "3 items");
+            assert!(
+                matches!(paths, DragPaths::Multi(ref selected) if selected.len() == 3 && selected.iter().all(|p| tree.selected.contains(p.as_path())))
+            );
+        }
+    }
+
+    #[test]
     fn drags_one_visible_item_by_name_when_another_selected_path_is_hidden() {
         let root = PathBuf::from("/files");
         let path: Arc<Path> = root.join("visible.txt").into();

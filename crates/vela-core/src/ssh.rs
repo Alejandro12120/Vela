@@ -28,7 +28,7 @@ use crate::{Error, askpass};
 
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(unix)]
-const POLL_INTERVAL: Duration = Duration::from_millis(100);
+const POLL_INTERVAL: Duration = Duration::from_millis(15);
 pub(crate) const EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Límite duro de duración de un comando no interactivo.
@@ -973,7 +973,7 @@ impl Master {
         // Check an existing socket before trusting it. An owned master must be the
         // process listening, even if another client connected to the same host.
         let mut retried = false;
-        let mut delay = Duration::from_millis(2);
+        let mut delay = Duration::from_millis(1);
         let prefix = self.spec.control_prefix();
         loop {
             if let Some(status) = self.process.child.try_wait()? {
@@ -1005,9 +1005,10 @@ impl Master {
             if self.control_path.is_none() || socket_missing(self.control_path.as_deref()) {
                 sleep(delay).await;
                 delay = Duration::from_millis(match delay.as_millis() {
-                    2 => 5,
-                    5 => 15,
-                    _ => 50,
+                    1 => 2,
+                    2 => 3,
+                    3 => 5,
+                    _ => 10,
                 });
                 continue;
             }

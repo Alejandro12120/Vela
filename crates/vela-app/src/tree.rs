@@ -2,7 +2,7 @@ use std::{
     cell::OnceCell,
     cmp::Ordering,
     collections::{HashMap, HashSet},
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::{Arc, LazyLock},
 };
 
@@ -499,20 +499,55 @@ fn flatten(
 
 // Prepare the entries off the UI thread. Keep filesystem names intact in paths.
 pub fn prepare(path: &Path, entries: Vec<Entry>) -> Vec<Child> {
-    entries.into_iter()
-        .filter(|entry| matches!(Path::new(&entry.name).components().next(), Some(Component::Normal(name)) if name == entry.name))
-        .map(|entry| {
-            Arc::new(ChildNode {
-                lowercase: (!entry.name.as_encoded_bytes().is_ascii() || entry.name.as_encoded_bytes().iter().any(u8::is_ascii_uppercase)).then(|| entry.name.to_string_lossy().to_lowercase()),
-                path: path.join(&entry.name).into(),
-                display_name: entry.name.to_string_lossy().into_owned().into(),
-                size_text: file_metadata::size(&entry).into(),
-                permissions_text: file_metadata::permissions(&entry).into(),
-                is_text: vela_core::local::has_text_extension(Path::new(&entry.name)),
-                mtime_parts: entry.mtime.and_then(Modified::new),
-                entry,
-            })
-        }).collect()
+    let mut children = Vec::with_capacity(entries.len());
+    let mut scratch = PathBuf::new();
+    let mut modified = None;
+    for entry in entries {
+        let bytes = entry.name.as_encoded_bytes();
+        #[cfg(unix)]
+        let valid = !bytes.is_empty() && bytes != b"." && bytes != b".." && !bytes.contains(&b'/');
+        #[cfg(windows)]
+        let valid = matches!(Path::new(&entry.name).components().next(), Some(std::path::Component::Normal(name)) if name == entry.name);
+        if !valid {
+            continue;
+        }
+        scratch.clear();
+        scratch.push(path);
+        scratch.push(&entry.name);
+        let mtime_parts = entry.mtime.and_then(|time| {
+            // Floor negative timestamps too; display precision is one minute.
+            let seconds = match time.duration_since(std::time::UNIX_EPOCH) {
+                Ok(d) => i64::try_from(d.as_secs()).ok()?,
+                Err(e) => {
+                    -i64::try_from(e.duration().as_secs()).ok()?
+                        - i64::from(e.duration().subsec_nanos() != 0)
+                }
+            };
+            let minute = seconds.div_euclid(60);
+            if modified.as_ref().is_none_or(|(key, _)| *key != minute) {
+                modified = Some((minute, Modified::new(time)));
+            }
+            modified.as_ref().and_then(|(_, value)| value.clone())
+        });
+        children.push(Arc::new(ChildNode {
+            lowercase: if bytes.is_ascii() {
+                bytes
+                    .iter()
+                    .any(u8::is_ascii_uppercase)
+                    .then(|| entry.name.to_string_lossy().to_ascii_lowercase())
+            } else {
+                Some(entry.name.to_string_lossy().to_lowercase())
+            },
+            path: Arc::from(scratch.as_path()),
+            display_name: SharedString::new(entry.name.to_string_lossy()),
+            size_text: file_metadata::size_shared(&entry),
+            permissions_text: file_metadata::permissions_shared(&entry),
+            is_text: vela_core::local::has_text_extension(Path::new(&entry.name)),
+            mtime_parts,
+            entry,
+        }));
+    }
+    children
 }
 
 fn sort_children(children: &mut [Child], sort: FileSort) {

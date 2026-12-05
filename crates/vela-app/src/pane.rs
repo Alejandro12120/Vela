@@ -1246,6 +1246,12 @@ impl Pane {
                 .aria_label(if expanded { "Collapse" } else { "Expand" })
                 .aria_expanded(expanded)
                 .cursor_pointer()
+                // The arrow is a button, not blank space: its press must not arm a
+                // marquee (its click also stops propagation before the list's mouse-up).
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, _| this.name_press = true),
+                )
                 .child(motion::chevron(
                     icon(IconName::ChevronRight)
                         .size(px(14.))

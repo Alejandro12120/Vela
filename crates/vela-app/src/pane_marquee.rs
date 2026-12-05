@@ -62,7 +62,13 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.marquee_preview && event.pressed_button != Some(MouseButton::Left) {
+        if event.pressed_button != Some(MouseButton::Left) {
+            // A release the list never saw (a child's click handler stopped it, or it
+            // happened outside the window) must not leave the gesture armed.
+            if !self.marquee_preview && self.marquee.take().is_some() {
+                self.check_copy_selection();
+                cx.notify();
+            }
             return;
         }
         let content = self.content_point(event.position);

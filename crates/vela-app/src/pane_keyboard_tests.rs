@@ -334,7 +334,7 @@ async fn columns_follow_the_allocated_width_after_a_quiet_resize(cx: &mut TestAp
 #[gpui::test]
 async fn marquee_threshold_scroll_cancel_and_empty_click(cx: &mut TestAppContext) {
     use crate::tree::Selection;
-    use gpui::{Modifiers, MouseDownEvent, MouseMoveEvent, MouseUpEvent, point, px};
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, point, px};
     let dir = tempfile::tempdir().unwrap();
     for i in 0..60 {
         fs::write(dir.path().join(format!("{i:03}.txt")), "").unwrap();
@@ -360,6 +360,7 @@ async fn marquee_threshold_scroll_cancel_and_empty_click(cx: &mut TestAppContext
         pane.move_marquee(
             &MouseMoveEvent {
                 position: start + point(px(2.), px(1.)),
+                pressed_button: Some(MouseButton::Left),
                 ..Default::default()
             },
             window,
@@ -377,6 +378,7 @@ async fn marquee_threshold_scroll_cancel_and_empty_click(cx: &mut TestAppContext
         pane.move_marquee(
             &MouseMoveEvent {
                 position: start + point(px(20.), px(50.)),
+                pressed_button: Some(MouseButton::Left),
                 ..Default::default()
             },
             window,
@@ -518,5 +520,49 @@ async fn double_clicking_a_folder_name_opens_it(cx: &mut TestAppContext) {
     pane.read_with(cx, |p, _| {
         assert_eq!(p.tree.root, folder);
         assert!(p.marquee.is_none());
+    });
+}
+
+#[gpui::test]
+async fn clicking_a_disclosure_arrow_does_not_arm_a_marquee(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, MouseMoveEvent, point, px};
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Documents");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("inner.txt"), "").unwrap();
+    fs::write(dir.path().join("note.txt"), "").unwrap();
+    let (pane, cx) = open_pane(dir.path(), cx);
+    let bounds = pane.read_with(cx, |p, _| p.marquee_bounds.get());
+    // The 18 px disclosure arrow follows the row's 8 px leading padding.
+    let arrow = point(bounds.left() + px(17.), bounds.top() + px(12.));
+    let before = pane.read_with(cx, |p, _| p.tree.selected.clone());
+    cx.simulate_click(arrow, Modifiers::none());
+    cx.run_until_parked();
+    pane.read_with(cx, |p, _| {
+        assert!(p.tree.expanded.contains(folder.as_path()));
+        assert!(p.marquee.is_none());
+    });
+    // Moving afterwards with no button held must not draw a box.
+    cx.simulate_mouse_move(arrow + point(px(30.), px(60.)), None, Modifiers::none());
+    pane.read_with(cx, |p, _| {
+        assert!(p.marquee.is_none());
+        assert_eq!(p.tree.selected, before);
+    });
+
+    // A marquee whose release never reached the list ends on the next
+    // button-less move instead of following the pointer.
+    let start = point(bounds.left() + px(200.), bounds.top() + px(4.));
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    pane.update_in(cx, |pane, window, cx| {
+        assert!(pane.marquee.is_some());
+        pane.move_marquee(
+            &MouseMoveEvent {
+                position: start + point(px(20.), px(40.)),
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+        assert!(pane.marquee.is_none());
     });
 }

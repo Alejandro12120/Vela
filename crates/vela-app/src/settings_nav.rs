@@ -30,6 +30,7 @@ pub(in crate::workspace) enum SettingsSection {
     Terminal,
     Updates,
     Mcp,
+    Statistics,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,13 +54,14 @@ impl NavGroup {
 }
 
 impl SettingsSection {
-    pub(super) const ALL: [Self; 7] = [
+    pub(super) const ALL: [Self; 8] = [
         Self::Appearance,
         Self::Interface,
         Self::Agent,
         Self::Editor,
         Self::Terminal,
         Self::Mcp,
+        Self::Statistics,
         Self::Updates,
     ];
 
@@ -72,6 +74,7 @@ impl SettingsSection {
             Self::Terminal => "Terminal",
             Self::Updates => "Updates",
             Self::Mcp => "MCP",
+            Self::Statistics => "Statistics",
         }
     }
 
@@ -84,6 +87,7 @@ impl SettingsSection {
             Self::Terminal => IconName::SquareTerminal,
             Self::Updates => IconName::CircleArrowDown,
             Self::Mcp => IconName::Plug,
+            Self::Statistics => IconName::Activity,
         }
     }
 
@@ -92,7 +96,8 @@ impl SettingsSection {
             Self::Appearance | Self::Interface => NavGroup::Top,
             Self::Agent | Self::Editor | Self::Terminal => NavGroup::Connections,
             Self::Mcp => NavGroup::Agents,
-            Self::Updates => NavGroup::Footer,
+            // About Vela itself rather than a preference: pinned with Updates.
+            Self::Statistics | Self::Updates => NavGroup::Footer,
         }
     }
 
@@ -162,6 +167,15 @@ impl SettingsSection {
                 "advanced",
                 "model context protocol",
             ],
+            Self::Statistics => &[
+                "statistics",
+                "cpu",
+                "ram",
+                "memory",
+                "usage",
+                "performance",
+                "processes",
+            ],
         }
     }
 
@@ -186,6 +200,7 @@ impl SettingsSection {
             "terminal" | "terminal-menu" | "terminal-config-menu" => Self::Terminal,
             "updates" => Self::Updates,
             "mcp" => Self::Mcp,
+            "statistics" => Self::Statistics,
             other
                 if other.starts_with("editor:")
                     || other.starts_with("picker:")
@@ -257,6 +272,7 @@ impl Workspace {
         // The menu belongs to the page that just went away.
         self.settings_page.settings_menu = None;
         self.settings_page.scroll.set_offset(point(px(0.), px(0.)));
+        self.sync_statistics(cx);
         cx.notify();
     }
 
@@ -404,6 +420,7 @@ impl Workspace {
             SettingsSection::Terminal => self.terminal_section(theme, window, cx),
             SettingsSection::Updates => self.updates_section(theme, cx),
             SettingsSection::Mcp => self.mcp_section(theme, cx),
+            SettingsSection::Statistics => self.statistics_section(theme),
         };
         let page = if self.settings_page.section_switched && !cx.reduce_motion() {
             motion::appear(
@@ -603,11 +620,12 @@ impl Workspace {
                     })),
             );
         }
-        let footer = visible
+        let footer: Vec<_> = visible
             .iter()
             .copied()
-            .find(|section| section.group() == NavGroup::Footer);
-        if footer.is_some() {
+            .filter(|section| section.group() == NavGroup::Footer)
+            .collect();
+        if !footer.is_empty() {
             any = true;
         }
         if !any {
@@ -622,7 +640,7 @@ impl Workspace {
             );
         }
         list = list.child(div().flex_1().min_h(px(8.)));
-        if let Some(section) = footer {
+        if !footer.is_empty() {
             list = list.child(
                 div()
                     .flex_none()
@@ -632,7 +650,9 @@ impl Workspace {
                     .pt(px(8.))
                     .border_t_1()
                     .border_color(theme.border)
-                    .child(self.nav_item(section, section == selected, layout, theme, cx)),
+                    .children(footer.into_iter().map(|section| {
+                        self.nav_item(section, section == selected, layout, theme, cx)
+                    })),
             );
         }
 
@@ -859,6 +879,9 @@ mod tests {
         assert_eq!(visible_sections("prereleases"), [SettingsSection::Updates]);
         assert_eq!(visible_sections("approval timeout"), [SettingsSection::Mcp]);
         assert_eq!(visible_sections("edit copies"), [SettingsSection::Editor]);
+        for query in ["cpu", "RAM", "memory", "usage", "performance", "statistics"] {
+            assert_eq!(visible_sections(query), [SettingsSection::Statistics]);
+        }
         assert!(visible_sections("zzz").is_empty());
     }
 
@@ -878,6 +901,7 @@ mod tests {
                 NavGroup::Connections,
                 NavGroup::Agents,
                 NavGroup::Footer,
+                NavGroup::Footer,
             ]
         );
     }
@@ -892,6 +916,7 @@ mod tests {
             SettingsSection::Terminal,
             SettingsSection::Updates,
             SettingsSection::Mcp,
+            SettingsSection::Statistics,
         ]
         .into_iter()
         .enumerate()
@@ -922,6 +947,10 @@ mod tests {
         assert_eq!(
             SettingsSection::from_dev("picker:accent"),
             Some(SettingsSection::Appearance)
+        );
+        assert_eq!(
+            SettingsSection::from_dev("statistics"),
+            Some(SettingsSection::Statistics)
         );
         assert_eq!(SettingsSection::from_dev("nothing"), None);
     }

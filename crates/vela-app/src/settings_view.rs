@@ -2,6 +2,8 @@
 mod glass_settings;
 #[path = "settings_nav.rs"]
 mod settings_nav;
+#[path = "statistics_view.rs"]
+mod statistics_view;
 #[path = "theme_editor.rs"]
 mod theme_editor;
 
@@ -182,7 +184,7 @@ pub(super) struct SettingsPage {
     section_switched: bool,
     section_generation: u64,
     search: Entity<TextInput>,
-    nav: [FocusHandle; 7],
+    nav: [FocusHandle; 8],
     pointer_consumed: bool,
     _search_subscription: gpui::Subscription,
     schemes: [FocusHandle; 3],
@@ -207,6 +209,8 @@ pub(super) struct SettingsPage {
     editors: Option<Vec<(&'static str, PathBuf)>>,
     editor_menu_pending: bool,
     pending_settings: Option<Settings>,
+    /// Live sampling while Statistics is on screen; `None` costs nothing.
+    statistics: Option<statistics_view::Statistics>,
 }
 
 /// What "Use Bitwarden Socket" switches to: the first detected Bitwarden
@@ -259,6 +263,7 @@ impl SettingsPage {
             editors: None,
             editor_menu_pending: false,
             pending_settings: None,
+            statistics: None,
         }
     }
 
@@ -314,6 +319,7 @@ impl Workspace {
         self.scan_editors(window, cx);
         self.scan_mcp_harnesses(window, cx);
         self.load_mcp(window, cx);
+        self.sync_statistics(cx);
         if cx.reduce_motion() {
             self.settings_page.opening = false;
         } else {
@@ -563,6 +569,7 @@ impl Workspace {
             search.update(cx, |input, cx| input.set_value("", window, cx));
         }
         if let Some(previous) = self.settings_page.previous_focus.take() {
+            self.sync_statistics(cx);
             // Focus goes back at once; the page keeps painting while it fades.
             previous.focus(window, cx);
             self.settings_page.transition_generation += 1;
@@ -3490,6 +3497,47 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(section(&workspace, cx), SettingsSection::Terminal);
         assert!(cx.debug_bounds("terminal-copy-on-select").is_some());
+    }
+
+    #[gpui::test]
+    fn statistics_sample_only_while_their_page_is_open(cx: &mut gpui::TestAppContext) {
+        let (workspace, cx) = settings_workspace(cx);
+        let sampling = |workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext| {
+            workspace.read_with(cx, |workspace, _| {
+                workspace.settings_page.statistics.is_some()
+            })
+        };
+        assert!(!sampling(&workspace, cx));
+
+        let statistics = cx.debug_bounds("settings-nav-Statistics").unwrap();
+        cx.simulate_click(statistics.center(), gpui::Modifiers::none());
+        assert_eq!(section(&workspace, cx), SettingsSection::Statistics);
+        assert!(sampling(&workspace, cx));
+        // The first sample reads this process without waiting for the interval.
+        let memory = workspace.read_with(cx, |workspace, _| {
+            let statistics = workspace.settings_page.statistics.as_ref().unwrap();
+            statistics.reading_memory()
+        });
+        assert!(memory.is_some_and(|memory| memory > 0));
+        assert!(cx.debug_bounds("statistics-cpu").is_some());
+        assert!(cx.debug_bounds("statistics-memory").is_some());
+
+        let updates = cx.debug_bounds("settings-nav-Updates").unwrap();
+        cx.simulate_click(updates.center(), gpui::Modifiers::none());
+        assert!(!sampling(&workspace, cx));
+
+        let statistics = cx.debug_bounds("settings-nav-Statistics").unwrap();
+        cx.simulate_click(statistics.center(), gpui::Modifiers::none());
+        assert!(sampling(&workspace, cx));
+        workspace.update_in(cx, |this, window, cx| this.close_settings(window, cx));
+        cx.run_until_parked();
+        assert!(!sampling(&workspace, cx));
+
+        // Reopening returns to Statistics and resumes sampling.
+        workspace.update_in(cx, |this, window, cx| this.open_settings(window, cx));
+        cx.run_until_parked();
+        assert_eq!(section(&workspace, cx), SettingsSection::Statistics);
+        assert!(sampling(&workspace, cx));
     }
 
     #[gpui::test]

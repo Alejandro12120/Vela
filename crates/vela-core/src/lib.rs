@@ -27,3 +27,4 @@ pub use ssh::{
 
 pub mod transfer;
 pub mod updater;
+pub mod usage;

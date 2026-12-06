@@ -11,6 +11,8 @@ use super::{Grid, Listener};
 pub struct Process {
     sender: EventLoopSender,
     reader: Option<JoinHandle<()>>,
+    /// The terminal's `ssh`, for the Statistics breakdown.
+    pid: Option<u32>,
 }
 
 impl Process {
@@ -44,6 +46,10 @@ impl Process {
         let pty = tty::new(&options, size, 0)?;
         #[cfg(unix)]
         let pid = pty.child().id();
+        #[cfg(unix)]
+        let process_id = Some(pid);
+        #[cfg(windows)]
+        let process_id = pty.child_watcher().pid().map(std::num::NonZeroU32::get);
         let event_loop = EventLoop::new(grid, listener.clone(), pty, options.drain_on_exit, false)?;
         let sender = event_loop.channel();
         listener.io.lock().unwrap().sender = Some(sender.clone());
@@ -63,7 +69,12 @@ impl Process {
         Ok(Self {
             sender,
             reader: Some(cleanup),
+            pid: process_id,
         })
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
     }
 
     pub fn write(&self, bytes: Cow<'static, [u8]>) {

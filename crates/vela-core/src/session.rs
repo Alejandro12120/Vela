@@ -232,9 +232,18 @@ impl Client {
                 Ok((master, channel, process)) => {
                     let (send_command, commands) = async_channel::bounded(16);
                     let terminal = Arc::new((master.spec.clone(), master.control_dir.clone()));
+                    #[cfg(unix)]
+                    let master_pid = master.pid();
+                    #[cfg(windows)]
+                    let master_pid = None;
+                    let processes = [master_pid, process.child.id()]
+                        .into_iter()
+                        .flatten()
+                        .collect();
                     let _ = send.send(Ok(Session {
                         commands: send_command,
                         terminal,
+                        processes,
                         kex: master.kex.clone().map(Arc::new),
                         #[cfg(windows)]
                         askpass: master.askpass.channels(),
@@ -480,6 +489,9 @@ pub struct Session {
     commands: async_channel::Sender<Command>,
     /// Connection spec and the directory that holds the master's control socket.
     terminal: Arc<(ConnectionSpec, PathBuf)>,
+    /// The long-lived `ssh` processes of this connection: the master and the
+    /// SFTP channel, or the SFTP channel's own connection on Windows.
+    processes: Arc<[u32]>,
     /// Askpass variables for each terminal's own `ssh.exe`.
     #[cfg(windows)]
     askpass: Arc<askpass::Channels>,
@@ -522,6 +534,12 @@ impl Session {
                 .terminal_command(&self.terminal.1, remote_command),
             env,
         }
+    }
+
+    /// Process IDs of the connection's long-lived `ssh` processes. Terminals
+    /// and one-off commands start their own.
+    pub fn process_ids(&self) -> &[u32] {
+        &self.processes
     }
 
     pub fn same_connection(&self, other: &Self) -> bool {

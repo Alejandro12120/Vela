@@ -952,6 +952,7 @@ pub fn row_menu(
     menu: &RowMenu,
     server: &Server,
     connection: Option<&Connection>,
+    mcp_enabled: bool,
     theme: Theme,
     cx: &Context<Workspace>,
 ) -> AnyElement {
@@ -1000,11 +1001,18 @@ pub fn row_menu(
             true,
         ),
     ];
+    let items: Vec<_> = items
+        .into_iter()
+        .filter(|(action, ..)| mcp_enabled || !matches!(action, RowAction::Mcp))
+        .collect();
     let item = |index: usize| {
         let (action, name, label, enabled, danger) = items[index];
         menu_item(name, label, "", enabled, danger, theme)
             .id(("row-menu-action", index))
             .role(Role::MenuItem)
+            .when(matches!(action, RowAction::Mcp), |row| {
+                row.debug_selector(|| "row-menu-mcp".into())
+            })
             .tab_index(0)
             .tab_stop(enabled)
             .when(index == 0, |row| row.track_focus(&menu.first))

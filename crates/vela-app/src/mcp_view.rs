@@ -417,7 +417,9 @@ impl Workspace {
             .items_center()
             .gap_1()
             .children(agents)
-            .child(self.mcp_header(id, status, label_max, theme, cx))
+            .when(status.is_visible(), |group| {
+                group.child(self.mcp_header(id, status, label_max, theme, cx))
+            })
     }
 
     fn mcp_header(
@@ -444,6 +446,7 @@ impl Workspace {
         )
         .h(px(26.))
         .px_1()
+        .debug_selector(|| "open-server-mcp".into())
         .aria_label(format!("MCP access: {}", status.label()))
         .focus(|style| style)
         .focus_visible(move |style| style.border_color(theme.accent))
@@ -870,6 +873,10 @@ impl McpHeaderStatus {
             .unwrap_or(Self::ProfileUnavailable)
     }
 
+    pub(super) fn is_visible(&self) -> bool {
+        !matches!(self, Self::GloballyOff)
+    }
+
     fn label(&self) -> &str {
         match self {
             Self::Profile(name) => name,
@@ -1033,7 +1040,7 @@ mod tests {
     }
 
     #[test]
-    fn header_uses_off_with_a_tooltip_for_each_inactive_state() {
+    fn header_hides_only_globally_off_and_keeps_inactive_signals() {
         let disabled = config(ServerAvailability::Disabled, "readonly");
         let globally_off = McpConfig {
             enabled: false,
@@ -1058,6 +1065,10 @@ mod tests {
             assert_eq!(status.label(), "Off");
             assert_eq!(status.tooltip(), tooltip);
             assert!(status.is_off());
+            assert_eq!(
+                status.is_visible(),
+                tooltip != "MCP server is turned off in Settings"
+            );
         }
     }
 
@@ -1115,6 +1126,44 @@ mod tests {
         });
         cx.run_until_parked();
         (dir, view, cx)
+    }
+
+    #[gpui::test]
+    fn global_switch_updates_header_and_menu_without_restart(cx: &mut TestAppContext) {
+        let (_dir, view, cx) = open_server_sheet(cx);
+        view.update_in(cx, |this, window, cx| {
+            this.mcp.dialog = None;
+            this.select("fixture");
+            this.save_mcp(window, cx, false, |config| config.enabled = true);
+        });
+        cx.run_until_parked();
+        for enabled in [true, false, true] {
+            view.update_in(cx, |this, window, cx| {
+                this.save_mcp(window, cx, false, |config| config.enabled = enabled);
+            });
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("open-server-mcp").is_some(), enabled);
+            view.update_in(cx, |this, window, cx| {
+                this.open_row_menu("fixture", gpui::point(px(100.), px(100.)), window, cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("row-menu-mcp").is_some(), enabled);
+            let (first, last) = view.read_with(cx, |this, _| {
+                let menu = this.row_menu.as_ref().unwrap();
+                (menu.first.clone(), menu.last.clone())
+            });
+            press(cx, "shift-tab");
+            cx.update(|window, cx| assert_eq!(window.focused(cx), Some(last.clone())));
+            press(cx, "tab");
+            cx.update(|window, cx| assert_eq!(window.focused(cx), Some(first.clone())));
+            for _ in 0..if enabled { 5 } else { 4 } {
+                press(cx, "tab");
+            }
+            cx.update(|window, cx| assert_eq!(window.focused(cx), Some(last)));
+            press(cx, "tab");
+            cx.update(|window, cx| assert_eq!(window.focused(cx), Some(first)));
+            press(cx, "escape");
+        }
     }
 
     #[gpui::test]

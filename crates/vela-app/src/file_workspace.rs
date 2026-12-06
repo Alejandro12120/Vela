@@ -59,14 +59,17 @@ impl SessionHeaderLayout {
         pane_width: Pixels,
         identity_width: Pixels,
         agents: Option<Pixels>,
-        mcp_label: Pixels,
+        mcp_label: Option<Pixels>,
         edits: Pixels,
         terminal: (Option<Pixels>, bool),
         disconnect: Pixels,
     ) -> Self {
         // Header padding and the two gaps between the three action groups.
         let available = pane_width - px(16.);
-        let mut actions = px(24.) + HEADER_BUTTON_CHROME + mcp_label + edits + disconnect;
+        let mut actions = edits + disconnect;
+        if let Some(label) = mcp_label {
+            actions += px(24.) + HEADER_BUTTON_CHROME + label;
+        }
         if let Some(agents) = agents {
             actions += agents + px(4.);
         }
@@ -88,7 +91,7 @@ impl SessionHeaderLayout {
             actions -= disconnect - ICON_BUTTON_WIDTH;
         }
         let mcp_label_max = if compact && actions > available {
-            (mcp_label - (actions - available)).max(px(0.))
+            (mcp_label.unwrap_or_default() - (actions - available)).max(px(0.))
         } else {
             MCP_LABEL_MAX
         };
@@ -629,7 +632,7 @@ mod tests {
                 px(868.),
                 px(380.),
                 agents,
-                px(96.),
+                Some(px(96.)),
                 px(83.),
                 (terminal, terminal.is_some()),
                 px(98.),
@@ -647,7 +650,7 @@ mod tests {
                 px(840.),
                 px(380.),
                 None,
-                px(96.),
+                Some(px(96.)),
                 px(83.),
                 (Some(px(110.)), show_new_terminal),
                 px(98.),
@@ -660,7 +663,7 @@ mod tests {
                 px(565.),
                 px(380.),
                 Some(px(130.)),
-                px(60.),
+                Some(px(60.)),
                 px(83.),
                 (Some(px(110.)), show_new_terminal),
                 px(98.),
@@ -679,7 +682,7 @@ mod tests {
                 px(pane_width),
                 px(380.),
                 Some(px(130.)),
-                mcp_label,
+                Some(mcp_label),
                 px(83.),
                 (Some(px(110.)), true),
                 px(98.),
@@ -699,5 +702,23 @@ mod tests {
         assert!(minimum.terminal_icon_only);
         assert!(minimum.disconnect_icon_only);
         assert_eq!(minimum.mcp_label_max, px(33.));
+    }
+
+    #[test]
+    fn hidden_mcp_button_reserves_no_width() {
+        let layout = |mcp| {
+            SessionHeaderLayout::new(
+                px(550.),
+                px(380.),
+                Some(px(130.)),
+                mcp,
+                px(83.),
+                (Some(px(110.)), true),
+                px(98.),
+            )
+        };
+        assert!(layout(Some(px(60.))).terminal_icon_only);
+        assert!(!layout(None).terminal_icon_only);
+        assert!(!layout(None).disconnect_icon_only);
     }
 }

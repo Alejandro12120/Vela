@@ -717,6 +717,28 @@ fn ssh_using(marker: &str) -> Vec<u32> {
 }
 
 #[tokio::test]
+async fn session_process_ids_are_its_sampled_ssh_children() {
+    let fixture = Fixture::start();
+    let client = client();
+    let session = trust_first(&client, fixture.spec("b.pub")).await;
+    let mut expected = ssh_children(&fixture);
+    expected.sort_unstable();
+    let mut ids = session.process_ids().to_vec();
+    ids.sort_unstable();
+    assert_eq!(ids, expected, "master and SFTP ssh processes");
+    let snapshot = vela_core::usage::Sampler::new().sample().unwrap();
+    for pid in &ids {
+        let process = snapshot
+            .ssh
+            .iter()
+            .find(|process| process.pid == *pid)
+            .expect("sampled ssh child");
+        assert!(process.usage.memory > 0);
+    }
+    disconnect(&session).await;
+}
+
+#[tokio::test]
 async fn disconnect_and_drop_reap_ssh_processes_and_unlink_socket() {
     use std::os::unix::fs::FileTypeExt;
     let fixture = Fixture::start();

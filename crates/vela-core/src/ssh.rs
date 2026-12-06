@@ -909,6 +909,10 @@ fn spawn_master(
 
 #[cfg(unix)]
 impl Master {
+    pub(crate) fn pid(&self) -> Option<u32> {
+        self.process.child.id()
+    }
+
     pub(crate) async fn connect(
         spec: ConnectionSpec,
         askpass: askpass::Server,

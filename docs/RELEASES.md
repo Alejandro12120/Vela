@@ -81,3 +81,5 @@ With OpenSSL 3 or newer on Linux:
 openssl pkeyutl -verify -pubin -inkey packaging/vela-release-public.pem \
   -rawin -in manifest.json -sigfile manifest.json.sig
 ```
+
+Vela checks for updates once at launch after loading the selected release channel. Failures are silent; an available release appears in the sidebar. Update previews skip the launch check.

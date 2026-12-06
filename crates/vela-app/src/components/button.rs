@@ -92,10 +92,12 @@ pub fn small_icon_button(
 pub fn tab_icon_button(
     id: impl Into<ElementId>,
     label: &'static str,
+    tooltip: impl Into<SharedString>,
     name: IconName,
     theme: Theme,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    let tooltip: SharedString = tooltip.into();
     div()
         .id(id)
         .role(gpui::Role::Button)
@@ -112,10 +114,7 @@ pub fn tab_icon_button(
         .hover(move |style| style.bg(theme.text.opacity(0.10)).text_color(theme.text))
         .active(move |style| style.bg(theme.text.opacity(0.16)))
         .focus(move |style| style.bg(theme.selection))
-        .tooltip(move |_, cx| {
-            cx.new(|_| crate::context_menu::Tooltip(label.into()))
-                .into()
-        })
+        .tooltip(crate::context_menu::tooltip(tooltip))
         .on_click(on_click)
         .child(icon(name).size(px(12.)).text_color(theme.secondary_text))
 }

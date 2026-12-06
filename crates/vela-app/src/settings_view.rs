@@ -1087,6 +1087,7 @@ impl Workspace {
                             theme,
                             cx.listener(|this, _, window, cx| this.close_settings(window, cx)),
                         )
+                        .tooltip(crate::context_menu::tooltip("Close Settings"))
                         .size(px(28.))
                         .px_0(),
                     ),
@@ -2148,6 +2149,7 @@ impl Workspace {
                 .id(id)
                 .role(Role::Button)
                 .aria_label(aria)
+                .tooltip(crate::context_menu::tooltip(aria))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -2219,6 +2221,7 @@ impl Workspace {
             theme,
             cx.listener(move |_, _, _, cx| font_size::reset(cx, base_size)),
         )
+        .tooltip(crate::context_menu::tooltip("Reset Font Size"))
         .size(px(24.));
         let size_control = div()
             .flex()
@@ -2572,6 +2575,7 @@ fn theme_action(
 ) -> Stateful<Div> {
     button(id, "", Variant::Secondary, theme, on_click)
         .aria_label(label)
+        .tooltip(crate::context_menu::tooltip(label))
         .size(px(24.))
         .px_0()
         .child(icon(name).size(px(14.)).text_color(theme.text))

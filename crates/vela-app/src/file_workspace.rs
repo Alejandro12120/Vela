@@ -615,6 +615,14 @@ pub fn session_switch(
                 theme,
                 move |_, window, cx| switch(view, window, cx),
             )
+            .tooltip(crate::context_menu::tooltip(format!(
+                "{} · {}",
+                view.label(),
+                match view {
+                    SessionView::Files => crate::keybindings::shortcut("⌘1", "Ctrl+1"),
+                    SessionView::Terminal => crate::keybindings::shortcut("⌘2", "Ctrl+2"),
+                }
+            )))
             .h(px(26.))
             .px_1()
             .gap_1()

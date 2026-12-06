@@ -347,6 +347,7 @@ fn body(
                 theme,
                 cx.listener(|this, _, window, cx| this.open_form(None, window, cx)),
             )
+            .tooltip(crate::context_menu::tooltip("Add Server"))
             .w(px(28.))
             .h(px(28.))
             .px_0(),
@@ -566,6 +567,10 @@ fn settings_button(workspace: &Workspace, theme: Theme, cx: &Context<Workspace>)
         .debug_selector(|| "settings".into())
         .role(Role::Button)
         .aria_label("Settings")
+        .tooltip(crate::context_menu::tooltip(format!(
+            "Settings · {}",
+            crate::keybindings::shortcut("⌘,", "Ctrl+,")
+        )))
         .tab_index(0)
         .flex_none()
         .flex()
@@ -586,7 +591,6 @@ fn settings_button(workspace: &Workspace, theme: Theme, cx: &Context<Workspace>)
                 .size(px(15.))
                 .text_color(theme.text),
         )
-        .tooltip(|_, cx| cx.new(|_| Tooltip("Settings".into())).into())
         .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)))
 }
 
@@ -919,6 +923,11 @@ fn pin_button(
         .id("pin-server")
         .role(Role::Button)
         .aria_label(if pinned { "Unpin" } else { "Pin" })
+        .tooltip(crate::context_menu::tooltip(if pinned {
+            "Unpin"
+        } else {
+            "Pin"
+        }))
         .tab_index(0)
         .flex_none()
         .flex()

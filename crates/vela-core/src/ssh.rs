@@ -15,21 +15,30 @@ use std::{
 
 #[cfg(unix)]
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
 use tokio::{
-    io::AsyncReadExt,
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::UnixStream,
+    time::sleep,
+};
+use tokio::{
     process::{Child, Command},
+    sync::watch,
     task::JoinHandle,
     time::timeout,
 };
-#[cfg(unix)]
-use tokio::{io::AsyncWriteExt, net::UnixStream, time::sleep};
 
-use crate::{Error, askpass};
+use crate::{
+    Error, askpass,
+    kex::{self, KexInfo},
+};
 
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(unix)]
 const POLL_INTERVAL: Duration = Duration::from_millis(15);
 pub(crate) const EXIT_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a ready connection may take to hand over its key exchange report.
+const KEX_WAIT: Duration = Duration::from_millis(500);
 
 /// Límite duro de duración de un comando no interactivo.
 pub const MAX_EXEC_TIMEOUT: Duration = Duration::from_secs(300);
@@ -607,6 +616,7 @@ pub(crate) async fn identities(spec: &ConnectionSpec) -> Result<Vec<PathBuf>, Er
 pub(crate) struct Process {
     pub(crate) child: Child,
     stderr: JoinHandle<io::Result<Vec<u8>>>,
+    kex: watch::Receiver<Option<KexInfo>>,
 }
 
 impl Process {
@@ -623,22 +633,12 @@ impl Process {
             });
         }
         let mut child = command.stderr(Stdio::piped()).spawn()?;
-        let mut stderr = child.stderr.take().expect("piped stderr");
-        let stderr = tokio::spawn(async move {
-            const STDERR_LIMIT: usize = 64 * 1024;
-            let mut bytes = std::collections::VecDeque::new();
-            let mut buffer = [0; 4096];
-            loop {
-                let count = stderr.read(&mut buffer).await?;
-                if count == 0 {
-                    return Ok(Vec::from(bytes));
-                }
-                let overflow = (bytes.len() + count).saturating_sub(STDERR_LIMIT);
-                bytes.drain(..overflow);
-                bytes.extend(&buffer[..count]);
-            }
-        });
-        Ok(Self { child, stderr })
+        let stderr = child.stderr.take().expect("piped stderr");
+        let (send, kex) = watch::channel(None);
+        // Drained until EOF for the life of the process, so a chatty child
+        // never blocks on a full pipe. Debug lines are parsed and dropped.
+        let stderr = tokio::spawn(kex::read_stderr(stderr, child.id(), send));
+        Ok(Self { child, stderr, kex })
     }
 
     pub(crate) async fn stderr(&mut self) -> String {
@@ -646,6 +646,13 @@ impl Process {
             Ok(Ok(Ok(bytes))) => String::from_utf8_lossy(&bytes).into(),
             _ => String::new(),
         }
+    }
+
+    /// The key exchange this process reported, if it was started with
+    /// [`kex::LOG_VERBOSE`]. The report precedes authentication, so it is
+    /// already in the pipe once the connection is ready.
+    pub(crate) async fn kex(&mut self) -> Option<KexInfo> {
+        kex::negotiated(&mut self.kex, KEX_WAIT).await
     }
 
     pub(crate) async fn stop(&mut self) -> io::Result<ExitStatus> {
@@ -884,6 +891,9 @@ pub(crate) struct Master {
     pub(crate) control_dir: PathBuf,
     process: Process,
     control_path: Option<PathBuf>,
+    /// Whether the master was started with [`kex::LOG_VERBOSE`].
+    log_kex: bool,
+    pub(crate) kex: Option<KexInfo>,
 }
 
 #[cfg(unix)]
@@ -901,8 +911,13 @@ fn spawn_master(
     spec: &ConnectionSpec,
     directory: &Path,
     askpass: &askpass::Server,
+    log_kex: bool,
 ) -> io::Result<Process> {
-    let mut cmd = command(spec, directory, &MASTER_ARGS, &[]);
+    let mut mode = MASTER_ARGS.to_vec();
+    if log_kex {
+        mode.extend(["-o", kex::LOG_VERBOSE]);
+    }
+    let mut cmd = command(spec, directory, &mode, &[]);
     askpass.configure(&mut cmd);
     Process::spawn(cmd.stdout(Stdio::null()))
 }
@@ -937,12 +952,21 @@ impl Master {
         if cancel.is_closed() {
             return Err(Error::Cancelled);
         }
-        let process = spawn_master(&spec, &control_dir, &askpass)?;
+        // Probed once per process (`ssh -V`), so normally instant.
+        let log_kex = tokio::select! {
+            biased;
+            _ = stopping.recv() => return Err(Error::Cancelled),
+            _ = cancel.recv() => return Err(Error::Cancelled),
+            supported = kex::log_verbose_supported() => supported,
+        };
+        let process = spawn_master(&spec, &control_dir, &askpass, log_kex)?;
         let mut master = Self {
             spec,
             control_dir,
             process,
             control_path,
+            log_kex,
+            kex: None,
         };
         let timer = askpass.readiness_timer(readiness_timeout);
         let result = tokio::select! {
@@ -954,6 +978,9 @@ impl Master {
         };
         drop(askpass);
         if matches!(result, Some(Ok(()))) {
+            if master.log_kex {
+                master.kex = master.process.kex().await;
+            }
             return Ok(master);
         }
         let _ = master.disconnect().await;
@@ -1035,7 +1062,8 @@ impl Master {
                         }
                     }
                     let _ = self.process.stop().await;
-                    self.process = spawn_master(&self.spec, &self.control_dir, askpass)?;
+                    self.process =
+                        spawn_master(&self.spec, &self.control_dir, askpass, self.log_kex)?;
                     retried = true;
                     delay = Duration::from_millis(2);
                     continue;
@@ -1122,6 +1150,8 @@ pub(crate) struct Master {
     pub(crate) control_dir: PathBuf,
     pub(crate) askpass: askpass::Server,
     pub(crate) readiness_timeout: Duration,
+    /// Filled in by `sftp::open`, whose `ssh.exe` is the connection.
+    pub(crate) kex: Option<KexInfo>,
 }
 
 #[cfg(windows)]
@@ -1141,6 +1171,7 @@ impl Master {
             spec,
             askpass,
             readiness_timeout,
+            kex: None,
         })
     }
 

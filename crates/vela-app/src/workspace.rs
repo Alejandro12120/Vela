@@ -22,9 +22,9 @@ use std::{
 };
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, AppContext, Context, Entity, FocusHandle, Focusable,
-    FontWeight, KeyBinding, PathPromptOptions, Render, Role, Window, WindowBackgroundAppearance,
-    actions, div, ease_out_quint, prelude::*, px,
+    AnyElement, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, KeyBinding,
+    PathPromptOptions, Render, Role, Window, WindowBackgroundAppearance, actions, div, prelude::*,
+    px,
 };
 use vela_core::{
     Auth, Client, ConnectCancel, ConnectionSpec, Error, Session,
@@ -116,6 +116,8 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new("down", modal::Next, Some("RowMenu")),
         KeyBinding::new("shift-tab", modal::Previous, Some("RowMenu")),
         KeyBinding::new("up", modal::Previous, Some("RowMenu")),
+        KeyBinding::new("tab", modal::Next, Some("SettingsModal")),
+        KeyBinding::new("shift-tab", modal::Previous, Some("SettingsModal")),
         KeyBinding::new("tab", modal::Next, Some("ThemeEditor")),
         KeyBinding::new("shift-tab", modal::Previous, Some("ThemeEditor")),
         KeyBinding::new("tab", modal::Next, Some("Dialog")),
@@ -2822,8 +2824,10 @@ impl Render for Workspace {
         for (id, connection) in &self.connections {
             if let Connection::Connected { panes, .. } = connection {
                 for terminal in &panes.terminals {
+                    // Settings is a modal over the workspace, so the terminal
+                    // behind its backdrop keeps painting. It has no focus, so
+                    // it gets no keystrokes.
                     let visible = !self.quitting
-                        && !self.settings_page.is_open()
                         && self.selected.as_ref() == Some(id)
                         && panes.view == SessionView::Terminal
                         && panes.terminal.as_ref() == Some(terminal);
@@ -2834,12 +2838,7 @@ impl Render for Workspace {
                 }
             }
         }
-        let settings_open = self.settings_page.is_open();
-        let settings_visible = self.settings_page.is_visible();
-        let settings_animating = self.settings_page.is_opening() || self.settings_page.is_closing();
-        let generation = self.settings_page.transition_generation();
-        let transfer_overlay = if !settings_visible && self.dialog.is_none() && !self.edits.popover
-        {
+        let transfer_overlay = if self.dialog.is_none() && !self.edits.popover {
             match self
                 .selected
                 .as_ref()
@@ -2851,86 +2850,8 @@ impl Render for Workspace {
         } else {
             None
         };
-        let content = if !settings_visible {
-            self.content(theme, window, cx).into_any_element()
-        } else if settings_open && !settings_animating {
-            // A settled page is the only content, so glass never stacks two
-            // translucent backgrounds or paints hidden work underneath.
-            self.render_settings(theme, window, cx).into_any_element()
-        } else {
-            let base = self.content(theme, window, cx);
-            let base = if theme.glassy && self.settings_page.is_opening() {
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .child(base)
-                    .with_animation(
-                        ("settings-base-open", generation),
-                        Animation::new(motion::BASE).with_easing(ease_out_quint()),
-                        |base, t| base.opacity(1. - t),
-                    )
-                    .into_any_element()
-            } else if theme.glassy && self.settings_page.is_closing() {
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .child(base)
-                    .with_animation(
-                        ("settings-base-close", generation),
-                        Animation::new(motion::FAST).with_easing(ease_out_quint()),
-                        |base, t| base.opacity(t),
-                    )
-                    .into_any_element()
-            } else {
-                base.into_any_element()
-            };
-            let page = div()
-                .relative()
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .when(!theme.glassy, |page| page.bg(theme.background))
-                .child(self.render_settings(theme, window, cx));
-            let panel = if self.settings_page.is_opening() {
-                page.occlude()
-                    .with_animation(
-                        ("settings-open", generation),
-                        Animation::new(motion::BASE).with_easing(ease_out_quint()),
-                        move |panel, t| panel.opacity(t).top(px(8. * (1. - t))),
-                    )
-                    .into_any_element()
-            } else if self.settings_page.is_closing() {
-                page.with_animation(
-                    ("settings-close", generation),
-                    Animation::new(motion::FAST).with_easing(ease_out_quint()),
-                    |panel, t| panel.opacity(1. - t),
-                )
-                .into_any_element()
-            } else {
-                page.into_any_element()
-            };
-            div()
-                .relative()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .child(base)
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .overflow_hidden()
-                        .flex()
-                        .flex_col()
-                        .child(panel),
-                )
-                .into_any_element()
-        };
+        let content = self.content(theme, window, cx).into_any_element();
+        let settings_modal = self.render_settings_modal(theme, window, cx);
         let titlebar_height = titlebar_height(window);
         // Each column paints its own portion of the strip. The sidebar's
         // background and divider follow its animated width.
@@ -2944,48 +2865,10 @@ impl Render for Workspace {
             } else {
                 theme.panel
             };
-            let strip = if !settings_visible {
-                div()
-                    .h(titlebar_height)
-                    .flex_none()
-                    .bg(theme.chrome(content_color))
-            } else if (settings_open && !settings_animating) || cx.reduce_motion() {
-                div()
-                    .h(titlebar_height)
-                    .flex_none()
-                    .bg(theme.chrome(theme.background))
-            } else {
-                let mut strip = div()
-                    .relative()
-                    .h(titlebar_height)
-                    .flex_none()
-                    .bg(theme.chrome(content_color));
-                if !same_background {
-                    let strip_page = div()
-                        .absolute()
-                        .inset_0()
-                        .bg(theme.chrome(theme.background));
-                    let overlay = if self.settings_page.is_opening() {
-                        strip_page
-                            .with_animation(
-                                ("titlebar-settings-open", generation),
-                                Animation::new(motion::BASE).with_easing(ease_out_quint()),
-                                |overlay, t| overlay.opacity(t),
-                            )
-                            .into_any_element()
-                    } else {
-                        strip_page
-                            .with_animation(
-                                ("titlebar-settings-close", generation),
-                                Animation::new(motion::FAST).with_easing(ease_out_quint()),
-                                |overlay, t| overlay.opacity(1. - t),
-                            )
-                            .into_any_element()
-                    };
-                    strip = strip.child(overlay);
-                }
-                strip
-            };
+            let strip = div()
+                .h(titlebar_height)
+                .flex_none()
+                .bg(theme.chrome(content_color));
             div()
                 .flex()
                 .flex_col()
@@ -3063,7 +2946,9 @@ impl Render for Workspace {
                     if this.close_mcp_settings_popup(window, cx) {
                         return;
                     }
-                    if !this.dismiss_theme_editor(window, cx) {
+                    if !this.dismiss_theme_editor(window, cx)
+                        && !this.clear_settings_search(window, cx)
+                    {
                         this.close_settings(window, cx);
                     }
                     return;
@@ -3120,6 +3005,8 @@ impl Render for Workspace {
                             .top(titlebar_height)
                             .children(transfer_overlay)
                             .children(self.edit_popover(theme, titlebar_height, window, cx))
+                            // Approvals stay above Settings so they can be answered.
+                            .children(settings_modal)
                             .children(self.mcp_live_overlay(theme, window, cx))
                             .children(self.render_dialog(theme, cx))
                             .children(self.render_mcp_dialog(theme, cx))

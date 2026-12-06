@@ -318,6 +318,7 @@ impl Workspace {
                 this.theme_editor_tab(true, window, cx);
             }))
             .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                this.settings_page.pointer_consumed = true;
                 this.close_picker(window, cx);
             }))
             .relative()

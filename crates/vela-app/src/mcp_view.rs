@@ -201,7 +201,6 @@ impl Workspace {
                     }
                 }
                 this.refresh_mcp_usage(window, cx);
-                this.align_mcp_preview(window, cx);
                 cx.notify();
             });
         })
@@ -383,6 +382,11 @@ impl Workspace {
             if !self.settings_open() {
                 self.open_settings(window, cx);
             }
+            self.select_settings_section(
+                crate::workspace::settings_view::SettingsSection::Mcp,
+                window,
+                cx,
+            );
             self.open_mcp_harnesses(window, cx);
         } else if let Some(name) = request
             .as_deref()

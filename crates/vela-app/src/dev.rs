@@ -87,6 +87,10 @@ pub fn settings_page() -> Option<String> {
     value("VELA_DEV_SETTINGS")
 }
 
+pub fn settings_search() -> Option<String> {
+    value("VELA_DEV_SETTINGS_SEARCH")
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServerState {
     Connecting,

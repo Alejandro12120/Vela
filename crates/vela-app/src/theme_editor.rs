@@ -423,7 +423,8 @@ impl Workspace {
     pub(super) fn render_theme_editor(
         &self,
         theme: Theme,
-        window: &Window,
+        panel_width: f32,
+        _window: &Window,
         cx: &Context<Self>,
     ) -> Option<impl IntoElement> {
         let editor = self.settings_page.editor.as_ref()?;
@@ -479,12 +480,8 @@ impl Workspace {
                     .into_any_element(),
             );
         }
-        let sidebar = if self.sidebar_visible() {
-            crate::sidebar::WIDTH
-        } else {
-            0.
-        };
-        let width = (window.viewport_size().width - px(sidebar + 24.)).min(px(420.));
+        // The editor sits 12 px inside the modal panel, never wider than it.
+        let width = px((panel_width - 24.).clamp(0., 420.));
         let focus = editor.focus.clone();
         let last = editor.last_focus.clone();
         Some(

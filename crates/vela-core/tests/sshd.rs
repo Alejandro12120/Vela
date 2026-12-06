@@ -492,7 +492,13 @@ async fn reports_the_negotiated_key_exchange() {
     else {
         panic!("expected an authentication failure");
     };
-    assert!(stderr.contains("Permission denied"), "{stderr}");
+    // With `MaxAuthTries 1` the server's disconnect can reach the client
+    // before its own "Permission denied" line, depending on timing and the
+    // OpenSSH build, so either message is a valid failure report.
+    assert!(
+        stderr.contains("Permission denied") || stderr.contains("Too many authentication failures"),
+        "{stderr}"
+    );
     assert!(
         !stderr.contains("debug") && !stderr.contains("kex:") && !stderr.contains("** "),
         "{stderr}"

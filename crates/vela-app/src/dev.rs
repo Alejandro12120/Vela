@@ -479,27 +479,30 @@ pub fn terminal_tabs() -> usize {
 }
 
 pub fn terminal_input() -> Option<String> {
-    value("VELA_DEV_TERMINAL_INPUT").map(|text| {
-        let mut chars = text.chars().peekable();
-        let mut input = String::new();
-        while let Some(ch) = chars.next() {
-            if ch == '\\' {
-                let escaped = match chars.peek() {
-                    Some('n') => Some('\n'),
-                    Some('r') => Some('\r'),
-                    Some('\\') => Some('\\'),
-                    _ => None,
-                };
-                if let Some(escaped) = escaped {
-                    chars.next();
-                    input.push(escaped);
-                    continue;
+    // An empty write keeps the PTY event loop polling for writability.
+    value("VELA_DEV_TERMINAL_INPUT")
+        .filter(|text| !text.is_empty())
+        .map(|text| {
+            let mut chars = text.chars().peekable();
+            let mut input = String::new();
+            while let Some(ch) = chars.next() {
+                if ch == '\\' {
+                    let escaped = match chars.peek() {
+                        Some('n') => Some('\n'),
+                        Some('r') => Some('\r'),
+                        Some('\\') => Some('\\'),
+                        _ => None,
+                    };
+                    if let Some(escaped) = escaped {
+                        chars.next();
+                        input.push(escaped);
+                        continue;
+                    }
                 }
+                input.push(ch);
             }
-            input.push(ch);
-        }
-        input
-    })
+            input
+        })
 }
 
 pub fn terminal_root() -> Option<PathBuf> {

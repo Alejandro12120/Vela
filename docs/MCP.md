@@ -119,7 +119,7 @@ File tools return specific errors for missing paths, occupied destinations, non-
 | SSH exec, elevation, and command patterns | `exec_mode`, `sudo`, `allowed_commands`, `denied_commands` | Implemented |
 | Input validation, comment-preserving save, and reload | `mcp.toml` editor | Added |
 
-In **Settings > MCP**, **Local MCP Server** enables tool calls and **Connected Agents** summarizes which agents have a Vela entry. With MCP off, `vela mcp` denies all calls, including `list_servers`, with rule `mcp_disabled`. Stdio negotiation stays available and you can still edit other settings.
+In **Settings > MCP**, **Local MCP Server** enables tool calls and **Connected Agents** summarizes which agents have a Vela entry. With MCP off, `vela mcp` denies all calls, including `list_servers`, with rule `mcp_disabled`. Stdio negotiation stays available and you can still edit other settings. The per-server MCP header button and the server menu’s **MCP Access…** item are hidden while the MCP server is off; turning it on restores both immediately.
 
 In **Behavior & Privacy**, **When Vela Is Closed** lets you deny pending approvals or try to launch Vela. Headless mode denies the operation if the bridge does not appear. **Approval Timeout** offers 1, 3, or 5 minutes, defaulting to 3. **Hide Server Addresses** limits shared identity to server ID, alias, and notes. **Share Active Folder** controls whether `get_ui_context` exposes the active server and remote folder. Disabled servers are excluded. Toggles and selectors stay disabled while loading, saving, or resolving a config conflict until reload.
 

@@ -2291,7 +2291,9 @@ impl Workspace {
                 window.viewport_size().width - sidebar_width,
                 session_identity_width(window),
                 agents_width,
-                header_text_width(window, &mcp_status.button_label(), 13.).min(MCP_LABEL_MAX),
+                mcp_status.is_visible().then(|| {
+                    header_text_width(window, &mcp_status.button_label(), 13.).min(MCP_LABEL_MAX)
+                }),
                 button_width("Edits") + edits_badge_width,
                 (
                     terminal_label.as_deref().map(button_width),
@@ -3128,6 +3130,7 @@ impl Render for Workspace {
                                     menu,
                                     server,
                                     self.connections.get(&menu.id),
+                                    self.mcp_header_status(&menu.id).is_visible(),
                                     theme,
                                     cx,
                                 ))
@@ -3844,6 +3847,7 @@ mod tests {
     #[gpui::test]
     async fn the_server_menu_keeps_its_tab_wrap_and_opens_mcp(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("mcp.toml"), "version = 1\nenabled = true\n").unwrap();
         let (workspace, cx) = open(dir.path(), cx);
         cx.update(|_, cx| bind_keys(cx));
         workspace.update_in(cx, |workspace, window, cx| {

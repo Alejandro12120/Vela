@@ -460,7 +460,9 @@ impl Workspace {
                                 this.confirm_update(window, cx);
                             }
                         }
-                        if should_check_updates_on_launch(dev::update_state().is_some()) {
+                        if !cfg!(test)
+                            && should_check_updates_on_launch(dev::update_state().is_some())
+                        {
                             this.check_for_updates(window, cx);
                         }
                         if let Some(name) = dev::autoconnect()
@@ -3140,6 +3142,10 @@ impl Render for Workspace {
     }
 }
 
+fn should_check_updates_on_launch(preview_active: bool) -> bool {
+    !preview_active
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -3147,6 +3153,12 @@ mod tests {
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
 
     use super::*;
+
+    #[test]
+    fn launch_update_checks_are_disabled_for_previews() {
+        assert!(should_check_updates_on_launch(false));
+        assert!(!should_check_updates_on_launch(true));
+    }
 
     #[gpui::test]
     fn a_second_password_prompt_for_the_same_destination_is_rejected(cx: &mut TestAppContext) {
@@ -4067,6 +4079,13 @@ mod tests {
         executor.advance_clock(Duration::from_millis(600));
         cx.run_until_parked();
         assert!(cx.debug_bounds("tooltip").is_some());
+        assert!(
+            cx.debug_bounds(crate::keybindings::shortcut(
+                "tooltip-title-Settings · ⌘,",
+                "tooltip-title-Settings · Ctrl+,"
+            ))
+            .is_some()
+        );
     }
 
     #[gpui::test]
@@ -4228,15 +4247,4 @@ mod tests {
             }
         });
     }
-}
-
-fn should_check_updates_on_launch(preview_active: bool) -> bool {
-    !cfg!(test) && !preview_active
-}
-
-#[cfg(test)]
-#[test]
-fn launch_update_checks_are_disabled_in_tests() {
-    assert!(!should_check_updates_on_launch(false));
-    assert!(!should_check_updates_on_launch(true));
 }

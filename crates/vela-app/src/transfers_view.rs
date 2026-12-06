@@ -916,11 +916,7 @@ impl Transfers {
                             div()
                                 .id("transfer-disclosure")
                                 .role(Role::Button)
-                                .aria_label(if self.expanded {
-                                    "Hide Transfers"
-                                } else {
-                                    "Show Transfers"
-                                })
+                                .aria_label("Transfer Queue")
                                 .tooltip(crate::context_menu::tooltip(if self.expanded {
                                     "Hide Transfers"
                                 } else {

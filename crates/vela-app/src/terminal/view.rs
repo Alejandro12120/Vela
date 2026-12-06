@@ -202,6 +202,15 @@ impl TerminalView {
             .unwrap_or_else(|| format!("Terminal {}", self.number))
     }
 
+    /// The terminal's `ssh` process, once it has started.
+    pub fn process_id(&self) -> Option<u32> {
+        self.terminal
+            .as_ref()?
+            .process
+            .as_ref()
+            .and_then(|process| process.pid())
+    }
+
     pub fn failed(&self) -> bool {
         self.error.is_some() || self.terminal.as_ref().is_some_and(Terminal::ended)
     }

@@ -1127,6 +1127,10 @@ impl Workspace {
                     .truncate()
                     .text_size(px(12.))
                     .text_color(theme.secondary_text)
+                    .id(ElementId::named_usize("edit-remote-path", i))
+                    .tooltip(crate::context_menu::tooltip(
+                        target.remote_path.display().to_string(),
+                    ))
                     .child(target.remote_path.display().to_string()),
             )
             .child(

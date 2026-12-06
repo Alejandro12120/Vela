@@ -1298,6 +1298,9 @@ impl Workspace {
                                             cx.notify();
                                         }),
                                     )
+                                    .tooltip(crate::context_menu::tooltip(format!(
+                                        "Remove {value}"
+                                    )))
                                     .size(px(18.))
                                     .border_color(gpui::transparent_black())
                                     .bg(gpui::transparent_black())

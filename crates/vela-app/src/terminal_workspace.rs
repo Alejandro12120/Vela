@@ -294,6 +294,10 @@ impl Workspace {
                         tab_icon_button(
                             ("close-terminal", tab.entity_id()),
                             "Close Terminal",
+                            format!(
+                                "Close Terminal · {}",
+                                crate::keybindings::shortcut("⌘W", "Ctrl+⇧W")
+                            ),
                             IconName::Close,
                             control_theme,
                             cx.listener(move |this, _, window, cx| {
@@ -324,6 +328,10 @@ impl Workspace {
                     .child(tab_icon_button(
                         "add-terminal-tab",
                         "New Terminal",
+                        format!(
+                            "New Terminal · {}",
+                            crate::keybindings::shortcut("⌘T", "Ctrl+⇧T")
+                        ),
                         IconName::Plus,
                         theme,
                         cx.listener(|this, _, window, cx| this.new_terminal(window, cx)),

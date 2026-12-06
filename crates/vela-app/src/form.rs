@@ -610,6 +610,7 @@ impl Form {
                     theme,
                     cx.listener(|this, _, window, cx| this.refresh_keys(window, cx)),
                 )
+                .tooltip(crate::context_menu::tooltip("Check Again"))
                 .size(px(22.)),
             );
 

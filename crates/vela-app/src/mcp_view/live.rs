@@ -740,6 +740,7 @@ impl Workspace {
                                     cx.notify();
                                 }),
                             )
+                            .tooltip(crate::context_menu::tooltip(format!("{label} Request")))
                             .debug_selector(move || label.into())
                         })
                         .into_iter()
@@ -1031,6 +1032,7 @@ impl Workspace {
                         cx.notify();
                     }),
                 )
+                .tooltip(crate::context_menu::tooltip(format!("{label} Request")))
                 .debug_selector(move || label.into())
             }),
         );

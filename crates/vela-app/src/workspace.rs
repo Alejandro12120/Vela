@@ -1239,6 +1239,7 @@ impl Workspace {
             let result = async {
                 let session = client.connect_with_cancel(spec, cancel.clone()).await?;
                 dev::log(format_args!("connected {}", server.display_name()));
+                dev::log(crate::connection_security::Security::new(session.kex()).log_line());
                 if cancel.is_cancelled() {
                     let _ = session.disconnect().await;
                     return Err(Error::Cancelled);
@@ -2267,9 +2268,10 @@ impl Workspace {
             .servers
             .iter()
             .find(|server| Some(&server.id) == self.selected.as_ref())
-            && let Some(Connection::Connected { panes, .. }) = self.connections.get(&server.id)
+            && let Some(Connection::Connected { panes, session }) = self.connections.get(&server.id)
         {
             let id = server.id.clone();
+            let security = crate::connection_security::Security::of(session);
             let terminal_label = (panes.view == SessionView::Terminal)
                 .then(|| external_terminal::action_label("Open", ExternalTerminals::selected(cx)));
             let mcp_status = self.mcp_header_status(&id);
@@ -2292,6 +2294,15 @@ impl Workspace {
             let layout = SessionHeaderLayout::new(
                 window.viewport_size().width - sidebar_width,
                 session_identity_width(window),
+                crate::file_workspace::SecurityWidths {
+                    identity: crate::file_workspace::session_identity_content_width(
+                        window,
+                        server.display_name(),
+                        &format!("{}@{}", server.user, server.host),
+                    ),
+                    widest: crate::connection_security::widest_label_width(window),
+                    label: crate::connection_security::label_width(window, &security),
+                },
                 agents_width,
                 mcp_status.is_visible().then(|| {
                     header_text_width(window, &mcp_status.button_label(), 13.).min(MCP_LABEL_MAX)
@@ -2312,6 +2323,9 @@ impl Workspace {
                 cx,
             );
             let tab_strip = self.terminal_strip(&id, theme, cx);
+            let security =
+                crate::connection_security::indicator(security, layout.security_icon_only, theme)
+                    .into_any_element();
             return panes.render(
                 cx,
                 server,
@@ -2363,6 +2377,7 @@ impl Workspace {
                     }),
                     layout,
                     tab_strip,
+                    security,
                 ),
                 theme,
                 (mcp_header, self.edit_header(edit_count, theme, cx)),

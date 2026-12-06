@@ -8,6 +8,7 @@
 mod accessibility;
 mod appearance;
 mod components;
+mod connection_security;
 mod context_menu;
 mod dev;
 mod drop_target;

@@ -15,8 +15,10 @@
 //! stored: they are parsed here and dropped, so error text keeps only the lines
 //! OpenSSH prints without `-v`.
 
+#[cfg(feature = "desktop")]
 use std::{collections::VecDeque, io, time::Duration};
 
+#[cfg(feature = "desktop")]
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
     process::Command,
@@ -28,18 +30,23 @@ use tokio::{
 /// reports the algorithm and host key from `choose_kex` and
 /// `choose_hostkeyalg`; earlier releases report everything from
 /// `kex_choose_conf`. Both are included so either layout is captured.
+#[cfg(feature = "desktop")]
 pub(crate) const LOG_VERBOSE: &str =
     "LogVerbose=*:choose_kex():*,*:choose_hostkeyalg():*,*:kex_choose_conf():*";
 
 /// `LogVerbose` appeared in OpenSSH 8.5. Older clients reject it as a bad
 /// option, so the connection would fail; they get no option and "Unknown".
+#[cfg(feature = "desktop")]
 const LOG_VERBOSE_SINCE: (u32, u32) = (8, 5);
 
 /// Bytes of non-debug stderr kept for error reports.
+#[cfg(feature = "desktop")]
 const STDERR_LIMIT: usize = 64 * 1024;
 /// A "kex: …" line is well under this; longer debug lines are dropped unread.
+#[cfg(feature = "desktop")]
 const DEBUG_LINE_LIMIT: usize = 1024;
 /// Algorithm names are short ASCII identifiers.
+#[cfg(feature = "desktop")]
 const NAME_LIMIT: usize = 128;
 
 /// The algorithms negotiated by the connection to the target host.
@@ -67,6 +74,7 @@ impl KexInfo {
         is_post_quantum(&self.algorithm)
     }
 
+    #[cfg(feature = "desktop")]
     fn complete(&self) -> bool {
         self.host_key.is_some() && self.outgoing.is_some() && self.incoming.is_some()
     }
@@ -82,6 +90,7 @@ pub fn is_post_quantum(algorithm: &str) -> bool {
 
 /// Whether the system `ssh` accepts [`LOG_VERBOSE`]. Probed once per process
 /// with `ssh -V`; an unreadable version counts as unsupported.
+#[cfg(feature = "desktop")]
 pub(crate) async fn log_verbose_supported() -> bool {
     static SUPPORTED: OnceCell<bool> = OnceCell::const_new();
     *SUPPORTED
@@ -107,6 +116,7 @@ pub(crate) async fn log_verbose_supported() -> bool {
 
 /// Reads `OpenSSH_10.6p2, …`, `OpenSSH_9.2p1 Debian-2+deb12u3, …` or
 /// `OpenSSH_for_Windows_9.5p1, …`.
+#[cfg(feature = "desktop")]
 fn openssh_version(text: &str) -> Option<(u32, u32)> {
     let rest = text.split_once("OpenSSH_")?.1;
     let rest = rest.strip_prefix("for_Windows_").unwrap_or(rest);
@@ -119,6 +129,7 @@ fn openssh_version(text: &str) -> Option<(u32, u32)> {
 /// Reads a child's stderr to EOF. Non-debug output is returned, capped to its
 /// last [`STDERR_LIMIT`] bytes. Debug lines are parsed for the key exchange of
 /// process `pid` and discarded.
+#[cfg(feature = "desktop")]
 pub(crate) async fn read_stderr<R: AsyncRead + Unpin>(
     mut reader: R,
     pid: Option<u32>,
@@ -138,6 +149,7 @@ pub(crate) async fn read_stderr<R: AsyncRead + Unpin>(
 }
 
 /// Waits up to `wait` for a complete report and returns what was captured.
+#[cfg(feature = "desktop")]
 pub(crate) async fn negotiated(
     receiver: &mut watch::Receiver<Option<KexInfo>>,
     wait: Duration,
@@ -150,6 +162,7 @@ pub(crate) async fn negotiated(
     receiver.borrow().clone()
 }
 
+#[cfg(feature = "desktop")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Line {
     /// Fewer than the bytes of a level prefix seen.
@@ -163,6 +176,7 @@ enum Line {
     Notice,
 }
 
+#[cfg(feature = "desktop")]
 struct StderrSink {
     kept: VecDeque<u8>,
     line: Vec<u8>,
@@ -173,14 +187,17 @@ struct StderrSink {
 }
 
 /// `debug1:`, `debug2:` or `debug3:`.
+#[cfg(feature = "desktop")]
 const DEBUG_PREFIX: usize = 7;
 
 /// OpenSSH 10.1 and later print this block (`WarnWeakCrypto`, on by default)
 /// when the server offers no post-quantum key exchange. It is not an error: it
 /// is dropped so it never reads as a failure's cause, and the header indicator
 /// reports the same fact.
+#[cfg(feature = "desktop")]
 const PQ_WARNING: &[u8] = b"** WARNING: connection is not using a post-quantum key exchange";
 
+#[cfg(feature = "desktop")]
 impl StderrSink {
     fn new(pid: Option<u32>) -> Self {
         Self {
@@ -280,6 +297,7 @@ impl StderrSink {
     }
 }
 
+#[cfg(feature = "desktop")]
 fn is_debug_prefix(prefix: &[u8]) -> bool {
     matches!(prefix, [b'd', b'e', b'b', b'u', b'g', b'1'..=b'3', b':'])
 }
@@ -287,17 +305,20 @@ fn is_debug_prefix(prefix: &[u8]) -> bool {
 /// The functions [`LOG_VERBOSE`] forces. OpenSSH puts their tag before the
 /// message only when the line was forced, so untagged lines, such as those of
 /// a `ProxyJump` child logging at `DEBUG`, never count.
+#[cfg(feature = "desktop")]
 const TAGS: [&str; 3] = [
     ":choose_kex():",
     ":choose_hostkeyalg():",
     ":kex_choose_conf():",
 ];
 
+#[cfg(feature = "desktop")]
 struct KexParser {
     pid: Option<u32>,
     current: Option<KexInfo>,
 }
 
+#[cfg(feature = "desktop")]
 impl KexParser {
     fn new(pid: Option<u32>) -> Self {
         Self { pid, current: None }
@@ -388,6 +409,7 @@ impl KexParser {
 
 /// Accepts one algorithm identifier. "(no match)" and anything that is not a
 /// plain name are rejected rather than guessed.
+#[cfg(feature = "desktop")]
 fn algorithm_name(text: &str) -> Option<String> {
     let text = text.trim();
     (!text.is_empty()
@@ -398,7 +420,7 @@ fn algorithm_name(text: &str) -> Option<String> {
     .then(|| text.to_owned())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
 mod tests {
     use super::*;
 

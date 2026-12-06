@@ -8,11 +8,11 @@ use std::{
     path::Path,
 };
 
-#[cfg(windows)]
+#[cfg(all(feature = "desktop", windows))]
 use std::path::PathBuf;
 
 /// `CREATE_NO_WINDOW`: a console child starts without flashing a console window.
-#[cfg(windows)]
+#[cfg(all(feature = "desktop", windows))]
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// A directory builder whose directories only the owner can enter on Unix.
@@ -115,7 +115,7 @@ pub fn symlink(target: &Path, link: &Path) -> io::Result<()> {
 /// A tool shipped with Windows under `System32`, such as `OpenSSH\ssh.exe`.
 /// The absolute path keeps a Git for Windows or MSYS2 copy earlier in `PATH`
 /// from replacing it. Without `SystemRoot`, the bare file name uses `PATH`.
-#[cfg(windows)]
+#[cfg(all(feature = "desktop", windows))]
 pub fn system_tool(relative: &str) -> PathBuf {
     std::env::var_os("SystemRoot")
         .map(|root| Path::new(&root).join("System32").join(relative))
@@ -130,6 +130,7 @@ pub fn system_tool(relative: &str) -> PathBuf {
 }
 
 /// Keeps a console child from opening its own window.
+#[cfg(feature = "desktop")]
 pub fn hide_console(command: &mut std::process::Command) -> &mut std::process::Command {
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(command, CREATE_NO_WINDOW);
@@ -141,6 +142,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(feature = "desktop")]
     fn system_tools_prefer_system32() {
         let ssh = system_tool(r"OpenSSH\ssh.exe");
         if let Some(root) = std::env::var_os("SystemRoot")

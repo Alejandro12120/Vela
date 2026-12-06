@@ -4,16 +4,18 @@ use std::{
     io,
     path::Component,
     path::Path,
-    process::Stdio,
     sync::atomic::{AtomicBool, Ordering},
     task::Poll,
     time::{Duration, SystemTime},
 };
 
-use std::path::PathBuf;
+#[cfg(feature = "desktop")]
+use std::{path::PathBuf, process::Stdio};
 
 use futures_lite::StreamExt;
-use openssh_sftp_client::{Sftp, SftpOptions, error::SftpErrorKind, metadata::MetaData};
+#[cfg(any(feature = "desktop", test))]
+use openssh_sftp_client::SftpOptions;
+use openssh_sftp_client::{Sftp, error::SftpErrorKind, metadata::MetaData};
 use sha2::{Digest, Sha256};
 use tokio::{
     fs,
@@ -21,17 +23,15 @@ use tokio::{
     task::JoinSet,
     time::timeout,
 };
+#[cfg(feature = "desktop")]
 use tokio::{
     io::{self as tokio_io, AsyncRead, AsyncReadExt, AsyncWrite},
     process::Command,
 };
 
-use crate::ssh::ConnectionSpec;
-use crate::{
-    Error,
-    path::remote,
-    ssh::{self, Master, Process},
-};
+#[cfg(feature = "desktop")]
+use crate::ssh::{self, ConnectionSpec, Master, Process};
+use crate::{Error, path::remote};
 
 mod pipeline;
 #[cfg(test)]
@@ -124,9 +124,11 @@ impl Entry {
 /// unprivileged maximum) lets them run apart. Measured at 15-45 % more
 /// throughput on loopback.
 #[cfg(target_os = "linux")]
+#[cfg(feature = "desktop")]
 const PIPE_SIZE: libc::c_int = 1024 * 1024;
 
 #[cfg(target_os = "linux")]
+#[cfg(feature = "desktop")]
 fn enlarge_pipe(pipe: &impl std::os::fd::AsRawFd) {
     // SAFETY: `pipe` owns a valid descriptor for the duration of the call. A
     // refusal only leaves the pipe at its default size.
@@ -137,6 +139,7 @@ fn enlarge_pipe(pipe: &impl std::os::fd::AsRawFd) {
 /// (host key, password, passphrase) reach the user through askpass. The
 /// readiness budget pauses while a prompt waits for an answer.
 #[cfg(windows)]
+#[cfg(feature = "desktop")]
 pub(crate) async fn open(master: &mut Master) -> Result<(Sftp, Process), Error> {
     let log_kex = crate::kex::log_verbose_supported().await;
     let mut mode = vec!["-s"];
@@ -182,6 +185,7 @@ pub(crate) async fn open(master: &mut Master) -> Result<(Sftp, Process), Error> 
 }
 
 #[cfg(unix)]
+#[cfg(feature = "desktop")]
 pub(crate) async fn open(master: &mut Master) -> Result<(Sftp, Process), Error> {
     let mut process = Process::spawn(
         ssh::command(
@@ -221,12 +225,17 @@ pub(crate) async fn open(master: &mut Master) -> Result<(Sftp, Process), Error> 
     Err(Error::Sftp(format!("{err}\n{stderr}")))
 }
 
+#[cfg(feature = "desktop")]
 pub(crate) async fn close(sftp: Option<Sftp>, mut process: Process) -> io::Result<()> {
+    close_stream(sftp).await;
+    process.stop().await?;
+    Ok(())
+}
+
+pub(crate) async fn close_stream(sftp: Option<Sftp>) {
     if let Some(sftp) = sftp {
         let _ = timeout(CLOSE_TIMEOUT, sftp.close()).await;
     }
-    process.stop().await?;
-    Ok(())
 }
 
 fn listing_error(error: openssh_sftp_client::Error) -> Error {
@@ -319,6 +328,7 @@ pub(crate) async fn remove_dir(sftp: &Sftp, path: &Path) -> Result<(), Error> {
     Err(error.into())
 }
 
+#[cfg(feature = "desktop")]
 pub(crate) async fn rename_exclusive(
     sftp: &Sftp,
     spec: &ConnectionSpec,
@@ -358,6 +368,7 @@ pub(crate) async fn rename_exclusive(
     result
 }
 
+#[cfg(feature = "desktop")]
 async fn rename_v3(
     spec: &ConnectionSpec,
     control_dir: &Path,
@@ -411,6 +422,7 @@ async fn rename_v3(
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "SFTP rename timed out"))?
 }
 
+#[cfg(feature = "desktop")]
 async fn relay_without_extensions(
     mut server: impl AsyncRead + Unpin,
     mut client: impl AsyncWrite + Unpin,

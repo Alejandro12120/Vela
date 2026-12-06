@@ -223,6 +223,7 @@ impl Render for LeftPicker {
                 )
                 .track_focus(&self.trigger)
                 .aria_label(format!("Left pane source: {label}"))
+                .tooltip(crate::context_menu::tooltip(label.clone()))
                 .h(px(22.))
                 .max_w_full()
                 .px_1()

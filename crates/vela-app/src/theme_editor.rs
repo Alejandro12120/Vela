@@ -559,6 +559,7 @@ impl Workspace {
                                     this.close_theme_editor(window, cx);
                                 }),
                             )
+                            .tooltip(crate::context_menu::tooltip("Close"))
                             .size(px(26.))
                             .px_0(),
                         ),

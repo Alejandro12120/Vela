@@ -460,6 +460,9 @@ impl Workspace {
                                 this.confirm_update(window, cx);
                             }
                         }
+                        if should_check_updates_on_launch(dev::update_state().is_some()) {
+                            this.check_for_updates(window, cx);
+                        }
                         if let Some(name) = dev::autoconnect()
                             && let Some(server) = this.servers.iter().find(|server| server.display_name() == name)
                         {
@@ -2230,6 +2233,15 @@ impl Workspace {
             true,
             theme,
         )
+        .tooltip(crate::context_menu::tooltip(format!(
+            "{} · {}",
+            if self.sidebar_visible.get() {
+                "Hide Sidebar"
+            } else {
+                "Show Sidebar"
+            },
+            crate::keybindings::shortcut("⌘S", "Ctrl+S")
+        )))
         .aria_keyshortcuts(crate::keybindings::shortcut("Meta+S", "Control+S"))
         .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)))
     }
@@ -2322,6 +2334,10 @@ impl Workspace {
                                             this.new_terminal(window, cx)
                                         }),
                                     )
+                                    .tooltip(crate::context_menu::tooltip(format!(
+                                        "New Terminal · {}",
+                                        crate::keybindings::shortcut("⌘T", "Ctrl+⇧T")
+                                    )))
                                     .h(px(26.))
                                     .w(px(26.))
                                     .px_0(),
@@ -4042,6 +4058,18 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn sidebar_icon_shows_tooltip(cx: &mut TestAppContext) {
+        let executor = cx.executor();
+        let dir = tempfile::tempdir().unwrap();
+        let (_, cx) = open(dir.path(), cx);
+        let button = cx.debug_bounds("settings").unwrap();
+        cx.simulate_mouse_move(button.center(), None, Modifiers::none());
+        executor.advance_clock(Duration::from_millis(600));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("tooltip").is_some());
+    }
+
+    #[gpui::test]
     async fn updater_button_and_progress_bar_reflect_update_states(cx: &mut TestAppContext) {
         let executor = cx.executor();
         let dir = tempfile::tempdir().unwrap();
@@ -4200,4 +4228,15 @@ mod tests {
             }
         });
     }
+}
+
+fn should_check_updates_on_launch(preview_active: bool) -> bool {
+    !cfg!(test) && !preview_active
+}
+
+#[cfg(test)]
+#[test]
+fn launch_update_checks_are_disabled_in_tests() {
+    assert!(!should_check_updates_on_launch(false));
+    assert!(!should_check_updates_on_launch(true));
 }

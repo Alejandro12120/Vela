@@ -245,6 +245,13 @@ impl Menu {
 
 pub struct Tooltip(pub gpui::SharedString);
 
+pub fn tooltip(
+    text: impl Into<gpui::SharedString>,
+) -> impl Fn(&mut Window, &mut gpui::App) -> gpui::AnyView {
+    let text = text.into();
+    move |_, cx| cx.new(|_| Tooltip(text.clone())).into()
+}
+
 impl Tooltip {
     pub fn wrapped(text: gpui::SharedString) -> impl gpui::Render {
         WrappedTooltip(text)
@@ -255,8 +262,16 @@ impl gpui::Render for Tooltip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
         let theme = Theme::current(window, cx);
         let (title, details) = self.0.split_once('\n').unwrap_or((&self.0, ""));
+        let title = title.to_owned();
         tooltip_surface(theme)
-            .child(title.to_owned())
+            .child(
+                gpui::div()
+                    .debug_selector({
+                        let title = title.clone();
+                        move || format!("tooltip-title-{title}")
+                    })
+                    .child(title),
+            )
             .when(!details.is_empty(), |tooltip| {
                 tooltip.child(
                     div()

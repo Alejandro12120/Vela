@@ -916,7 +916,16 @@ impl Transfers {
                             div()
                                 .id("transfer-disclosure")
                                 .role(Role::Button)
-                                .aria_label("Transfer Queue")
+                                .aria_label(if self.expanded {
+                                    "Hide Transfers"
+                                } else {
+                                    "Show Transfers"
+                                })
+                                .tooltip(crate::context_menu::tooltip(if self.expanded {
+                                    "Hide Transfers"
+                                } else {
+                                    "Show Transfers"
+                                }))
                                 .aria_expanded(self.expanded)
                                 .tab_index(0)
                                 .cursor_pointer()
@@ -1049,6 +1058,7 @@ impl Transfers {
                                     cx.notify();
                                 }),
                             )
+                            .tooltip(crate::context_menu::tooltip("Dismiss"))
                             .w(px(28.))
                             .px_0(),
                         ),

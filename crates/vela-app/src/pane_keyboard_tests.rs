@@ -643,3 +643,22 @@ async fn pressing_blank_space_of_a_selected_row_does_not_start_a_box(cx: &mut Te
         Modifiers::none(),
     );
 }
+
+#[gpui::test]
+async fn refresh_toolbar_shows_shortcut_tooltip(cx: &mut TestAppContext) {
+    let executor = cx.executor();
+    let dir = tempfile::tempdir().unwrap();
+    let (_, cx) = open_pane(dir.path(), cx);
+    let button = cx.debug_bounds("refresh").unwrap();
+    cx.simulate_mouse_move(button.center(), None, gpui::Modifiers::none());
+    executor.advance_clock(std::time::Duration::from_millis(600));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("tooltip").is_some());
+    assert!(
+        cx.debug_bounds(crate::keybindings::shortcut(
+            "tooltip-title-Refresh · ⌘R",
+            "tooltip-title-Refresh · Ctrl+R"
+        ))
+        .is_some()
+    );
+}

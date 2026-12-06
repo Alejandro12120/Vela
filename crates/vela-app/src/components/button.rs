@@ -112,10 +112,17 @@ pub fn tab_icon_button(
         .hover(move |style| style.bg(theme.text.opacity(0.10)).text_color(theme.text))
         .active(move |style| style.bg(theme.text.opacity(0.16)))
         .focus(move |style| style.bg(theme.selection))
-        .tooltip(move |_, cx| {
-            cx.new(|_| crate::context_menu::Tooltip(label.into()))
-                .into()
-        })
+        .tooltip(crate::context_menu::tooltip(match label {
+            "Close Terminal" => format!(
+                "{label} · {}",
+                crate::keybindings::shortcut("⌘W", "Ctrl+⇧W")
+            ),
+            "New Terminal" => format!(
+                "{label} · {}",
+                crate::keybindings::shortcut("⌘T", "Ctrl+⇧T")
+            ),
+            _ => label.to_owned(),
+        }))
         .on_click(on_click)
         .child(icon(name).size(px(12.)).text_color(theme.secondary_text))
 }

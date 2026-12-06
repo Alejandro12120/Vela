@@ -991,6 +991,10 @@ impl Pane {
                     self.target(Navigation::Back).is_some(),
                     theme,
                 )
+                .tooltip(crate::context_menu::tooltip(format!(
+                    "Back · {}",
+                    crate::keybindings::shortcut("⌘[", "Ctrl+[")
+                )))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.list_focus.focus(window, cx);
                     this.navigate(Navigation::Back, window, cx);
@@ -1004,6 +1008,10 @@ impl Pane {
                     self.target(Navigation::Forward).is_some(),
                     theme,
                 )
+                .tooltip(crate::context_menu::tooltip(format!(
+                    "Forward · {}",
+                    crate::keybindings::shortcut("⌘]", "Ctrl+]")
+                )))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.list_focus.focus(window, cx);
                     this.navigate(Navigation::Forward, window, cx);
@@ -1017,6 +1025,10 @@ impl Pane {
                     self.target(Navigation::Up).is_some(),
                     theme,
                 )
+                .tooltip(crate::context_menu::tooltip(format!(
+                    "Enclosing Folder · {}",
+                    crate::keybindings::shortcut("⌘↑", "Ctrl+↑")
+                )))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.list_focus.focus(window, cx);
                     this.navigate(Navigation::Up, window, cx);
@@ -1106,12 +1118,15 @@ impl Pane {
                 })),
             )
             .child(
-                icon_button("refresh", "Refresh", IconName::Refresh, true, theme).on_click(
-                    cx.listener(|this, _, window, cx| {
+                icon_button("refresh", "Refresh", IconName::Refresh, true, theme)
+                    .tooltip(crate::context_menu::tooltip(format!(
+                        "Refresh · {}",
+                        crate::keybindings::shortcut("⌘R", "Ctrl+R")
+                    )))
+                    .on_click(cx.listener(|this, _, window, cx| {
                         this.list_focus.focus(window, cx);
                         this.refresh(window, cx);
-                    }),
-                ),
+                    })),
             )
             .child(
                 icon_button(
@@ -1129,6 +1144,15 @@ impl Pane {
                     true,
                     theme,
                 )
+                .tooltip(crate::context_menu::tooltip(format!(
+                    "{} · {}",
+                    if self.tree.show_hidden {
+                        "Hide Hidden Files"
+                    } else {
+                        "Show Hidden Files"
+                    },
+                    crate::keybindings::shortcut("⌘⇧.", "Ctrl+⇧.")
+                )))
                 .when(self.tree.show_hidden, |button| {
                     button.bg(theme.text_selection)
                 })
@@ -1898,6 +1922,7 @@ pub fn icon_button(
 ) -> Stateful<Div> {
     div()
         .id(id)
+        .debug_selector(move || id.to_owned())
         .role(Role::Button)
         .aria_label(label)
         .h(px(28.))

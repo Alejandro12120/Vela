@@ -26,6 +26,7 @@ use crate::{
     ConnectionSpec, Entry, Error,
     agent::{self, AgentError, AgentKey},
     askpass,
+    kex::KexInfo,
     path::remote,
     sftp, ssh, transfer,
 };
@@ -243,6 +244,7 @@ impl Client {
                         commands: send_command,
                         terminal,
                         processes,
+                        kex: master.kex.clone().map(Arc::new),
                         #[cfg(windows)]
                         askpass: master.askpass.channels(),
                     }));
@@ -387,7 +389,7 @@ async fn connect(
         biased;
         _ = stopping.recv() => Err(Error::Cancelled),
         _ = cancel.recv() => Err(Error::Cancelled),
-        result = sftp::open(&master) => result,
+        result = sftp::open(&mut master) => result,
     };
     match channel {
         Ok((channel, process)) => Ok((master, channel, process)),
@@ -493,9 +495,18 @@ pub struct Session {
     /// Askpass variables for each terminal's own `ssh.exe`.
     #[cfg(windows)]
     askpass: Arc<askpass::Channels>,
+    /// Algorithms negotiated when the connection was established.
+    kex: Option<Arc<KexInfo>>,
 }
 
 impl Session {
+    /// The negotiated key exchange, host key and ciphers. `None` when OpenSSH
+    /// did not report them (a client older than 8.5, or an unexpected log
+    /// format), never a guess.
+    pub fn kex(&self) -> Option<&KexInfo> {
+        self.kex.as_deref()
+    }
+
     /// Whether the worker has stopped accepting commands for this session.
     pub fn is_closed(&self) -> bool {
         self.commands.is_closed()

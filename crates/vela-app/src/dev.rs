@@ -178,6 +178,12 @@ pub fn glass() -> Option<vela_core::appearance::Glass> {
     )
 }
 
+/// `VELA_DEV_KEX=pq|classical|unknown` replaces every session's reported key
+/// exchange in the header indicator, for captures.
+pub fn kex() -> Option<crate::connection_security::Security> {
+    crate::connection_security::sample(&value("VELA_DEV_KEX")?)
+}
+
 pub fn logging() -> bool {
     value("VELA_DEV_LOG").as_deref() == Some("1")
 }

@@ -137,23 +137,37 @@ fn enlarge_pipe(pipe: &impl std::os::fd::AsRawFd) {
 /// (host key, password, passphrase) reach the user through askpass. The
 /// readiness budget pauses while a prompt waits for an answer.
 #[cfg(windows)]
-pub(crate) async fn open(master: &Master) -> Result<(Sftp, Process), Error> {
-    let mut command = ssh::command(&master.spec, &master.control_dir, &["-s"], &["sftp"]);
+pub(crate) async fn open(master: &mut Master) -> Result<(Sftp, Process), Error> {
+    let log_kex = crate::kex::log_verbose_supported().await;
+    let mut mode = vec!["-s"];
+    if log_kex {
+        mode.extend(["-o", crate::kex::LOG_VERBOSE]);
+    }
+    let mut command = ssh::command(&master.spec, &master.control_dir, &mode, &["sftp"]);
     master.askpass.configure(&mut command)?;
     let mut process = Process::spawn(command.stdin(Stdio::piped()).stdout(Stdio::piped()))?;
     let stdin = process.child.stdin.take().expect("piped stdin");
     let stdout = process.child.stdout.take().expect("piped stdout");
     let timer = master.askpass.readiness_timer(master.readiness_timeout);
-    let err = tokio::select! {
+    let opened = tokio::select! {
         result = Sftp::new(
             stdin,
             stdout,
             SftpOptions::default().flush_interval(Duration::ZERO),
-        ) => match result {
-            Ok(sftp) => return Ok((sftp, process)),
-            Err(err) => err.to_string(),
-        },
-        _ = timer => "Timed out starting the SFTP subsystem".into(),
+        ) => result.map_err(|err| err.to_string()),
+        _ = timer => Err("Timed out starting the SFTP subsystem".into()),
+    };
+    let err = match opened {
+        Ok(sftp) => {
+            // This `ssh.exe` negotiated the connection, and its report
+            // preceded authentication. Terminals open their own connections,
+            // so the session's report describes file transfers.
+            if log_kex {
+                master.kex = process.kex().await;
+            }
+            return Ok((sftp, process));
+        }
+        Err(err) => err,
     };
     // A failed login ends ssh.exe. Report it like a failed master on Unix.
     let exited = timeout(CLOSE_TIMEOUT, process.child.wait()).await;
@@ -168,7 +182,7 @@ pub(crate) async fn open(master: &Master) -> Result<(Sftp, Process), Error> {
 }
 
 #[cfg(unix)]
-pub(crate) async fn open(master: &Master) -> Result<(Sftp, Process), Error> {
+pub(crate) async fn open(master: &mut Master) -> Result<(Sftp, Process), Error> {
     let mut process = Process::spawn(
         ssh::command(
             &master.spec,

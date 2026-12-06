@@ -113,6 +113,8 @@ struct Fixture {
     temp: TempDir,
     port: u16,
     user: String,
+    /// Extra sshd_config lines for the next `start_server`.
+    sshd_extra: String,
 }
 
 impl Fixture {
@@ -161,6 +163,7 @@ impl Fixture {
             temp,
             port,
             user,
+            sshd_extra: String::new(),
         };
         fixture.start_server();
         fixture
@@ -179,8 +182,8 @@ impl Fixture {
                 "ListenAddress 127.0.0.1\nPort {}\nHostKey {base}/host\nPidFile {base}/pid\n\
              AuthorizedKeysFile {base}/authorized\nUsePAM no\nStrictModes no\n\
              PasswordAuthentication no\nKbdInteractiveAuthentication no\nMaxAuthTries 1\n\
-             Subsystem sftp internal-sftp\n",
-                self.port,
+             Subsystem sftp internal-sftp\n{}",
+                self.port, self.sshd_extra,
             ),
         )
         .unwrap();
@@ -440,6 +443,96 @@ async fn lists_agent_keys_and_connects_with_the_stored_public_key() {
         .unwrap();
     assert_eq!(identities, vec![stored.clone()]);
     let session = trust_first(&client, spec).await;
+    disconnect(&session).await;
+}
+
+/// The connection-owning ssh reports the algorithms it negotiated with the
+/// target. Local OpenSSH (10.x here) offers a hybrid post-quantum exchange by
+/// default; a client limited to curve25519 must be reported as classical.
+#[tokio::test]
+async fn reports_the_negotiated_key_exchange() {
+    let mut fixture = Fixture::start();
+    let client = client();
+    let session = trust_first(&client, fixture.spec("b.pub")).await;
+    let kex = session.kex().expect("key exchange reported").clone();
+    eprintln!("Default key exchange: {kex:?}");
+    assert!(kex.is_post_quantum(), "{kex:?}");
+    assert_eq!(kex.host_key.as_deref(), Some("ssh-ed25519"));
+    assert!(kex.outgoing.is_some() && kex.incoming.is_some());
+    disconnect(&session).await;
+
+    fs::write(fixture.path("config"), "KexAlgorithms curve25519-sha256\n").unwrap();
+    let session = connect(&client, fixture.spec("b.pub"), unexpected)
+        .await
+        .unwrap();
+    let kex = session.kex().expect("key exchange reported");
+    eprintln!("Restricted key exchange: {kex:?}");
+    assert_eq!(kex.algorithm, "curve25519-sha256");
+    assert!(!kex.is_post_quantum());
+    disconnect(&session).await;
+
+    // A server without a post-quantum exchange, as an older OpenSSH would be.
+    fs::write(fixture.path("config"), "").unwrap();
+    drop(fixture.server.take());
+    fixture.sshd_extra = "KexAlgorithms curve25519-sha256\n".into();
+    fixture.start_server();
+    let session = connect(&client, fixture.spec("b.pub"), unexpected)
+        .await
+        .unwrap();
+    let kex = session.kex().expect("key exchange reported");
+    eprintln!("Server-limited key exchange: {kex:?}");
+    assert_eq!(kex.algorithm, "curve25519-sha256");
+    assert!(!kex.is_post_quantum());
+    disconnect(&session).await;
+
+    // Error text keeps only what OpenSSH prints without debug logging. The
+    // OpenSSH 10.1+ post-quantum warning is not part of it either.
+    let Err(Error::AuthFailed { stderr, .. }) =
+        connect(&client, fixture.spec("a.pub"), unexpected).await
+    else {
+        panic!("expected an authentication failure");
+    };
+    // With `MaxAuthTries 1` the server's disconnect can reach the client
+    // before its own "Permission denied" line, depending on timing and the
+    // OpenSSH build, so either message is a valid failure report.
+    assert!(
+        stderr.contains("Permission denied") || stderr.contains("Too many authentication failures"),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("debug") && !stderr.contains("kex:") && !stderr.contains("** "),
+        "{stderr}"
+    );
+}
+
+/// A ProxyJump client shares the master's stderr. Its own key exchange, even
+/// when it logs at DEBUG, must not be reported as the target's.
+#[tokio::test]
+async fn reports_the_target_key_exchange_through_proxy_jump() {
+    let fixture = Fixture::start();
+    let client = client();
+    disconnect(&trust_first(&client, fixture.spec("b.pub")).await).await;
+    fs::write(
+        fixture.path("config"),
+        format!(
+            "Host jump\n  HostName 127.0.0.1\n  Port {port}\n  User {user}\n  \
+             KexAlgorithms curve25519-sha256\n  LogLevel DEBUG\n  IdentitiesOnly yes\n  \
+             IdentityFile {identity}\n  IdentityAgent {agent}\n  UserKnownHostsFile {known}\n\
+             Host 127.0.0.1\n  ProxyJump jump\n",
+            port = fixture.port,
+            user = fixture.user,
+            identity = fixture.path("b.pub").display(),
+            agent = fixture.path("agent").display(),
+            known = fixture.path("known_hosts").display(),
+        ),
+    )
+    .unwrap();
+    let session = connect(&client, fixture.spec("b.pub"), unexpected)
+        .await
+        .unwrap();
+    let kex = session.kex().expect("key exchange reported");
+    eprintln!("Key exchange through ProxyJump: {kex:?}");
+    assert!(kex.is_post_quantum(), "{kex:?}");
     disconnect(&session).await;
 }
 

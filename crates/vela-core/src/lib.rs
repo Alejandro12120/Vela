@@ -6,6 +6,7 @@ pub mod askpass;
 pub mod config;
 pub mod edit;
 mod error;
+pub mod kex;
 pub mod local;
 pub mod path;
 pub mod platform;
@@ -15,6 +16,7 @@ mod sftp;
 mod ssh;
 
 pub use error::Error;
+pub use kex::KexInfo;
 pub use session::{Client, ConnectCancel, Session};
 pub use sftp::{Entry, EntryKind};
 pub use ssh::{

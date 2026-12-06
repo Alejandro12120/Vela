@@ -306,7 +306,7 @@ impl gpui::Render for WrappedTooltip {
     }
 }
 
-fn tooltip_surface(theme: Theme) -> gpui::Div {
+pub(crate) fn tooltip_surface(theme: Theme) -> gpui::Div {
     div()
         .debug_selector(|| "tooltip".into())
         .px_2()

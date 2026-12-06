@@ -58,8 +58,7 @@ impl Security {
 
     fn note(&self) -> Option<&'static str> {
         match self {
-            Self::PostQuantum(_) => Some("Protected against store-now, decrypt-later attacks."),
-            Self::Classical(_) => None,
+            Self::PostQuantum(_) | Self::Classical(_) => None,
             Self::Unknown => Some("OpenSSH didn't report the negotiated algorithms."),
         }
     }
@@ -186,7 +185,9 @@ pub fn indicator(security: Security, icon_only: bool, theme: Theme) -> Stateful<
         })
         .child(icon(IconName::Lock).size(px(14.)).text_color(tone))
         .when(!icon_only, |chip| chip.child(label))
-        .hoverable_tooltip(move |_, cx| {
+        // A plain tooltip hides as soon as the pointer leaves the chip; a
+        // hoverable one waits so the pointer can move into it.
+        .tooltip(move |_, cx| {
             let security = security.clone();
             cx.new(|_| SecurityTooltip(security)).into()
         })
@@ -289,10 +290,8 @@ mod tests {
             pq.log_line(),
             "Connection: kex mlkem768x25519-sha256 (post-quantum)"
         );
-        assert_eq!(
-            pq.note(),
-            Some("Protected against store-now, decrypt-later attacks.")
-        );
+        // Known exchanges list only the algorithms.
+        assert_eq!(pq.note(), None);
 
         let classical = sample("classical").unwrap();
         assert!(matches!(classical, Security::Classical(_)));
@@ -300,7 +299,6 @@ mod tests {
             classical.log_line(),
             "Connection: kex curve25519-sha256 (classical)"
         );
-        // A classical exchange lists only the algorithms.
         assert_eq!(classical.note(), None);
 
         assert_eq!(Security::new(None), Security::Unknown);

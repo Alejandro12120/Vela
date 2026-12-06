@@ -8,6 +8,11 @@ use crate::components::{modal, motion};
 const PANEL_MAX_WIDTH: f32 = 960.;
 const PANEL_MAX_HEIGHT: f32 = 680.;
 const PANEL_MARGIN: f32 = 24.;
+const PANEL_RADIUS: f32 = 12.;
+/// Corner radius inside the panel's 1 px border. `overflow_hidden` clips to
+/// the rectangle, so children that paint a background at a panel corner round
+/// it themselves.
+const PANEL_INNER_RADIUS: f32 = PANEL_RADIUS - 1.;
 const NARROW_PANEL: f32 = 720.;
 const NAV_WIDTH: f32 = 208.;
 const NAV_WIDTH_NARROW: f32 = 168.;
@@ -467,7 +472,7 @@ impl Workspace {
             .w(px(layout.panel_width))
             .h(px(layout.panel_height))
             .overflow_hidden()
-            .rounded(px(12.))
+            .rounded(px(PANEL_RADIUS))
             .border_1()
             .border_color(theme.border)
             .bg(theme.raised)
@@ -639,6 +644,8 @@ impl Workspace {
             .w(px(layout.nav_width))
             .h_full()
             .p(px(8.))
+            .rounded_tl(px(PANEL_INNER_RADIUS))
+            .rounded_bl(px(PANEL_INNER_RADIUS))
             .border_r_1()
             .border_color(theme.border)
             .bg(theme.sidebar)

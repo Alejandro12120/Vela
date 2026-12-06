@@ -47,17 +47,36 @@ const ICON_BUTTON_WIDTH: Pixels = px(26.);
 // Icon, label gap, horizontal padding and borders.
 pub const HEADER_BUTTON_CHROME: Pixels = px(16. + 6. + 8. + 2.);
 
+/// Widths that decide whether the key exchange indicator keeps its label.
+#[derive(Clone, Copy)]
+pub struct SecurityWidths {
+    /// Sidebar toggle, view tabs, name and destination at their natural width.
+    pub identity: Pixels,
+    /// The longest state label, so every server drops its label at the same
+    /// window width.
+    pub widest: Pixels,
+    /// This state's labelled width.
+    pub label: Pixels,
+}
+
 pub struct SessionHeaderLayout {
     pub compact: bool,
     pub terminal_icon_only: bool,
     disconnect_icon_only: bool,
     pub mcp_label_max: Pixels,
+    /// The key exchange indicator drops its label before the name or
+    /// destination would truncate.
+    pub security_icon_only: bool,
+    /// Width of the indicator as laid out.
+    pub security_width: Pixels,
 }
 
 impl SessionHeaderLayout {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         pane_width: Pixels,
         identity_width: Pixels,
+        security: SecurityWidths,
         agents: Option<Pixels>,
         mcp_label: Option<Pixels>,
         edits: Pixels,
@@ -95,11 +114,25 @@ impl SessionHeaderLayout {
         } else {
             MCP_LABEL_MAX
         };
+        // Compact headers give the identity its own row.
+        let identity_room = if compact {
+            available
+        } else {
+            available - actions - px(4.)
+        };
+        // The label goes before the name or destination would truncate.
+        let security_icon_only = identity_room < security.identity + px(8.) + security.widest;
         Self {
             compact,
             terminal_icon_only,
             disconnect_icon_only,
             mcp_label_max,
+            security_icon_only,
+            security_width: if security_icon_only {
+                crate::connection_security::ICON_ONLY_WIDTH
+            } else {
+                security.label
+            },
         }
     }
 }
@@ -134,6 +167,14 @@ pub fn session_identity_width(window: &Window) -> Pixels {
                 HEADER_BUTTON_CHROME - px(2.) + header_text_width(window, view.label(), 13.)
             })
             .sum::<Pixels>()
+}
+
+/// The identity row's content without truncation: sidebar toggle, gaps, view
+/// tabs, the server name and `user@host` (at least its 80 px minimum).
+pub fn session_identity_content_width(window: &Window, name: &str, destination: &str) -> Pixels {
+    session_identity_width(window) - px(120. + 80.)
+        + header_text_width(window, name, 13.)
+        + header_text_width(window, destination, 13.).max(px(80.))
 }
 
 pub fn session_action_button(
@@ -500,13 +541,15 @@ impl Panes {
             Option<AnyElement>,
             SessionHeaderLayout,
             Option<AnyElement>,
+            AnyElement,
         ),
         theme: Theme,
         action_groups: (impl IntoElement, impl IntoElement),
         edit_status: impl IntoElement,
         disconnect: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Stateful<Div> {
-        let (sidebar_button, view_switch, external_terminal_button, layout, tab_strip) = controls;
+        let (sidebar_button, view_switch, external_terminal_button, layout, tab_strip, security) =
+            controls;
         let (mcp_header, edit_header) = action_groups;
         let identity = div()
             .flex_1()
@@ -517,8 +560,9 @@ impl Panes {
             .gap_1()
             .child(sidebar_button)
             .child(view_switch)
-            // The name keeps its natural width. `user@host` starts from zero
-            // width, takes what is left and shrinks to 80 px before the name.
+            // The name keeps its natural width. `user@host` and the key
+            // exchange indicator start from zero width and take what is left;
+            // `user@host` shrinks to 80 px before the name.
             .child(
                 div()
                     .min_w_0()
@@ -529,10 +573,18 @@ impl Panes {
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(80.))
-                    .truncate()
-                    .text_color(theme.secondary_text)
-                    .child(format!("{}@{}", server.user, server.host)),
+                    .min_w(px(80. + 8.) + layout.security_width)
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .min_w(px(80.))
+                            .truncate()
+                            .text_color(theme.secondary_text)
+                            .child(format!("{}@{}", server.user, server.host)),
+                    )
+                    .child(security),
             );
         let actions = div()
             .flex_none()
@@ -633,12 +685,54 @@ pub fn session_switch(
 mod tests {
     use super::*;
 
+    const SECURITY: SecurityWidths = SecurityWidths {
+        identity: px(330.),
+        widest: px(102.),
+        label: px(90.),
+    };
+
+    #[test]
+    fn security_label_drops_before_the_identity_truncates() {
+        let layout = |pane_width, agents| {
+            SessionHeaderLayout::new(
+                px(pane_width),
+                px(380.),
+                SECURITY,
+                agents,
+                None,
+                px(83.),
+                (None, false),
+                px(98.),
+            )
+        };
+        // Wide: the label fits beside the actions.
+        let wide = layout(1048., None);
+        assert!(!wide.compact && !wide.security_icon_only);
+        assert_eq!(wide.security_width, px(90.));
+        // Compact rows give the identity the full width: 504 - 16 >= 440.
+        let compact = layout(504., None);
+        assert!(compact.compact && !compact.security_icon_only);
+        // Too narrow for the widest label, even if this one would fit.
+        let narrow = layout(450., None);
+        assert!(narrow.security_icon_only);
+        assert_eq!(
+            narrow.security_width,
+            crate::connection_security::ICON_ONLY_WIDTH
+        );
+        // Beside the actions: room left after Edits and Disconnect, but not
+        // once Agents also share the row.
+        assert!(!layout(708., None).security_icon_only);
+        let crowded = layout(720., Some(px(130.)));
+        assert!(!crowded.compact && crowded.security_icon_only);
+    }
+
     #[test]
     fn agents_can_require_compact_before_the_regular_breakpoint() {
         let layout = |agents, terminal| {
             SessionHeaderLayout::new(
                 px(868.),
                 px(380.),
+                SECURITY,
                 agents,
                 Some(px(96.)),
                 px(83.),
@@ -657,6 +751,7 @@ mod tests {
             SessionHeaderLayout::new(
                 px(840.),
                 px(380.),
+                SECURITY,
                 None,
                 Some(px(96.)),
                 px(83.),
@@ -670,6 +765,7 @@ mod tests {
             SessionHeaderLayout::new(
                 px(565.),
                 px(380.),
+                SECURITY,
                 Some(px(130.)),
                 Some(px(60.)),
                 px(83.),
@@ -689,6 +785,7 @@ mod tests {
             SessionHeaderLayout::new(
                 px(pane_width),
                 px(380.),
+                SECURITY,
                 Some(px(130.)),
                 Some(mcp_label),
                 px(83.),
@@ -718,6 +815,7 @@ mod tests {
             SessionHeaderLayout::new(
                 px(550.),
                 px(380.),
+                SECURITY,
                 Some(px(130.)),
                 mcp,
                 px(83.),

@@ -7,32 +7,55 @@ rust-version.workspace = true
 
 [dependencies]
 async-channel = "=2.5.0"
-base64 = "=0.22.1"
+base64 = { version = "=0.22.1", optional = true }
 bytes = "=1.12.2"
-flate2 = "=1.1.11"
+flate2 = { version = "=1.1.11", optional = true }
 futures-lite = "=2.6.1"
-getrandom = "=0.4.3"
+getrandom = { version = "=0.4.3", optional = true }
 libc = "=0.2.191"
 openssh-sftp-client = "=0.15.12"
-notify = "=8.2.1"
+notify = { version = "=8.2.1", optional = true }
 sha2 = "=0.10.9"
-subtle = "=2.6.1"
-tar = { version = "=0.4.46", default-features = false }
+subtle = { version = "=2.6.1", optional = true }
+tar = { version = "=0.4.46", default-features = false, optional = true }
 thiserror = "=2.0.21"
-tokio = { version = "=1.54.1", features = ["fs", "io-util", "macros", "net", "process", "rt", "sync", "time"] }
+tokio = { version = "=1.54.1", features = ["fs", "io-util", "macros", "rt", "sync", "time"] }
 
 tempfile = "=3.27.0"
-semver = "=1.0.28"
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
-toml = "=1.2.1"
+semver = { version = "=1.0.28", optional = true }
+serde = { version = "=1.0.229", features = ["derive"], optional = true }
+serde_json = { version = "=1.0.154", optional = true }
+toml = { version = "=1.2.1", optional = true }
+
+[[bin]]
+name = "vela-askpass"
+path = "src/bin/vela-askpass.rs"
+required-features = ["desktop"]
 
 [features]
+default = ["desktop"]
+desktop = [
+    "dep:base64",
+    "dep:flate2",
+    "dep:getrandom",
+    "dep:notify",
+    "dep:objc2",
+    "dep:objc2-foundation",
+    "dep:semver",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:subtle",
+    "dep:tar",
+    "dep:toml",
+    "dep:windows-sys",
+    "tokio/net",
+    "tokio/process",
+]
 dev = []
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+windows-sys = { version = "=0.61.2", optional = true, features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "=0.6.5"
-objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSError", "NSFileManager", "NSURL"] }
+objc2 = { version = "=0.6.5", optional = true }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSError", "NSFileManager", "NSURL"], optional = true }

@@ -1,3 +1,4 @@
+#[cfg(feature = "desktop")]
 use std::time::Instant;
 use std::{
     collections::{HashMap, VecDeque},
@@ -13,8 +14,10 @@ use std::{
     time::Duration,
 };
 
-use openssh_sftp_client::Sftp;
-use tokio::io::{AsyncRead, AsyncReadExt};
+use openssh_sftp_client::{Sftp, SftpOptions};
+#[cfg(feature = "desktop")]
+use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::{
     runtime::Builder,
     sync::oneshot,
@@ -22,32 +25,33 @@ use tokio::{
     time::timeout,
 };
 
+#[cfg(feature = "desktop")]
 use crate::{
-    ConnectionSpec, Entry, Error,
+    ConnectionSpec, ExecOptions, ExecOutput,
     agent::{self, AgentError, AgentKey},
-    askpass,
-    kex::KexInfo,
-    path::remote,
-    sftp, ssh, transfer,
+    askpass, ssh,
 };
-use crate::{ExecOptions, ExecOutput};
+use crate::{Entry, Error, kex::KexInfo, path::remote, sftp, transfer};
 
 type Job = Pin<Box<dyn Future<Output = ()> + Send>>;
 type Operation = Box<dyn FnOnce(Arc<Sftp>) -> Job + Send>;
 
 /// Cancels one connection attempt, including the `ssh` child it has already started.
 #[derive(Clone)]
+#[cfg(feature = "desktop")]
 pub struct ConnectCancel {
     tx: async_channel::Sender<()>,
     rx: async_channel::Receiver<()>,
 }
 
+#[cfg(feature = "desktop")]
 impl Default for ConnectCancel {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(feature = "desktop")]
 impl ConnectCancel {
     pub fn new() -> Self {
         let (tx, rx) = async_channel::bounded(1);
@@ -69,6 +73,7 @@ impl ConnectCancel {
 
 /// Owns the worker used by all sessions opened through this client and its clones.
 #[derive(Clone)]
+#[cfg(feature = "desktop")]
 pub struct Client {
     app: PathBuf,
     jobs: async_channel::Sender<Job>,
@@ -78,6 +83,7 @@ pub struct Client {
     worker_done: async_channel::Receiver<()>,
 }
 
+#[cfg(feature = "desktop")]
 impl Client {
     /// Start the worker. The executable must dispatch its `askpass` subcommand
     /// to [askpass::client_main].
@@ -242,13 +248,13 @@ impl Client {
                         .collect();
                     let _ = send.send(Ok(Session {
                         commands: send_command,
-                        terminal,
+                        terminal: Some(terminal),
                         processes,
                         kex: master.kex.clone().map(Arc::new),
                         #[cfg(windows)]
-                        askpass: master.askpass.channels(),
+                        askpass: Some(master.askpass.channels()),
                     }));
-                    serve(master, channel, process, commands, stopping).await;
+                    serve(channel, commands, stopping, Some((master, process))).await;
                 }
                 Err(err) => {
                     let _ = send.send(Err(err));
@@ -274,6 +280,7 @@ fn closed<T>(_: T) -> Error {
 
 /// Acumula como máximo `max` bytes y drena el resto hasta EOF para no bloquear
 /// al proceso hijo ni consumir memoria sin límite.
+#[cfg(feature = "desktop")]
 async fn read_capped<R: AsyncRead + Unpin>(reader: &mut R, max: usize) -> (Vec<u8>, bool) {
     let mut bytes = Vec::new();
     let mut chunk = vec![0; 8192];
@@ -300,6 +307,7 @@ async fn read_capped<R: AsyncRead + Unpin>(reader: &mut R, max: usize) -> (Vec<u
 }
 
 /// Evita filtrar al agente la ruta interna del directorio de control.
+#[cfg(feature = "desktop")]
 fn sanitize_stderr(stderr: &str, control_dir: &std::path::Path) -> String {
     let directory = control_dir.to_string_lossy();
     if directory.is_empty() {
@@ -308,7 +316,7 @@ fn sanitize_stderr(stderr: &str, control_dir: &std::path::Path) -> String {
     stderr.replace(directory.as_ref(), "<control-dir>")
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
 mod exec_tests {
     use super::*;
 
@@ -364,6 +372,7 @@ fn worker(jobs: async_channel::Receiver<Job>, stopping: async_channel::Receiver<
     });
 }
 
+#[cfg(feature = "desktop")]
 async fn connect(
     spec: ConnectionSpec,
     app: PathBuf,
@@ -407,11 +416,10 @@ enum Command {
 }
 
 async fn serve(
-    mut master: ssh::Master,
     sftp: Sftp,
-    mut process: ssh::Process,
     commands: async_channel::Receiver<Command>,
     stopping: async_channel::Receiver<()>,
+    #[cfg(feature = "desktop")] mut transport: Option<(ssh::Master, ssh::Process)>,
 ) {
     let sftp = Arc::new(sftp);
     let mut tasks = JoinSet::new();
@@ -429,7 +437,10 @@ async fn serve(
         }
         tokio::select! {
             _ = stopping.recv() => break None,
-            _ = process.child.wait() => break None,
+            _ = transport_closed(
+                #[cfg(feature = "desktop")]
+                &mut transport,
+            ) => break None,
             result = commands.recv() => match result {
                 Ok(Command::Operation(operation, cancel)) => {
                     let task = tasks.spawn(operation(sftp.clone()));
@@ -476,33 +487,127 @@ async fn serve(
     {
         tasks.shutdown().await;
     }
-    let close_sftp = sftp::close(Arc::into_inner(sftp), process).await;
-    let close_master = master.disconnect().await;
+    let sftp = Arc::into_inner(sftp);
+    #[cfg(feature = "desktop")]
+    let result = if let Some((mut master, process)) = transport {
+        let close_sftp = sftp::close(sftp, process).await;
+        let close_master = master.disconnect().await;
+        close_sftp.and(close_master)
+    } else {
+        sftp::close_stream(sftp).await;
+        Ok(())
+    };
+    #[cfg(not(feature = "desktop"))]
+    let result = {
+        sftp::close_stream(sftp).await;
+        Ok(())
+    };
     if let Some(reply) = disconnect {
-        let _ = reply.send(close_sftp.and(close_master).map_err(Error::Io));
+        let _ = reply.send(result.map_err(Error::Io));
     }
 }
 
-/// An active SSH master and SFTP channel. Dropping the last handle disconnects.
+async fn transport_closed(
+    #[cfg(feature = "desktop")] transport: &mut Option<(ssh::Master, ssh::Process)>,
+) {
+    #[cfg(feature = "desktop")]
+    if let Some((_, process)) = transport {
+        let _ = process.child.wait().await;
+        return;
+    }
+    std::future::pending::<()>().await;
+}
+
+/// An active SFTP channel. Dropping the last handle disconnects.
 #[derive(Clone)]
 pub struct Session {
     commands: async_channel::Sender<Command>,
     /// Connection spec and the directory that holds the master's control socket.
-    terminal: Arc<(ConnectionSpec, PathBuf)>,
+    #[cfg(feature = "desktop")]
+    terminal: Option<Arc<(ConnectionSpec, PathBuf)>>,
     /// The long-lived `ssh` processes of this connection: the master and the
     /// SFTP channel, or the SFTP channel's own connection on Windows.
+    #[cfg(feature = "desktop")]
     processes: Arc<[u32]>,
     /// Askpass variables for each terminal's own `ssh.exe`.
-    #[cfg(windows)]
-    askpass: Arc<askpass::Channels>,
+    #[cfg(all(feature = "desktop", windows))]
+    askpass: Option<Arc<askpass::Channels>>,
     /// Algorithms negotiated when the connection was established.
     kex: Option<Arc<KexInfo>>,
 }
 
 impl Session {
-    /// The negotiated key exchange, host key and ciphers. `None` when OpenSSH
-    /// did not report them (a client older than 8.5, or an unexpected log
-    /// format), never a guess.
+    /// Open an already-established SFTP subsystem on a dedicated Tokio worker.
+    ///
+    /// The caller handles SSH authentication and host-key verification, supplies
+    /// the negotiated algorithms if known, and owns the underlying connection.
+    /// Disconnecting or dropping the last session closes SFTP and drops the
+    /// streams; it does not disconnect the caller's SSH connection. Any runtime
+    /// driving the supplied streams must remain alive while the session is used.
+    pub async fn from_stream<R, W>(
+        reader: R,
+        writer: W,
+        kex: Option<KexInfo>,
+    ) -> Result<Self, Error>
+    where
+        R: AsyncRead + Send + Unpin + 'static,
+        W: AsyncWrite + Send + Unpin + 'static,
+    {
+        let (jobs, incoming) = async_channel::bounded::<Job>(1);
+        let (keep_open, stopping) = async_channel::bounded(1);
+        thread::Builder::new()
+            .name("vela-network".into())
+            .spawn(move || {
+                worker(incoming, stopping);
+                drop(keep_open);
+            })?;
+        let (mut send, reply) = oneshot::channel();
+        jobs.send(Box::pin(async move {
+            let opened = tokio::select! {
+                _ = send.closed() => return,
+                result = Sftp::new(
+                    writer,
+                    reader,
+                    SftpOptions::default().flush_interval(Duration::ZERO),
+                ) => result,
+            };
+            match opened {
+                Ok(sftp) => {
+                    let (commands, incoming) = async_channel::bounded(16);
+                    let (keep_open, stopping) = async_channel::bounded(1);
+                    let _ = send.send(Ok(Self {
+                        commands,
+                        #[cfg(feature = "desktop")]
+                        terminal: None,
+                        #[cfg(feature = "desktop")]
+                        processes: Arc::from([]),
+                        #[cfg(all(feature = "desktop", windows))]
+                        askpass: None,
+                        kex: kex.map(Arc::new),
+                    }));
+                    serve(
+                        sftp,
+                        incoming,
+                        stopping,
+                        #[cfg(feature = "desktop")]
+                        None,
+                    )
+                    .await;
+                    drop(keep_open);
+                }
+                Err(error) => {
+                    let _ = send.send(Err(error.into()));
+                }
+            }
+        }))
+        .await
+        .map_err(closed)?;
+        drop(jobs);
+        reply.await.map_err(closed)?
+    }
+
+    /// The negotiated key exchange, host key and ciphers. `None` when the
+    /// transport did not report them, never a guess.
     pub fn kex(&self) -> Option<&KexInfo> {
         self.kex.as_deref()
     }
@@ -519,25 +624,36 @@ impl Session {
     /// An `ssh` command that opens a terminal on this session's master
     /// connection, without authenticating again. On Windows it opens its own
     /// connection and answers prompts through this session's askpass server.
+    ///
+    /// # Panics
+    /// Panics for a session created with [`Self::from_stream`].
+    #[cfg(feature = "desktop")]
     pub fn terminal_command(&self, remote_command: &str) -> ssh::TerminalCommand {
+        let terminal = self
+            .terminal
+            .as_ref()
+            .expect("session has no system SSH transport");
         #[cfg(unix)]
         let env = Vec::new();
         // Only a failing system RNG leaves the variables out. ssh.exe then
         // reports the failed login in the terminal.
         #[cfg(windows)]
-        let env = self.askpass.env().unwrap_or_default();
+        let env = self
+            .askpass
+            .as_ref()
+            .expect("system SSH askpass")
+            .env()
+            .unwrap_or_default();
         ssh::TerminalCommand {
             program: ssh::ssh_program(),
-            args: self
-                .terminal
-                .0
-                .terminal_command(&self.terminal.1, remote_command),
+            args: terminal.0.terminal_command(&terminal.1, remote_command),
             env,
         }
     }
 
     /// Process IDs of the connection's long-lived `ssh` processes. Terminals
     /// and one-off commands start their own.
+    #[cfg(feature = "desktop")]
     pub fn process_ids(&self) -> &[u32] {
         &self.processes
     }
@@ -567,11 +683,19 @@ impl Session {
     /// Ejecuta un comando no interactivo reutilizando el `ControlPath` de la
     /// sesión. Nunca abre un TTY, nunca reenvía el agente y nunca espera una
     /// contraseña. La salida se acota por stream y un vencimiento mata al hijo.
+    #[cfg(feature = "desktop")]
     pub async fn exec(&self, command: String, options: ExecOptions) -> Result<ExecOutput, Error> {
+        let terminal = self
+            .terminal
+            .as_ref()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::Unsupported))?;
         #[cfg(windows)]
-        let channels = self.askpass.clone();
-        let spec = self.terminal.0.clone();
-        let control_dir = self.terminal.1.clone();
+        let channels = self
+            .askpass
+            .clone()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::Unsupported))?;
+        let spec = terminal.0.clone();
+        let control_dir = terminal.1.clone();
         // El proceso, las lecturas concurrentes y la espera viven dentro de
         // `run`, en el worker Tokio `vela-network`. Así se puede llamar desde
         // el hilo de GPUI (sin reactor) y una desconexión aborta la operación:
@@ -680,10 +804,17 @@ impl Session {
     }
 
     /// SFTP v3 RENAME rejects an occupied destination.
+    #[cfg(feature = "desktop")]
     pub async fn rename_exclusive(&self, from: PathBuf, to: PathBuf) -> Result<(), Error> {
-        let connection = self.terminal.clone();
+        let connection = self
+            .terminal
+            .clone()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::Unsupported))?;
         #[cfg(windows)]
-        let channels = self.askpass.clone();
+        let channels = self
+            .askpass
+            .clone()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::Unsupported))?;
         self.run(move |sftp| async move {
             sftp::rename_exclusive(
                 &sftp,
@@ -809,6 +940,7 @@ impl Session {
         .await
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) async fn upload_edit(
         &self,
         path: PathBuf,

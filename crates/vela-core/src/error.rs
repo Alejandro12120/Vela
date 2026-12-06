@@ -33,6 +33,7 @@ impl Error {
         }
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) fn ssh(status: ExitStatus, stderr: String) -> Self {
         let text = stderr.to_ascii_lowercase();
         if text.contains("remote host identification has changed")

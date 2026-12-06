@@ -1,6 +1,6 @@
 //! Integration tests against a loopback OpenSSH server. They need `/usr/sbin/sshd`,
 //! Unix sockets and `ControlMaster`, so they only run on Unix.
-#![cfg(unix)]
+#![cfg(all(unix, feature = "desktop"))]
 
 use std::{
     fs::{self, File},
@@ -310,6 +310,71 @@ async fn trust_first(client: &Client, spec: ConnectionSpec) -> Session {
     .unwrap();
     assert_eq!(prompts, 1);
     session
+}
+
+#[tokio::test]
+async fn session_from_external_sftp_stream_lists_directory() {
+    let fixture = Fixture::start();
+    let directory = fixture.path("external-stream");
+    fs::create_dir(&directory).unwrap();
+    fs::create_dir(directory.join("folder")).unwrap();
+    fs::write(directory.join("file ñ.txt"), b"stream contents").unwrap();
+
+    // The caller establishes the subsystem itself, without Client or a master.
+    let mut child = tokio::process::Command::new("/usr/bin/ssh")
+        .arg("-F")
+        .arg(fixture.path("config"))
+        .arg("-o")
+        .arg(format!(
+            "UserKnownHostsFile={}",
+            fixture.path("known_hosts").display()
+        ))
+        .args([
+            "-o",
+            "StrictHostKeyChecking=accept-new",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "IdentitiesOnly=yes",
+        ])
+        .arg("-i")
+        .arg(fixture.path("b"))
+        .arg("-p")
+        .arg(fixture.port.to_string())
+        .arg("-s")
+        .arg(format!("{}@127.0.0.1", fixture.user))
+        .arg("sftp")
+        .env_remove("SSH_AUTH_SOCK")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let reader = child.stdout.take().unwrap();
+    let writer = child.stdin.take().unwrap();
+    let session = within(Session::from_stream(reader, writer, None)).await;
+    assert!(session.kex().is_none());
+    assert!(session.process_ids().is_empty());
+    let entries = within(session.list_dir(directory.clone())).await;
+    assert_eq!(entries.len(), 2);
+    let find = |name: &str| entries.iter().find(|entry| entry.name == name).unwrap();
+    assert_eq!(find("folder").kind, EntryKind::Directory);
+    assert_eq!(find("file ñ.txt").kind, EntryKind::File);
+    assert_eq!(find("file ñ.txt").size, Some(15));
+    let file = within(session.stat(directory.join("file ñ.txt"))).await;
+    assert_eq!(file.size, Some(15));
+    assert!(!session.is_closed());
+    disconnect(&session).await;
+    timeout(SHORT_WAIT, session.closed()).await.unwrap();
+    assert!(session.is_closed());
+    assert!(
+        timeout(SHORT_WAIT, child.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
 }
 
 #[tokio::test]

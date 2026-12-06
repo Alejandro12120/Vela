@@ -35,7 +35,7 @@ impl Workspace {
             .focus_visible(move |style| style.border_color(theme.accent)),
             theme,
         );
-        let mut panel = section("MCP").children(self.mcp_error(theme, cx));
+        let mut panel = section().children(self.mcp_error(theme, cx));
         let Some(config) = self.mcp.config() else {
             return panel
                 .child(settings_group(theme, vec![connect]))

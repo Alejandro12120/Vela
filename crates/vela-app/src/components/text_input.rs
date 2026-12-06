@@ -38,6 +38,7 @@ pub struct TextInput {
     focus_visible_only: bool,
     monospace: bool,
     invalid: bool,
+    inset: Option<Pixels>,
     label: &'static str,
     placeholder: SharedString,
     selected_range: Range<usize>,
@@ -65,6 +66,7 @@ impl TextInput {
             focus_visible_only: false,
             monospace: false,
             invalid: false,
+            inset: None,
             label,
             focus_handle: cx.focus_handle().tab_stop(true),
             selected_range: content.len()..content.len(),
@@ -79,6 +81,12 @@ impl TextInput {
 
     pub fn compact(mut self) -> Self {
         self.compact = true;
+        self
+    }
+
+    /// Leaves room before the text for an icon the caller draws over the field.
+    pub fn leading_inset(mut self, inset: Pixels) -> Self {
+        self.inset = Some(inset);
         self
     }
 
@@ -786,6 +794,7 @@ impl Render for TextInput {
             .w_full()
             .items_center()
             .px_2()
+            .when_some(self.inset, |input, inset| input.pl(inset))
             .overflow_hidden()
             .bg(theme.panel)
             .rounded(px(6.))

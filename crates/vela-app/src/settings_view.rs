@@ -1,5 +1,7 @@
 #[path = "glass_settings.rs"]
 mod glass_settings;
+#[path = "settings_nav.rs"]
+mod settings_nav;
 #[path = "theme_editor.rs"]
 mod theme_editor;
 
@@ -26,6 +28,8 @@ use vela_core::{
     path::abbreviate_path,
     settings::{Settings, TerminalColorSource, TerminalConfigSource},
 };
+
+pub(in crate::workspace) use settings_nav::SettingsSection;
 
 use super::{Context, Dialog, Theme, Variant, Window, Workspace, button, div};
 use crate::{
@@ -152,7 +156,6 @@ struct SettingsMenu {
     entries: Vec<(&'static str, PickerValue)>,
     scroll: ScrollHandle,
     closing: bool,
-    restore_focus: bool,
     generation: u64,
 }
 
@@ -170,7 +173,16 @@ pub(super) struct SettingsPage {
     closing: bool,
     transition_generation: u64,
     focus: FocusHandle,
+    /// Position marker after the last tab stop, so Shift+Tab can wrap.
+    last: FocusHandle,
     scroll: ScrollHandle,
+    section: SettingsSection,
+    section_switched: bool,
+    section_generation: u64,
+    search: Entity<TextInput>,
+    nav: [FocusHandle; 7],
+    pointer_consumed: bool,
+    _search_subscription: gpui::Subscription,
     schemes: [FocusHandle; 3],
     themes: HashMap<String, ThemeCardFocus>,
     busy: bool,
@@ -195,13 +207,24 @@ pub(super) struct SettingsPage {
 
 impl SettingsPage {
     pub(super) fn new(cx: &mut Context<Workspace>) -> Self {
+        let search = cx.new(|cx| {
+            TextInput::new("", "Search Settings", "Search", false, cx).leading_inset(px(30.))
+        });
         Self {
             previous_focus: None,
             opening: false,
             closing: false,
             transition_generation: 0,
             focus: cx.focus_handle(),
+            last: cx.focus_handle().tab_stop(false),
             scroll: ScrollHandle::new(),
+            section: SettingsSection::default(),
+            section_switched: false,
+            section_generation: 0,
+            _search_subscription: cx.observe(&search, |_, _, cx| cx.notify()),
+            search,
+            nav: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            pointer_consumed: false,
             schemes: std::array::from_fn(|_| cx.focus_handle()),
             themes: HashMap::new(),
             busy: false,
@@ -270,6 +293,8 @@ impl Workspace {
             Some(window.focused(cx).unwrap_or_else(|| self.focus.clone()));
         self.settings_page.focus.focus(window, cx);
         self.settings_page.scroll = ScrollHandle::new();
+        self.settings_page.section_switched = false;
+        self.settings_page.pointer_consumed = false;
         self.probe_agent(window, cx);
         self.scan_edit_copies(window, cx);
         self.scan_editors(window, cx);
@@ -512,6 +537,10 @@ impl Workspace {
         self.finish_glass_drag(window, cx);
         self.close_theme_editor(window, cx);
         self.close_settings_menu(false, window, cx);
+        let search = self.settings_page.search.clone();
+        if !search.read(cx).value().is_empty() {
+            search.update(cx, |input, cx| input.set_value("", window, cx));
+        }
         if let Some(previous) = self.settings_page.previous_focus.take() {
             // Focus goes back at once; the page keeps painting while it fades.
             previous.focus(window, cx);
@@ -542,16 +571,6 @@ impl Workspace {
         }
     }
 
-    pub(super) fn align_mcp_preview(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_open() && crate::dev::settings_page().as_deref() == Some("mcp") {
-            let scroll = self.settings_page.scroll.clone();
-            cx.on_next_frame(window, move |_, window, _| {
-                scroll.scroll_to_top_of_item(6);
-                window.refresh();
-            });
-        }
-    }
-
     pub(super) fn dev_open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let request = crate::dev::settings_page();
         if request.is_some() || crate::dev::edit_view().as_deref() == Some("settings") {
@@ -568,33 +587,22 @@ impl Workspace {
                 .dark
                 .focus(window, cx);
         }
-        let section = match request.as_deref() {
-            Some("appearance") => Some(0),
-            Some("interface") => Some(1),
-            Some("agent") => Some(2),
-            Some("editor") | Some("editor-low") => Some(3),
-            Some("terminal" | "terminal-menu" | "terminal-config-menu") => Some(4),
-            Some("updates") => Some(5),
-            Some("mcp") => Some(6),
-            _ => None,
-        };
-        if let Some(section) = section {
-            self.settings_page.scroll.scroll_to_top_of_item(section);
+        if let Some(section) = request.as_deref().and_then(SettingsSection::from_dev) {
+            self.select_settings_section(section, window, cx);
+        }
+        if let Some(query) = crate::dev::settings_search() {
+            self.settings_page
+                .search
+                .update(cx, |input, cx| input.set_value(&query, window, cx));
         }
         if crate::dev::agent_edit() {
+            self.select_settings_section(SettingsSection::Agent, window, cx);
             self.edit_agent_socket(window, cx);
         }
-        if crate::dev::editor_menu() || request.as_deref() == Some("editor-low") {
-            let low = request.as_deref() == Some("editor-low");
+        if crate::dev::editor_menu() && self.settings_open() {
+            self.select_settings_section(SettingsSection::Editor, window, cx);
             cx.on_next_frame(window, move |this, window, cx| {
-                if low {
-                    this.scroll_editor_to_bottom(cx);
-                    cx.on_next_frame(window, move |this, window, cx| {
-                        this.open_settings_menu(Picker::Editor, window, cx)
-                    });
-                } else {
-                    this.open_settings_menu(Picker::Editor, window, cx);
-                }
+                this.open_settings_menu(Picker::Editor, window, cx);
             });
         }
         let terminal_picker = match request.as_deref() {
@@ -914,32 +922,13 @@ impl Workspace {
         .detach();
     }
 
-    pub(super) fn render_settings(
-        &mut self,
+    pub(super) fn appearance_section(
+        &self,
         theme: Theme,
-        window: &Window,
+        columns: usize,
         cx: &Context<Self>,
-    ) -> impl IntoElement {
+    ) -> Div {
         let appearance = cx.global::<Appearance>();
-        for theme in &appearance.themes {
-            if !self.settings_page.themes.contains_key(&theme.id) {
-                self.settings_page
-                    .themes
-                    .insert(theme.id.clone(), ThemeCardFocus::new(cx));
-            }
-        }
-        if self.settings_page.themes.len() != appearance.themes.len() {
-            self.settings_page
-                .themes
-                .retain(|id, _| appearance.themes.iter().any(|theme| &theme.id == id));
-        }
-        let available = window.viewport_size().width.as_f32()
-            - if self.sidebar_visible() {
-                crate::sidebar::WIDTH
-            } else {
-                0.
-            };
-        let columns = if available < 608. { 2 } else { 3 };
         let light = appearance.selected(ColorVariant::Light);
         let dark = appearance.selected(ColorVariant::Dark);
         let colors = appearance
@@ -953,7 +942,7 @@ impl Workspace {
             ("Light", IconName::Sun, Scheme::Light),
             ("Dark", IconName::Moon, Scheme::Dark),
         ];
-        let appearance_section = section("Appearance")
+        section()
             .child(subtitle("Color Scheme"))
             .child(
                 div()
@@ -967,7 +956,7 @@ impl Workspace {
             )
             .child(
                 div()
-                    .mt_4()
+                    .mt(px(12.))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -988,6 +977,7 @@ impl Workspace {
                                         this.open_theme_editor(None, window, cx)
                                     }),
                                 )
+                                .debug_selector(|| "create-theme".into())
                                 .h(px(26.)),
                             )
                             .child(
@@ -1041,120 +1031,11 @@ impl Workspace {
                     .text_color(theme.secondary_text)
                     .text_size(px(12.))
                     .child(error)
-            }));
-        div()
-            .relative()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .flex_col()
-            .track_focus(&self.settings_page.focus)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .h(px(52.))
-                    .flex_none()
-                    .px_4()
-                    .when(theme.glassy, |header| {
-                        header.bg(theme.chrome(theme.background))
-                    })
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .when(!self.sidebar_visible(), |row| {
-                                row.child(self.sidebar_button(theme, cx))
-                            })
-                            .child(
-                                div()
-                                    .text_size(px(16.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child("Settings"),
-                            ),
-                    )
-                    .child(
-                        icon_button(
-                            "settings-close",
-                            "Close Settings",
-                            IconName::Close,
-                            Variant::Secondary,
-                            theme,
-                            cx.listener(|this, _, window, cx| this.close_settings(window, cx)),
-                        )
-                        .tooltip(crate::context_menu::tooltip("Close Settings"))
-                        .size(px(28.))
-                        .px_0(),
-                    ),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .child({
-                        let viewport = self.settings_page.settings_viewport.clone();
-                        let picker = self
-                            .settings_page
-                            .settings_menu
-                            .as_ref()
-                            .filter(|menu| !menu.closing)
-                            .map(|menu| menu.picker);
-                        let weak = cx.weak_entity();
-                        canvas(
-                            move |rect, _, cx| {
-                                if viewport.replace(Some(rect)) != Some(rect)
-                                    && let Some(picker) = picker
-                                {
-                                    let weak = weak.clone();
-                                    cx.defer(move |cx| {
-                                        let _ = weak.update(cx, |this, cx| {
-                                            this.update_settings_menu_placement(picker, cx);
-                                        });
-                                    });
-                                }
-                            },
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .inset_0()
-                    })
-                    .child(
-                        div()
-                            .id("settings-scroll")
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .flex_col()
-                            .items_center()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.settings_page.scroll)
-                            .when(theme.glassy, |scroll| {
-                                scroll.bg(theme.chrome(theme.background))
-                            })
-                            .child(appearance_section)
-                            .child(self.render_interface(theme, cx))
-                            .child(self.agent_section(theme, cx))
-                            .child(self.editor_section(theme, cx))
-                            .child(self.terminal_section(theme, window, cx))
-                            .child(self.updates_section(theme, cx))
-                            .child(self.mcp_section(theme, cx).pb_6()),
-                    ),
-            )
-            .children(self.render_theme_editor(theme, window, cx))
-            .children(self.render_picker(theme, cx))
+            }))
     }
 
     fn updates_section(&self, theme: Theme, cx: &Context<Self>) -> Div {
-        section("Updates").child(settings_group(
+        section().child(settings_group(
             theme,
             vec![
                 settings_row(
@@ -1503,7 +1384,7 @@ impl Workspace {
                 .into_any_element()
         };
 
-        section("SSH Agent").child(settings_group(
+        section().child(settings_group(
             theme,
             vec![
                 settings_row(
@@ -1589,22 +1470,6 @@ impl Workspace {
         }
     }
 
-    fn scroll_editor_to_bottom(&mut self, cx: &mut Context<Self>) {
-        let shift = match (
-            self.settings_page.settings_viewport.get(),
-            Picker::Editor.bounds(&self.settings_page).get(),
-        ) {
-            (Some(viewport), Some(trigger)) => (viewport.bottom() - px(8.)) - trigger.bottom(),
-            (Some(viewport), None) => viewport.size.height - px(88.),
-            _ => return,
-        };
-        let offset = self.settings_page.scroll.offset();
-        self.settings_page
-            .scroll
-            .set_offset(point(offset.x, (offset.y + shift).min(px(0.))));
-        cx.notify();
-    }
-
     fn open_settings_menu(&mut self, picker: Picker, window: &mut Window, cx: &mut Context<Self>) {
         if picker == Picker::Editor && self.settings_page.editors.is_none() {
             self.settings_page.editor_menu_pending = !self.settings_page.editor_menu_pending;
@@ -1659,7 +1524,6 @@ impl Workspace {
             entries,
             scroll: ScrollHandle::new(),
             closing: false,
-            restore_focus: true,
             generation,
         };
         menu.focus(focus, window, cx);
@@ -1667,7 +1531,12 @@ impl Workspace {
         cx.notify();
     }
 
-    fn update_settings_menu_placement(&mut self, picker: Picker, cx: &mut Context<Self>) {
+    fn update_settings_menu_placement(
+        &mut self,
+        picker: Picker,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let trigger = picker.bounds(&self.settings_page).get();
         let viewport = self.settings_page.settings_viewport.get();
         let Some(menu) = self
@@ -1687,7 +1556,8 @@ impl Workspace {
                 cx.notify();
             }
             Some(_) => {}
-            None => self.begin_settings_menu_close(false, None, cx),
+            // The trigger scrolled out of view.
+            None => self.begin_settings_menu_close(false, Some(window), cx),
         }
     }
 
@@ -1713,14 +1583,16 @@ impl Workspace {
             return;
         }
         menu.closing = true;
-        menu.restore_focus = restore_focus;
         let generation = menu.generation;
         let picker = menu.picker;
+        // Focus must not stay on an item that is about to go away.
+        if let Some(window) = window
+            && (restore_focus || menu.items.iter().any(|item| item.is_focused(window)))
+        {
+            picker.trigger(&self.settings_page).focus(window, cx);
+        }
         if cx.reduce_motion() {
             self.settings_page.settings_menu = None;
-            if restore_focus && let Some(window) = window {
-                picker.trigger(&self.settings_page).focus(window, cx);
-            }
             cx.notify();
             return;
         }
@@ -1729,20 +1601,16 @@ impl Workspace {
             cx.background_executor()
                 .timer(crate::components::motion::FAST)
                 .await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                let Some(menu) = this
+            let _ = this.update(cx, |this, cx| {
+                if this
                     .settings_page
                     .settings_menu
                     .as_ref()
-                    .filter(|menu| menu.closing && menu.generation == generation)
-                else {
-                    return;
-                };
-                if menu.restore_focus {
-                    picker.trigger(&this.settings_page).focus(window, cx);
+                    .is_some_and(|menu| menu.closing && menu.generation == generation)
+                {
+                    this.settings_page.settings_menu = None;
+                    cx.notify();
                 }
-                this.settings_page.settings_menu = None;
-                cx.notify();
             });
         })
         .detach();
@@ -1832,14 +1700,14 @@ impl Workspace {
             .flex_none()
             .child(
                 canvas(
-                    move |rect, _, cx| {
+                    move |rect, window, cx| {
                         if bounds.replace(Some(rect)) == Some(rect) || !menu_open {
                             return;
                         }
                         let weak = weak.clone();
-                        cx.defer(move |cx| {
+                        window.defer(cx, move |window, cx| {
                             let _ = weak.update(cx, |this, cx| {
-                                this.update_settings_menu_placement(picker, cx);
+                                this.update_settings_menu_placement(picker, window, cx);
                             });
                         });
                     },
@@ -1918,7 +1786,6 @@ impl Workspace {
                                     move |this, event: &KeyDownEvent, window, cx| {
                                         let key = event.keystroke.key.as_str();
                                         match key {
-                                            "tab" => this.close_settings_menu(true, window, cx),
                                             "up" | "down" | "home" | "end" | "enter" | "space" => {
                                                 cx.stop_propagation();
                                                 let Some(menu) =
@@ -1958,6 +1825,7 @@ impl Workspace {
                                         {
                                             return;
                                         }
+                                        this.settings_page.pointer_consumed = true;
                                         this.close_settings_menu(false, window, cx);
                                     },
                                 ))
@@ -2048,7 +1916,7 @@ impl Workspace {
                 }),
             ));
 
-        section("Editor")
+        section()
             .child(settings_group(
                 theme,
                 vec![
@@ -2093,9 +1961,6 @@ impl Workspace {
         let preview = div()
             .flex()
             .flex_col()
-            .mx(px(14.))
-            .mt(px(12.))
-            .mb(px(4.))
             .p(px(10.))
             .rounded(px(8.))
             .border_1()
@@ -2345,7 +2210,7 @@ impl Workspace {
             });
         let family = crate::terminal::view::resolved_family(imported, cx);
 
-        section("Terminal")
+        section()
             .child(preview)
             .child(settings_group(
                 theme,
@@ -2391,7 +2256,8 @@ impl Workspace {
                                 next.terminal_copy_on_select = Some(!current);
                                 this.save_settings(next, window, cx);
                             }),
-                        ),
+                        )
+                        .debug_selector(|| "terminal-copy-on-select".into()),
                         theme,
                     ),
                     settings_row(
@@ -2474,22 +2340,20 @@ fn arrow_target(index: usize, columns: usize, len: usize, key: &str) -> Option<u
     (next < len).then_some(next)
 }
 
-pub(super) fn section(label: &'static str) -> Div {
+/// The page of one Settings section: a centered column whose blocks sit
+/// 12 px apart. The section's name is in the breadcrumb and the scroll region's
+/// accessible label.
+pub(super) fn section() -> Div {
     div()
         .flex_none()
         .w_full()
-        .max_w(px(760.))
-        .px_6()
-        .pt_6()
+        .max_w(px(736.))
+        .px(px(28.))
+        .pt(px(24.))
+        .pb(px(32.))
         .flex()
         .flex_col()
-        .gap_2()
-        .child(
-            div()
-                .text_size(px(14.))
-                .font_weight(FontWeight::MEDIUM)
-                .child(label),
-        )
+        .gap(px(12.))
 }
 
 pub(super) fn settings_group(theme: Theme, rows: Vec<Div>) -> Div {
@@ -2501,7 +2365,7 @@ pub(super) fn settings_group(theme: Theme, rows: Vec<Div>) -> Div {
         .rounded(px(10.))
         .border_1()
         .border_color(theme.border)
-        .bg(theme.content(theme.sidebar));
+        .bg(theme.sidebar);
     for (index, row) in rows.into_iter().enumerate() {
         if index > 0 {
             group = group.child(div().h(px(1.)).bg(theme.border));
@@ -2560,7 +2424,7 @@ fn card(id: impl Into<ElementId>, focus: &FocusHandle, theme: Theme) -> Stateful
         .rounded(px(12.))
         .border_1()
         .border_color(theme.border)
-        .bg(theme.content(theme.panel))
+        .bg(theme.panel)
         .focus(move |style| style.border_color(theme.accent).bg(theme.hover))
         .hover(move |style| style.bg(theme.hover))
         .cursor_pointer()
@@ -2753,6 +2617,45 @@ mod tests {
             keystroke: gpui::Keystroke::parse(key).unwrap(),
         });
         cx.run_until_parked();
+    }
+
+    fn open_section(
+        workspace: &Entity<Workspace>,
+        cx: &mut gpui::VisualTestContext,
+        section: SettingsSection,
+    ) {
+        workspace.update_in(cx, |this, window, cx| {
+            this.select_settings_section(section, window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    /// Scrolls the page until the element is inside the content viewport.
+    fn reveal(
+        workspace: &Entity<Workspace>,
+        cx: &mut gpui::VisualTestContext,
+        selector: &'static str,
+    ) -> Bounds<Pixels> {
+        for _ in 0..4 {
+            let bounds = cx.debug_bounds(selector).unwrap();
+            let (viewport, scroll) = workspace.read_with(cx, |workspace, _| {
+                (
+                    workspace.settings_page.settings_viewport.get().unwrap(),
+                    workspace.settings_page.scroll.clone(),
+                )
+            });
+            if bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom() {
+                return bounds;
+            }
+            let offset = scroll.offset();
+            scroll.set_offset(point(
+                offset.x,
+                offset.y - (bounds.top() - viewport.top()) + px(40.),
+            ));
+            workspace.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        }
+        cx.debug_bounds(selector).unwrap()
     }
 
     #[test]
@@ -3004,22 +2907,18 @@ mod tests {
         cx.run_until_parked();
         workspace.update_in(cx, |this, window, cx| this.open_settings(window, cx));
         cx.run_until_parked();
-        workspace.update_in(cx, |this, window, _| {
-            this.settings_page.scroll.scroll_to_top_of_item(6);
-            window.refresh();
-        });
-        cx.run_until_parked();
+        open_section(&workspace, cx, SettingsSection::Mcp);
 
         assert!(cx.debug_bounds("mcp-sim-input").is_none());
         assert!(cx.debug_bounds("mcp-socket").is_none());
-        let test_rule = cx.debug_bounds("mcp-test-rule").unwrap();
+        let test_rule = reveal(&workspace, cx, "mcp-test-rule");
         cx.simulate_click(test_rule.center(), gpui::Modifiers::none());
         assert!(cx.debug_bounds("mcp-sim-input").is_some());
         assert!(cx.debug_bounds("mcp-socket").is_none());
         press(cx, "space");
         assert!(cx.debug_bounds("mcp-sim-input").is_none());
 
-        let advanced = cx.debug_bounds("mcp-advanced-storage").unwrap();
+        let advanced = reveal(&workspace, cx, "mcp-advanced-storage");
         cx.simulate_click(advanced.center(), gpui::Modifiers::none());
         assert!(cx.debug_bounds("mcp-socket").is_some());
         assert!(cx.debug_bounds("mcp-sim-input").is_none());
@@ -3042,11 +2941,7 @@ mod tests {
         cx.run_until_parked();
         workspace.update_in(cx, |this, window, cx| this.open_settings(window, cx));
         cx.run_until_parked();
-        workspace.update_in(cx, |this, window, _| {
-            this.settings_page.scroll.scroll_to_top_of_item(5);
-            window.refresh();
-        });
-        cx.run_until_parked();
+        open_section(&workspace, cx, SettingsSection::Updates);
 
         for enabled in [true, false] {
             workspace.update(cx, |this, _| {
@@ -3138,6 +3033,7 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes("secondary-,");
         cx.run_until_parked();
+        open_section(&workspace, cx, SettingsSection::Editor);
         workspace.update_in(cx, |workspace, window, cx| {
             Picker::Editor
                 .trigger(&workspace.settings_page)
@@ -3160,6 +3056,7 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes("secondary-,");
         cx.run_until_parked();
+        open_section(&workspace, cx, SettingsSection::Editor);
         workspace.update_in(cx, |workspace, window, cx| {
             Picker::Editor
                 .trigger(&workspace.settings_page)
@@ -3180,34 +3077,124 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn a_click_far_outside_closes_the_editor_menu(cx: &mut gpui::TestAppContext) {
-        let _dir = editor_fixture();
-        cx.update(crate::workspace::bind_keys);
-        let (workspace, cx) =
-            cx.add_window_view(|window, cx| Workspace::new(None, None, None, window, cx));
-        cx.run_until_parked();
+    fn open_editor_menu(workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) {
         cx.simulate_keystrokes("secondary-,");
         cx.run_until_parked();
+        open_section(workspace, cx, SettingsSection::Editor);
         workspace.update_in(cx, |workspace, window, cx| {
             Picker::Editor
                 .trigger(&workspace.settings_page)
                 .focus(window, cx);
         });
         press(cx, "enter");
-        // Below the macOS title bar strip, whose mouse down starts a window
-        // move that the test platform does not implement.
+        workspace.update(cx, |workspace, _| {
+            assert!(workspace.settings_page.settings_menu.is_some());
+        });
+    }
+
+    /// A point on the backdrop, below the macOS title bar strip whose mouse
+    /// down starts a window move that the test platform does not implement.
+    fn backdrop_point(cx: &mut gpui::VisualTestContext) -> gpui::Point<Pixels> {
         let top = cx.update(|window, _| crate::workspace::titlebar_height(window));
-        cx.simulate_mouse_down(
-            point(px(4.), top + px(4.)),
-            gpui::MouseButton::Left,
-            gpui::Modifiers::none(),
-        );
+        point(px(4.), top + px(4.))
+    }
+
+    /// A blank spot in the panel header, between the breadcrumb and Close.
+    fn header_point(cx: &mut gpui::VisualTestContext) -> gpui::Point<Pixels> {
+        let panel = cx.debug_bounds("settings-modal").unwrap();
+        point(panel.center().x, panel.top() + px(24.))
+    }
+
+    #[gpui::test]
+    fn a_click_inside_the_panel_but_outside_the_menu_closes_the_editor_menu(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let _dir = editor_fixture();
+        cx.update(crate::workspace::bind_keys);
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::new(None, None, None, window, cx));
+        cx.run_until_parked();
+        open_editor_menu(&workspace, cx);
+        let blank = header_point(cx);
+        cx.simulate_mouse_down(blank, gpui::MouseButton::Left, gpui::Modifiers::none());
         cx.executor()
             .advance_clock(crate::components::motion::FAST * 2);
         cx.run_until_parked();
         workspace.update(cx, |workspace, _| {
             assert!(workspace.settings_page.settings_menu.is_none());
+            assert!(workspace.settings_open());
+        });
+    }
+
+    #[gpui::test]
+    fn a_backdrop_click_closes_the_editor_menu_before_settings(cx: &mut gpui::TestAppContext) {
+        let _dir = editor_fixture();
+        cx.update(crate::workspace::bind_keys);
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::new(None, None, None, window, cx));
+        cx.run_until_parked();
+        open_editor_menu(&workspace, cx);
+        let backdrop = backdrop_point(cx);
+        cx.simulate_mouse_down(backdrop, gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.executor()
+            .advance_clock(crate::components::motion::FAST * 2);
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, _| {
+            assert!(workspace.settings_page.settings_menu.is_none());
+            assert!(workspace.settings_open());
+        });
+        // With nothing else open the next click closes Settings.
+        cx.simulate_mouse_down(backdrop, gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, _| assert!(!workspace.settings_open()));
+    }
+
+    #[gpui::test]
+    fn a_backdrop_click_closes_the_editor_menu_before_settings_without_motion(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let _dir = editor_fixture();
+        cx.update(crate::workspace::bind_keys);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::new(None, None, None, window, cx));
+        cx.run_until_parked();
+        open_editor_menu(&workspace, cx);
+        let backdrop = backdrop_point(cx);
+        cx.simulate_mouse_down(backdrop, gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, _| {
+            assert!(workspace.settings_page.settings_menu.is_none());
+            assert!(workspace.settings_open());
+        });
+    }
+
+    #[gpui::test]
+    fn tab_closes_the_editor_menu_and_leaves_focus_on_the_trigger(cx: &mut gpui::TestAppContext) {
+        let _dir = editor_fixture();
+        cx.update(crate::workspace::bind_keys);
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::new(None, None, None, window, cx));
+        cx.run_until_parked();
+        open_editor_menu(&workspace, cx);
+        press(cx, "tab");
+        workspace.update_in(cx, |workspace, window, _| {
+            assert!(
+                Picker::Editor
+                    .trigger(&workspace.settings_page)
+                    .is_focused(window)
+            );
+        });
+        cx.executor()
+            .advance_clock(crate::components::motion::FAST * 2);
+        cx.run_until_parked();
+        workspace.update_in(cx, |workspace, window, _| {
+            assert!(workspace.settings_page.settings_menu.is_none());
+            assert!(
+                Picker::Editor
+                    .trigger(&workspace.settings_page)
+                    .is_focused(window)
+            );
         });
     }
 
@@ -3220,6 +3207,7 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes("secondary-,");
         cx.run_until_parked();
+        open_section(&workspace, cx, SettingsSection::Editor);
         workspace.update_in(cx, |workspace, window, cx| {
             Picker::Editor
                 .trigger(&workspace.settings_page)
@@ -3243,6 +3231,7 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes("secondary-,");
         cx.run_until_parked();
+        open_section(&workspace, cx, SettingsSection::Editor);
         workspace.update_in(cx, |workspace, window, cx| {
             Picker::Editor
                 .trigger(&workspace.settings_page)
@@ -3356,6 +3345,200 @@ mod tests {
             assert!(!this.settings_page.is_open());
             assert!(!this.settings_page.is_closing());
             assert!(!this.settings_page.is_visible());
+        });
+    }
+
+    fn settings_workspace(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<Workspace>, &mut gpui::VisualTestContext) {
+        let dir = tempfile::tempdir().unwrap();
+        crate::dev::TEST_CONFIG.with(|config| *config.borrow_mut() = Some(dir.keep()));
+        cx.update(crate::workspace::bind_keys);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::new(None, None, None, window, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("secondary-,");
+        cx.run_until_parked();
+        (workspace, cx)
+    }
+
+    fn set_search(workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext, text: &str) {
+        workspace.update_in(cx, |workspace, window, cx| {
+            let search = workspace.settings_page.search.clone();
+            search.update(cx, |input, cx| input.set_value(text, window, cx));
+            search.read(cx).focus_handle(cx).focus(window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn query(workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) -> String {
+        workspace.read_with(cx, |workspace, cx| workspace.settings_query(cx))
+    }
+
+    fn section(workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) -> SettingsSection {
+        workspace.read_with(cx, |workspace, _| workspace.settings_page.section)
+    }
+
+    #[gpui::test]
+    fn selecting_a_nav_item_switches_the_page_and_persists(cx: &mut gpui::TestAppContext) {
+        let (workspace, cx) = settings_workspace(cx);
+        assert_eq!(section(&workspace, cx), SettingsSection::Appearance);
+        assert!(cx.debug_bounds("create-theme").is_some());
+        assert!(cx.debug_bounds("terminal-copy-on-select").is_none());
+
+        let terminal = cx.debug_bounds("settings-nav-Terminal").unwrap();
+        cx.simulate_click(terminal.center(), gpui::Modifiers::none());
+        assert_eq!(section(&workspace, cx), SettingsSection::Terminal);
+        // Only the selected page is built.
+        assert!(cx.debug_bounds("terminal-copy-on-select").is_some());
+        assert!(cx.debug_bounds("create-theme").is_none());
+
+        workspace.update_in(cx, |this, window, cx| {
+            this.close_settings(window, cx);
+            this.open_settings(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(section(&workspace, cx), SettingsSection::Terminal);
+        assert!(cx.debug_bounds("terminal-copy-on-select").is_some());
+    }
+
+    #[gpui::test]
+    fn switching_sections_resets_the_scroll_and_closes_menus(cx: &mut gpui::TestAppContext) {
+        let _dir = editor_fixture();
+        cx.update(crate::workspace::bind_keys);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::new(None, None, None, window, cx));
+        cx.run_until_parked();
+        open_editor_menu(&workspace, cx);
+        workspace.update_in(cx, |this, window, cx| {
+            this.settings_page
+                .scroll
+                .set_offset(point(px(0.), px(-40.)));
+            this.select_settings_section(SettingsSection::Updates, window, cx);
+            assert!(this.settings_page.settings_menu.is_none());
+            assert_eq!(this.settings_page.scroll.offset().y, px(0.));
+        });
+    }
+
+    #[gpui::test]
+    fn up_and_down_move_between_visible_nav_items(cx: &mut gpui::TestAppContext) {
+        let (workspace, cx) = settings_workspace(cx);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.settings_page.nav[SettingsSection::Appearance as usize].focus(window, cx);
+        });
+        press(cx, "down");
+        assert_eq!(section(&workspace, cx), SettingsSection::Interface);
+        workspace.update_in(cx, |workspace, window, _| {
+            assert!(
+                workspace.settings_page.nav[SettingsSection::Interface as usize].is_focused(window)
+            );
+        });
+        press(cx, "down");
+        assert_eq!(section(&workspace, cx), SettingsSection::Agent);
+        press(cx, "up");
+        assert_eq!(section(&workspace, cx), SettingsSection::Interface);
+        press(cx, "end");
+        assert_eq!(section(&workspace, cx), SettingsSection::Updates);
+        press(cx, "down");
+        assert_eq!(section(&workspace, cx), SettingsSection::Updates);
+        press(cx, "home");
+        assert_eq!(section(&workspace, cx), SettingsSection::Appearance);
+        // Up from the first item returns to the search field.
+        press(cx, "up");
+        workspace.update_in(cx, |workspace, window, cx| {
+            let search = workspace.settings_page.search.read(cx).focus_handle(cx);
+            assert!(search.is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    fn enter_in_the_search_selects_the_first_match(cx: &mut gpui::TestAppContext) {
+        let (workspace, cx) = settings_workspace(cx);
+        set_search(&workspace, cx, "font");
+        press(cx, "enter");
+        assert_eq!(section(&workspace, cx), SettingsSection::Terminal);
+
+        set_search(&workspace, cx, "socket");
+        press(cx, "enter");
+        assert_eq!(section(&workspace, cx), SettingsSection::Agent);
+
+        // Down moves from the search to the first visible nav item.
+        set_search(&workspace, cx, "update");
+        press(cx, "down");
+        assert_eq!(section(&workspace, cx), SettingsSection::Updates);
+    }
+
+    #[gpui::test]
+    fn the_search_filters_the_nav_and_shows_an_empty_state(cx: &mut gpui::TestAppContext) {
+        let (workspace, cx) = settings_workspace(cx);
+        assert!(cx.debug_bounds("settings-nav-Appearance").is_some());
+        assert!(cx.debug_bounds("settings-no-match").is_none());
+
+        set_search(&workspace, cx, "font");
+        assert!(cx.debug_bounds("settings-nav-Terminal").is_some());
+        assert!(cx.debug_bounds("settings-nav-Appearance").is_none());
+        assert!(cx.debug_bounds("settings-nav-Agent").is_none());
+        assert!(cx.debug_bounds("settings-nav-Updates").is_none());
+        assert!(cx.debug_bounds("settings-no-match").is_none());
+
+        set_search(&workspace, cx, "zzz");
+        assert!(cx.debug_bounds("settings-nav-Terminal").is_none());
+        assert!(cx.debug_bounds("settings-no-match").is_some());
+
+        // Closing Settings clears the query.
+        workspace.update_in(cx, |this, window, cx| this.close_settings(window, cx));
+        assert_eq!(query(&workspace, cx), "");
+    }
+
+    #[gpui::test]
+    fn escape_clears_the_search_before_it_closes_settings(cx: &mut gpui::TestAppContext) {
+        let (workspace, cx) = settings_workspace(cx);
+        set_search(&workspace, cx, "font");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(query(&workspace, cx), "");
+        workspace.update(cx, |workspace, _| assert!(workspace.settings_open()));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, _| assert!(!workspace.settings_open()));
+    }
+
+    #[gpui::test]
+    fn a_backdrop_click_closes_settings_and_a_panel_click_does_not(cx: &mut gpui::TestAppContext) {
+        let (workspace, cx) = settings_workspace(cx);
+        let inside = header_point(cx);
+        cx.simulate_mouse_down(inside, gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, _| assert!(workspace.settings_open()));
+        let backdrop = backdrop_point(cx);
+        cx.simulate_mouse_down(backdrop, gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.run_until_parked();
+        workspace.update_in(cx, |workspace, window, cx| {
+            assert!(!workspace.settings_open());
+            assert_eq!(window.focused(cx), Some(workspace.focus_handle()));
+        });
+    }
+
+    #[gpui::test]
+    fn shift_tab_wraps_inside_the_panel(cx: &mut gpui::TestAppContext) {
+        let (workspace, cx) = settings_workspace(cx);
+        workspace.update_in(cx, |workspace, window, cx| {
+            let search = workspace.settings_page.search.read(cx).focus_handle(cx);
+            search.focus(window, cx);
+        });
+        press(cx, "shift-tab");
+        workspace.update_in(cx, |workspace, window, cx| {
+            let focus = workspace.settings_page.focus.clone();
+            assert!(focus.contains_focused(window, cx));
+            let search = workspace.settings_page.search.read(cx).focus_handle(cx);
+            assert!(!search.is_focused(window));
+        });
+        press(cx, "tab");
+        workspace.update_in(cx, |workspace, window, cx| {
+            let search = workspace.settings_page.search.read(cx).focus_handle(cx);
+            assert!(search.is_focused(window));
         });
     }
 }

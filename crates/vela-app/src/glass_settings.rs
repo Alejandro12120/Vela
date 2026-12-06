@@ -19,6 +19,13 @@ impl Zone {
         }
     }
 
+    fn description(self) -> &'static str {
+        match self {
+            Self::Chrome => "How much of the desktop shows through the sidebar and headers.",
+            Self::Content => "How much of the desktop shows through file lists and terminals.",
+        }
+    }
+
     fn value(self, glass: Glass) -> u8 {
         match self {
             Self::Chrome => glass.chrome,
@@ -45,23 +52,24 @@ impl Workspace {
         let glass = appearance.glass();
         let reduced = appearance.reduce_transparency;
         let enabled = glass.enabled && !reduced && !self.settings_page.busy;
-        section("Interface")
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .items_center()
-                    .gap_3()
-                    .py_1()
-                    .child("Frosted Glass")
-                    .child(switch(
-                        "glass-enabled",
-                        "Frosted Glass",
-                        glass.enabled,
-                        theme,
-                        cx.listener(|this, _, window, cx| this.toggle_glass(window, cx)),
-                    )),
-            )
+        let mut rows = vec![settings_row(
+            "Frosted Glass",
+            Some("Let the desktop show through the window.".into()),
+            switch(
+                "glass-enabled",
+                "Frosted Glass",
+                glass.enabled,
+                theme,
+                cx.listener(|this, _, window, cx| this.toggle_glass(window, cx)),
+            ),
+            theme,
+        )];
+        rows.extend(
+            [Zone::Chrome, Zone::Content]
+                .map(|zone| self.glass_slider(zone, glass, enabled, theme, cx)),
+        );
+        section()
+            .child(settings_group(theme, rows))
             .when(reduced, |section| {
                 section.child(
                     div()
@@ -70,10 +78,6 @@ impl Workspace {
                         .child("Reduce Transparency is on in macOS. The window stays opaque."),
                 )
             })
-            .children(
-                [Zone::Chrome, Zone::Content]
-                    .map(|zone| self.glass_slider(zone, glass, enabled, theme, cx)),
-            )
             .child(self.glass_pointer(cx))
     }
 
@@ -98,40 +102,32 @@ impl Workspace {
             this.update_glass_slider(zone, *value, cx);
             this.save_glass(window, cx);
         });
-        div()
+        let control = div()
             .flex()
-            .flex_wrap()
-            .justify_between()
+            .flex_none()
             .items_center()
-            .gap_2()
-            .when(!enabled, |row| row.opacity(0.4))
-            .child(div().min_w_0().child(label))
+            .gap_3()
             .child(
                 div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .w(px(48.))
-                            .text_center()
-                            .rounded(px(6.))
-                            .bg(theme.hover)
-                            .font_family(crate::theme::monospace())
-                            .text_size(px(12.))
-                            .child(format!("{value} %")),
-                    )
-                    .child(slider::slider(
-                        label,
-                        label,
-                        value,
-                        enabled,
-                        theme,
-                        move |x, bounds, window, cx| start(&(x, bounds), window, cx),
-                        move |value, window, cx| key(&value, window, cx),
-                    )),
+                    .w(px(48.))
+                    .text_center()
+                    .rounded(px(6.))
+                    .bg(theme.hover)
+                    .font_family(crate::theme::monospace())
+                    .text_size(px(12.))
+                    .child(format!("{value} %")),
             )
+            .child(slider::slider(
+                label,
+                label,
+                value,
+                enabled,
+                theme,
+                move |x, bounds, window, cx| start(&(x, bounds), window, cx),
+                move |value, window, cx| key(&value, window, cx),
+            ));
+        settings_row(label, Some(zone.description().into()), control, theme)
+            .when(!enabled, |row| row.opacity(0.4))
     }
 
     fn toggle_glass(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -239,7 +235,7 @@ mod tests {
         workspace.update_in(cx, |workspace, window, cx| {
             cx.global_mut::<Appearance>().reduce_transparency = false;
             workspace.open_settings(window, cx);
-            workspace.settings_page.scroll.scroll_to_top_of_item(1);
+            workspace.select_settings_section(SettingsSection::Interface, window, cx);
             workspace.toggle_glass(window, cx);
         });
         cx.run_until_parked();

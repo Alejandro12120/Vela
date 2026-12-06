@@ -119,6 +119,45 @@ pub fn tab_icon_button(
         .child(icon(name).size(px(12.)).text_color(theme.secondary_text))
 }
 
+/// A borderless 28 px icon control for dialog headers. The 16 px icon is
+/// secondary text that turns primary on hover, and keyboard focus draws the
+/// accent ring.
+pub fn ghost_icon_button(
+    id: impl Into<ElementId>,
+    aria_label: impl Into<SharedString>,
+    name: IconName,
+    theme: Theme,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let id = id.into();
+    let group = SharedString::from(format!("ghost-icon-{id}"));
+    div()
+        .id(id)
+        .group(group.clone())
+        .role(gpui::Role::Button)
+        .aria_label(aria_label)
+        .tab_index(0)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(28.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .cursor_pointer()
+        .hover(move |style| style.bg(theme.hover))
+        .active(move |style| style.bg(theme.selection))
+        .focus_visible(move |style| style.border_color(theme.accent))
+        .on_click(on_click)
+        .child(
+            icon(name)
+                .size(px(16.))
+                .text_color(theme.secondary_text)
+                .group_hover(group, move |style| style.text_color(theme.text)),
+        )
+}
+
 /// A 24 px icon-and-text button for dense settings rows.
 #[allow(dead_code)]
 pub fn small_icon_text_button(

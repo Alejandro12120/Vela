@@ -35,7 +35,9 @@ use super::{Context, Dialog, Theme, Variant, Window, Workspace, button, div};
 use crate::{
     appearance::{Appearance, Variant as ColorVariant},
     components::{
-        button::{icon_button, icon_text_button, small_button, small_icon_text_button},
+        button::{
+            ghost_icon_button, icon_button, icon_text_button, small_button, small_icon_text_button,
+        },
         dropdown::{self, Placement, dropdown_item, dropdown_panel, menu_height, place},
         segmented::segmented,
         status_dot::status_dot,
@@ -192,6 +194,8 @@ pub(super) struct SettingsPage {
     agent_probe: Option<AgentProbe>,
     agent_probe_generation: u64,
     is_bitwarden_agent: bool,
+    /// Tooltip of "Use Bitwarden Socket", computed beside the agent probe.
+    bitwarden_tooltip: Option<SharedString>,
     agent_editing: bool,
     agent_input: Option<Entity<TextInput>>,
     picker_triggers: [FocusHandle; 3],
@@ -203,6 +207,15 @@ pub(super) struct SettingsPage {
     editors: Option<Vec<(&'static str, PathBuf)>>,
     editor_menu_pending: bool,
     pending_settings: Option<Settings>,
+}
+
+/// What "Use Bitwarden Socket" switches to: the first detected Bitwarden
+/// socket, abbreviated for a tooltip.
+fn bitwarden_tooltip(socket: Option<&Path>) -> SharedString {
+    match socket {
+        Some(path) => format!("Switches to {}", abbreviate_path(path, 52)).into(),
+        None => "No Bitwarden socket found".into(),
+    }
 }
 
 impl SettingsPage {
@@ -234,6 +247,7 @@ impl SettingsPage {
             agent_probe: None,
             agent_probe_generation: 0,
             is_bitwarden_agent: false,
+            bitwarden_tooltip: None,
             agent_editing: false,
             agent_input: None,
             picker_triggers: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
@@ -441,19 +455,26 @@ impl Workspace {
         let Some(path) = self.effective_socket().map(Path::to_owned) else {
             self.settings_page.agent_probe = Some(Err(AgentError::Unavailable));
             self.settings_page.is_bitwarden_agent = false;
+            self.settings_page.bitwarden_tooltip = None;
             return;
         };
         self.settings_page.agent_probe = None;
         let client = self.client.clone();
         let socket = path.clone();
-        let check = cx
-            .background_executor()
-            .spawn(async move { vela_core::bitwarden_agent_sockets().contains(&socket) });
+        let check = cx.background_executor().spawn(async move {
+            let sockets = vela_core::bitwarden_agent_sockets();
+            let is_bitwarden = sockets.contains(&socket);
+            (
+                is_bitwarden,
+                bitwarden_tooltip(sockets.first().map(PathBuf::as_path)),
+            )
+        });
         cx.spawn_in(window, async move |this, cx| {
-            let is_bitwarden = check.await;
+            let (is_bitwarden, tooltip) = check.await;
             let _ = this.update_in(cx, |this, _, cx| {
                 if this.settings_page.agent_probe_generation == generation {
                     this.settings_page.is_bitwarden_agent = is_bitwarden;
+                    this.settings_page.bitwarden_tooltip = Some(tooltip);
                     cx.notify();
                 }
             });
@@ -1327,13 +1348,21 @@ impl Workspace {
                 cx.listener(|this, _, window, cx| this.edit_agent_socket(window, cx)),
             ))
             .when(self.settings.agent_socket.is_some(), |row| {
-                row.child(small_button(
-                    "use-bitwarden",
-                    "Use Bitwarden Socket",
-                    Variant::Secondary,
-                    theme,
-                    cx.listener(|this, _, window, cx| this.use_bitwarden_socket(window, cx)),
-                ))
+                let hint = self.settings_page.bitwarden_tooltip.clone();
+                row.child(
+                    small_button(
+                        "use-bitwarden",
+                        "Use Bitwarden Socket",
+                        Variant::Secondary,
+                        theme,
+                        cx.listener(|this, _, window, cx| this.use_bitwarden_socket(window, cx)),
+                    )
+                    .when_some(hint, |button, hint| {
+                        button
+                            .aria_description(hint.clone())
+                            .tooltip(crate::context_menu::tooltip(hint))
+                    }),
+                )
             });
 
         let socket_control = if editing {
@@ -3252,6 +3281,66 @@ mod tests {
         workspace.update(cx, |workspace, _| {
             assert!(workspace.settings_page.settings_menu.is_none());
         });
+    }
+
+    #[test]
+    fn bitwarden_tooltip_names_the_socket_or_says_none_was_found() {
+        assert_eq!(
+            bitwarden_tooltip(Some(Path::new("/run/bw/agent.sock"))),
+            "Switches to /run/bw/agent.sock"
+        );
+        assert_eq!(bitwarden_tooltip(None), "No Bitwarden socket found");
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn probing_the_agent_stores_the_bitwarden_tooltip(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        crate::dev::TEST_CONFIG.with(|config| *config.borrow_mut() = Some(dir.path().to_owned()));
+        cx.executor().allow_parking();
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::new(None, None, None, window, cx));
+        cx.run_until_parked();
+        let with_socket = tempfile::tempdir().unwrap();
+        let _listener = std::os::unix::net::UnixListener::bind(
+            with_socket.path().join(".bitwarden-ssh-agent.sock"),
+        )
+        .unwrap();
+        let without = tempfile::tempdir().unwrap();
+        let previous = std::env::var_os("HOME");
+        let mut tooltips = Vec::new();
+        for home in [with_socket.path(), without.path()] {
+            // SAFETY: the same single-purpose environment edit as `move_paths`.
+            unsafe { std::env::set_var("HOME", home) };
+            workspace.update_in(cx, |workspace, window, cx| {
+                let mut next = workspace.settings.clone();
+                next.agent_socket = Some(PathBuf::from("/tmp/custom-agent.sock"));
+                workspace.save_settings(next, window, cx);
+                workspace.settings_page.bitwarden_tooltip = None;
+                workspace.probe_agent(window, cx);
+            });
+            for _ in 0..100 {
+                cx.run_until_parked();
+                if workspace.update(cx, |workspace, _| {
+                    workspace.settings_page.bitwarden_tooltip.is_some()
+                }) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            tooltips.push(workspace.update(cx, |workspace, _| {
+                workspace.settings_page.bitwarden_tooltip.clone()
+            }));
+        }
+        match previous {
+            Some(value) => unsafe { std::env::set_var("HOME", value) },
+            None => unsafe { std::env::remove_var("HOME") },
+        }
+        assert_eq!(
+            tooltips[0].as_deref(),
+            Some("Switches to ~/.bitwarden-ssh-agent.sock")
+        );
+        assert_eq!(tooltips[1].as_deref(), Some("No Bitwarden socket found"));
     }
 
     #[gpui::test]

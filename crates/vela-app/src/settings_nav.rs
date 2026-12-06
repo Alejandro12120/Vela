@@ -553,6 +553,9 @@ impl Workspace {
 
         let mut list = div()
             .id("settings-nav-scroll")
+            .role(Role::TabList)
+            .aria_label("Settings sections")
+            .aria_orientation(gpui::Orientation::Vertical)
             .flex()
             .flex_col()
             .flex_1()
@@ -748,17 +751,14 @@ impl Workspace {
                     ),
             )
             .child(
-                icon_button(
+                ghost_icon_button(
                     "settings-close",
                     "Close Settings",
                     IconName::Close,
-                    Variant::Secondary,
                     theme,
                     cx.listener(|this, _, window, cx| this.close_settings(window, cx)),
                 )
-                .tooltip(crate::context_menu::tooltip("Close Settings"))
-                .size(px(28.))
-                .px_0(),
+                .tooltip(crate::context_menu::tooltip("Close Settings")),
             );
 
         let viewport = self.settings_page.settings_viewport.clone();
@@ -796,7 +796,7 @@ impl Workspace {
             .child(
                 div()
                     .id("settings-scroll")
-                    .role(Role::Group)
+                    .role(Role::TabPanel)
                     .aria_label(section.title())
                     .flex()
                     .flex_1()

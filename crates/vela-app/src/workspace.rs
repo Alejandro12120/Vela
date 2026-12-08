@@ -2848,7 +2848,7 @@ impl Render for Workspace {
                         && panes.terminal.as_ref() == Some(terminal);
                     terminal.update(cx, |terminal, _| {
                         terminal.set_palette(theme.terminal, self.settings.terminal_colors);
-                        terminal.set_selected(visible, window);
+                        terminal.set_selected(visible);
                     });
                 }
             }

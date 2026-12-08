@@ -11,8 +11,8 @@ use alacritty_terminal::{
 use gpui::{
     App, Bounds, ClipboardItem, Context, EntityInputHandler, EventEmitter, FocusHandle, Font,
     FontFallbacks, FontFeatures, Global, KeyBinding, KeyDownEvent, Keystroke, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Subscription, Task,
-    UTF16Selection, Window, actions, div, font, prelude::*, px,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Task, UTF16Selection,
+    Window, actions, div, font, prelude::*, px,
 };
 use vela_core::{appearance::TerminalColors, settings::TerminalColorSource};
 
@@ -119,14 +119,12 @@ pub struct TerminalView {
     pub(super) last_logged_size: Option<GridSize>,
     pub(super) marked: Option<Marked>,
     selected: bool,
-    window_active: Option<bool>,
     error: Option<String>,
     external_launch_error: Option<String>,
     pending: Vec<String>,
     startup: Option<Task<()>>,
     ready_to_spawn: Option<vela_core::TerminalCommand>,
     redraw: Option<Task<()>>,
-    activation: Option<Subscription>,
     scroll_remainder: f32,
     selecting: bool,
     mouse_press: Option<MouseButton>,
@@ -173,14 +171,12 @@ impl TerminalView {
             last_logged_size: None,
             marked: None,
             selected: false,
-            window_active: None,
             error: None,
             external_launch_error: None,
             pending: Vec::new(),
             startup: None,
             ready_to_spawn: None,
             redraw: None,
-            activation: None,
             scroll_remainder: 0.,
             selecting: false,
             mouse_press: None,
@@ -281,7 +277,6 @@ impl TerminalView {
     }
 
     fn drop_terminal(&mut self, cx: &App) -> Option<Task<()>> {
-        self.window_active = None;
         self.terminal.take().map(|terminal| {
             cx.background_executor()
                 .spawn(async move { drop(terminal) })
@@ -291,20 +286,20 @@ impl TerminalView {
     pub fn reload(&mut self, settings: ImportedConfig, window: &Window, cx: &mut Context<Self>) {
         self.set_settings(settings, cx);
         self.set_palette(Theme::current(window, cx).terminal, self.color_source);
-        if self.selected && window.is_window_active() {
+        if self.selected {
             cx.notify();
         }
     }
 
-    pub fn set_selected(&mut self, selected: bool, window: &Window) {
-        let window_active = window.is_window_active();
-        if self.selected == selected && self.window_active == Some(window_active) {
+    /// Window focus does not gate painting: a selected terminal on another
+    /// screen keeps updating while the user works in another window.
+    pub fn set_selected(&mut self, selected: bool) {
+        if self.selected == selected {
             return;
         }
         self.selected = selected;
-        self.window_active = Some(window_active);
         if let Some(terminal) = &self.terminal {
-            terminal.listener.redraw.visible(selected && window_active);
+            terminal.listener.redraw.visible(selected);
         }
     }
 
@@ -332,15 +327,6 @@ impl TerminalView {
         self.selecting = false;
         self.mouse_press = None;
         self.last_report = None;
-
-        if self.activation.is_none() {
-            self.activation = Some(cx.observe_window_activation(window, |view, window, cx| {
-                view.set_selected(view.selected, window);
-                if view.selected && window.is_window_active() {
-                    cx.notify();
-                }
-            }));
-        }
         if let Some(config) = cx.try_global::<ImportedConfig>()
             && *config != self.config
         {
@@ -382,21 +368,17 @@ impl TerminalView {
                             terminal.send(command);
                         }
                         terminal.set_palette(view.palette);
+                        terminal.listener.redraw.visible(view.selected);
                         view.terminal = Some(terminal);
-                        view.window_active = None;
-                        view.set_selected(view.selected, window);
                         view.redraw = Some(cx.spawn_in(window, async move |view, cx| {
                             loop {
                                 signal.wait().await;
                                 if view
                                     .update_in(cx, |view, window, cx| {
-                                        if view.selected && window.is_window_active() {
+                                        if view.selected {
                                             let signal = signal.clone();
-                                            cx.on_next_frame(window, move |view, window, cx| {
-                                                if signal.drain()
-                                                    && view.selected
-                                                    && window.is_window_active()
-                                                {
+                                            cx.on_next_frame(window, move |view, _, cx| {
+                                                if signal.drain() && view.selected {
                                                     cx.notify();
                                                 }
                                             });
@@ -419,7 +401,7 @@ impl TerminalView {
                     Err(error) => view.error = Some(error.to_string()),
                 }
                 view.notify_tab_changed(cx);
-                if view.selected && window.is_window_active() {
+                if view.selected {
                     cx.notify();
                 }
             });
@@ -1283,7 +1265,7 @@ mod tests {
                 let child = Terminal::new(&view.settings, GridSize::INITIAL);
                 let lifecycle = child.listener.lifecycle.clone();
                 view.terminal = Some(child);
-                view.set_selected(false, window);
+                view.set_selected(false);
                 view.watch_lifecycle(lifecycle, window, cx);
             });
             cx.run_until_parked();

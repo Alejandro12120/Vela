@@ -10,7 +10,9 @@ use std::{
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
 use super::*;
-use crate::{components::text_input, pane::bind_keys, transfers_view::Transfers, tree::Selection};
+#[cfg(unix)]
+use crate::transfers_view::Transfers;
+use crate::{components::text_input, pane::bind_keys, tree::Selection};
 
 fn pane(source: Source, root: &Path, cx: &mut Context<Pane>) -> Pane {
     Pane::new(
@@ -105,6 +107,7 @@ impl Drop for SftpServer {
     }
 }
 
+#[cfg(unix)]
 struct Pair<'a> {
     left: Entity<Pane>,
     right: Entity<Pane>,
@@ -154,6 +157,7 @@ fn open_pair<'a>(
 }
 
 /// Waits for work on the session's worker thread to reach the panes.
+#[cfg(unix)]
 fn wait_until(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
     for _ in 0..500 {
         cx.run_until_parked();
@@ -183,11 +187,13 @@ fn cut_paths(cx: &mut VisualTestContext) -> Option<Vec<PathBuf>> {
     cx.update(|_, cx| pending_cut(cx).map(|cut| cut.paths.to_vec()))
 }
 
+#[cfg(unix)]
 fn paste(pane: &Entity<Pane>, cx: &mut VisualTestContext) {
     pane.update_in(cx, |pane, window, cx| pane.finder_paste(window, cx));
 }
 
 /// Forwards remote moves to the pane, as the workspace does once no edit blocks them.
+#[cfg(unix)]
 fn forward_moves(pane: &Entity<Pane>, cx: &mut VisualTestContext) {
     let moves = Rc::new(RefCell::new(Vec::new()));
     let sink = moves.clone();

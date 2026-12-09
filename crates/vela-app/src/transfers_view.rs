@@ -468,7 +468,7 @@ impl Transfers {
         cx.notify();
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn notice(&self) -> Option<&'static str> {
         self.finder_notice.map(|(_, notice)| notice)
     }

@@ -339,6 +339,19 @@ pub fn terminal_start_command(directory: &str) -> String {
     }
 }
 
+/// Like `terminal_start_command`, for a folder the user chose explicitly:
+/// a folder the shell can't receive is an error instead of a silent fallback
+/// to the login directory.
+pub fn terminal_here_command(directory: &str) -> io::Result<String> {
+    if !valid_shell_path(directory) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "The folder name contains a newline, carriage return, or NUL.",
+        ));
+    }
+    Ok(terminal_start_command(directory))
+}
+
 /// Remote command that runs `name` from `directory`, then leaves a login shell
 /// open. A file without an execute bit goes through `sh`.
 pub fn run_script_command(directory: &str, name: &str, executable: bool) -> io::Result<String> {
@@ -1363,6 +1376,10 @@ mod tests {
             let startup = terminal_start_command(&path);
             assert!(!startup.contains("cd"));
             assert!(!startup.contains(control));
+            assert_eq!(
+                terminal_here_command(&path).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput,
+            );
             for (directory, name) in [(&*path, "script"), ("/srv", &*path)] {
                 assert_eq!(
                     run_script_command(directory, name, false)
@@ -1372,6 +1389,30 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_terminal_here_command_starts_the_shell_in_that_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join(r"-it\'s & ñ $HOME");
+        fs::create_dir(&folder).unwrap();
+        let shell = dir.path().join("shell");
+        fs::write(&shell, "#!/bin/sh\npwd -P").unwrap();
+        fs::set_permissions(&shell, fs::Permissions::from_mode(0o700)).unwrap();
+        let directory = folder.to_str().unwrap();
+        let command = terminal_here_command(directory).unwrap();
+        assert!(command.ends_with(&shell_quote(directory)));
+        let output = std::process::Command::new("sh")
+            .env("SHELL", &shell)
+            .args(["-c", &command])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output.stderr);
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap().trim_end(),
+            folder.canonicalize().unwrap().to_str().unwrap(),
+        );
     }
 
     #[cfg(unix)]

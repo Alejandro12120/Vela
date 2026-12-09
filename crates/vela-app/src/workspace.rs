@@ -1432,6 +1432,18 @@ impl Workspace {
             },
         )
         .detach();
+        let terminal_server = server.id.clone();
+        cx.subscribe_in(
+            pane,
+            window,
+            move |this, _, open: &crate::pane::OpenTerminalHere, window, cx| {
+                if this.selected.as_deref() != Some(&terminal_server) {
+                    this.select_session(&terminal_server, window, cx);
+                }
+                this.open_terminal_here(&terminal_server, &open.command, window, cx);
+            },
+        )
+        .detach();
         let edit_server = server.clone();
         cx.subscribe_in(
             pane,

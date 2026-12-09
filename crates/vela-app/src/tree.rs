@@ -154,6 +154,18 @@ impl Tree {
         self.directories.contains_key(path)
     }
 
+    /// Whether a loaded listing shows that `path`, or one of its ancestors, is gone.
+    pub fn lists_without(&self, path: &Path) -> bool {
+        path.ancestors().any(|item| {
+            item.parent()
+                .and_then(|parent| self.directories.get(parent))
+                .is_some_and(|children| {
+                    matches!(children, Children::Loaded(children)
+                        if !children.iter().any(|child| *child.path == *item))
+                })
+        })
+    }
+
     pub fn refresh_branches(&mut self, listings: Vec<Listing>) {
         for (path, result) in listings {
             self.install(path, result);

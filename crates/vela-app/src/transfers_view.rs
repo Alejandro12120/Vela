@@ -468,6 +468,11 @@ impl Transfers {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub fn notice(&self) -> Option<&'static str> {
+        self.finder_notice.map(|(_, notice)| notice)
+    }
+
     pub fn finder_notice(&mut self, notice: &'static str, window: &Window, cx: &mut Context<Self>) {
         let shown = Instant::now();
         self.finder_notice = Some((shown, notice));
@@ -537,13 +542,17 @@ impl Transfers {
     pub fn move_paths(
         &mut self,
         source: Source,
-        sources: Vec<PathBuf>,
-        folder: PathBuf,
+        files: crate::pane::MoveFiles,
         pane: WeakEntity<Pane>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
         let executor = cx.background_executor().clone();
+        let crate::pane::MoveFiles {
+            sources,
+            folder,
+            also_refresh,
+        } = files;
         cx.spawn_in(window, async move |this, cx| {
             let outcome = move_paths::run(
                 source,
@@ -565,6 +574,11 @@ impl Transfers {
             .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.error = (!outcome.errors.is_empty()).then(|| outcome.errors.join("\n"));
+                if let Some(peer) = also_refresh {
+                    let changed =
+                        crate::pane::FilesChanged(outcome.parents.iter().cloned().collect());
+                    let _ = peer.update(cx, |peer, cx| peer.refresh_peer(&changed, window, cx));
+                }
                 let _ = pane.update(cx, |pane, cx| {
                     pane.refresh_after_move(outcome.parents, outcome.moved, window, cx);
                 });

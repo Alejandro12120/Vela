@@ -1,14 +1,14 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::{Rc, Weak},
     sync::Arc,
 };
 
 use gpui::{
-    App, ClipboardEntry, Context, Div, EntityId, ExternalDragPayload, ExternalPaths, FileDragPaths,
-    Global, Stateful, Window, prelude::*,
+    App, ClipboardEntry, ClipboardItem, Context, Div, EntityId, ExternalDragPayload, ExternalPaths,
+    FileDragPaths, Global, Stateful, WeakEntity, Window, prelude::*,
 };
 use vela_core::{
     Session,
@@ -16,7 +16,7 @@ use vela_core::{
 };
 
 use super::{
-    Pane, Source,
+    MoveFiles, Pane, Source,
     operations::{Drag, Side},
 };
 use crate::{dev, file_metadata, staging, transfers_view::TransferOrigin};
@@ -159,6 +159,125 @@ struct FinderClipboard {
 }
 
 impl Global for FinderClipboard {}
+
+/// Files marked with Cut, waiting for a paste that moves them. It is kept
+/// apart from `FinderClipboard` so panes redraw their dimmed rows only when it
+/// changes.
+#[derive(Default)]
+pub(crate) struct PendingCut {
+    cut: Option<Cut>,
+    generation: u64,
+}
+
+impl Global for PendingCut {}
+
+struct Cut {
+    source: Source,
+    paths: Arc<[PathBuf]>,
+    rows: Rc<HashSet<PathBuf>>,
+    origin: WeakEntity<Pane>,
+    /// The text published on the system clipboard, one path per line, and the
+    /// metadata that tells this cut apart from a later copy of the same text.
+    text: String,
+    token: String,
+}
+
+impl Cut {
+    fn alive(&self) -> bool {
+        match &self.source {
+            Source::Local => true,
+            Source::Remote(session) => !session.is_closed(),
+        }
+    }
+
+    /// Whether the system clipboard still holds this cut. Any later copy, in
+    /// Vela or another app, replaces it, so the last of Cut and Copy wins.
+    fn on_clipboard(&self, cx: &App) -> bool {
+        cx.read_from_clipboard().is_some_and(|item| {
+            item.entries.iter().any(|entry| {
+                matches!(entry, ClipboardEntry::String(string)
+                    if string.text == self.text
+                        // X11 drops the metadata; the text alone must then match.
+                        && string.metadata.as_ref().is_none_or(|token| *token == self.token))
+            })
+        })
+    }
+}
+
+/// What a paste does with the pending cut.
+#[derive(Debug, PartialEq, Eq)]
+enum CutPaste {
+    Move,
+    /// Every item already sits in the destination.
+    SameFolder,
+    IntoItself,
+    /// The destination is on another server or computer.
+    OtherFilesystem {
+        from_local: bool,
+    },
+}
+
+fn cut_paste(
+    same_filesystem: bool,
+    from_local: bool,
+    paths: &[PathBuf],
+    destination: &Path,
+) -> CutPaste {
+    if !same_filesystem {
+        CutPaste::OtherFilesystem { from_local }
+    } else if paths.iter().any(|path| destination.starts_with(path)) {
+        CutPaste::IntoItself
+    } else if paths.iter().all(|path| path.parent() == Some(destination)) {
+        CutPaste::SameFolder
+    } else {
+        CutPaste::Move
+    }
+}
+
+fn cut_notice(paste: &CutPaste) -> Option<&'static str> {
+    match paste {
+        CutPaste::Move | CutPaste::SameFolder => None,
+        CutPaste::IntoItself => Some("A folder can't be moved into itself"),
+        CutPaste::OtherFilesystem { from_local: true } => {
+            Some("Cut files can only be moved within this computer. Use Copy to copy them here.")
+        }
+        CutPaste::OtherFilesystem { from_local: false } => {
+            Some("Cut files can only be moved within the same server. Use Copy to copy them here.")
+        }
+    }
+}
+
+fn pending_cut(cx: &App) -> Option<&Cut> {
+    cx.try_global::<PendingCut>()?.cut.as_ref()
+}
+
+/// Forgets the pending cut. Returns whether there was one.
+pub(crate) fn clear_cut(cx: &mut App) -> bool {
+    if pending_cut(cx).is_none() {
+        return false;
+    }
+    cx.global_mut::<PendingCut>().cut = None;
+    dev::log("Finder cut: cleared");
+    true
+}
+
+/// Forgets a cut from a session that is disconnecting or closed.
+pub fn forget_session(session: &Session, cx: &mut App) {
+    if pending_cut(cx).is_some_and(
+        |cut| matches!(&cut.source, Source::Remote(cut) if cut.same_connection(session)),
+    ) {
+        clear_cut(cx);
+    }
+}
+
+/// Forgets a cut whose clipboard text was replaced, for example by a copy in
+/// another app while Vela was in the background.
+pub fn check_cut(cx: &mut App) {
+    if pending_cut(cx).is_some_and(|cut| !cut.alive() || !cut.on_clipboard(cx)) {
+        dev::log("Finder cut: superseded by the clipboard");
+        clear_cut(cx);
+    }
+}
 
 pub fn initialize(cx: &mut App) {
     cx.set_global(FinderClipboard::default());
@@ -354,6 +473,7 @@ impl Pane {
         if paths.is_empty() {
             return;
         }
+        clear_cut(cx);
         cancel_copy(cx);
         if self.source.side() == Side::Remote {
             let copy = self
@@ -389,6 +509,7 @@ impl Pane {
     }
 
     pub fn dev_copy(&mut self, paths: Vec<PathBuf>, window: &Window, cx: &mut Context<Self>) {
+        clear_cut(cx);
         if pasteboard::available() {
             self.begin_copy(paths.into(), false, window, cx);
         }
@@ -571,20 +692,151 @@ impl Pane {
         Some(ExternalDragPayload::Files(FileDragPaths::new(entries)))
     }
 
-    pub fn finder_paste(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Some(operations) = &self.operations else {
+    /// Cut rows to dim in this pane, when the cut came from the same filesystem.
+    pub(super) fn cut_rows(&self, cx: &App) -> Option<Rc<HashSet<PathBuf>>> {
+        pending_cut(cx)
+            .filter(|cut| cut.source.same_filesystem(&self.source))
+            .map(|cut| cut.rows.clone())
+    }
+
+    /// Marks the selection to be moved by the next paste on the same filesystem.
+    /// The clipboard receives the paths as plain text only, so other apps can
+    /// neither move nor copy the files from it.
+    pub(super) fn finder_cut(&mut self, cx: &mut Context<Self>) {
+        let paths = self.selected_paths();
+        if paths.is_empty() {
+            return;
+        }
+        if cx.has_global::<FinderClipboard>() {
+            cancel_copy(cx);
+        }
+        let text = paths
+            .iter()
+            .map(|path| self.source.path_text(path))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let origin = cx.entity().downgrade();
+        let pending = cx.default_global::<PendingCut>();
+        pending.generation += 1;
+        let token = format!("vela-cut:{}:{}", std::process::id(), pending.generation);
+        pending.cut = Some(Cut {
+            source: self.source.clone(),
+            rows: Rc::new(paths.iter().cloned().collect()),
+            paths: paths.clone(),
+            origin,
+            text: text.clone(),
+            token: token.clone(),
+        });
+        cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(text, token));
+        dev::log(format_args!("Finder cut: {} paths", paths.len()));
+    }
+
+    /// Clears the cut when these sources are being moved, by paste or drag.
+    pub(super) fn cut_moved(&self, sources: &[PathBuf], cx: &mut App) {
+        if pending_cut(cx).is_some_and(|cut| {
+            cut.source.same_filesystem(&self.source)
+                && cut.paths.iter().all(|path| sources.contains(path))
+        }) {
+            clear_cut(cx);
+        }
+    }
+
+    /// Drops cut items that a fresh listing shows are gone.
+    pub(super) fn prune_cut(&self, cx: &mut App) {
+        let Some(cut) = pending_cut(cx).filter(|cut| cut.source.same_filesystem(&self.source))
+        else {
             return;
         };
-        let folder = self
-            .tree
+        let remaining: Vec<PathBuf> = cut
+            .paths
+            .iter()
+            .filter(|path| !self.tree.lists_without(path))
+            .cloned()
+            .collect();
+        if remaining.len() == cut.paths.len() {
+            return;
+        }
+        dev::log(format_args!(
+            "Finder cut: {} items gone",
+            cut.paths.len() - remaining.len()
+        ));
+        if remaining.is_empty() {
+            clear_cut(cx);
+        } else if let Some(cut) = &mut cx.global_mut::<PendingCut>().cut {
+            cut.rows = Rc::new(remaining.iter().cloned().collect());
+            cut.paths = remaining.into();
+        }
+    }
+
+    /// The folder a paste goes to: the selected folder under the cursor, or the root.
+    fn paste_destination(&self) -> PathBuf {
+        self.tree
             .cursor_index()
             .map(|index| &self.tree.rows[index])
             .filter(|row| {
                 self.tree.selected.contains(row.path())
                     && row.entry().is_some_and(|entry| entry.is_directory())
             })
-            .map(|row| row.path().as_ref());
-        let destination = folder.unwrap_or(self.root()).to_owned();
+            .map_or_else(|| self.root().to_owned(), |row| row.path().to_path_buf())
+    }
+
+    /// Handles a paste while a cut is pending. Returns false when there is no
+    /// cut, or when a later copy replaced it, so the paste copies as usual.
+    fn paste_cut(&mut self, destination: &Path, window: &Window, cx: &mut Context<Self>) -> bool {
+        let Some(cut) = pending_cut(cx) else {
+            return false;
+        };
+        if !cut.alive() || !cut.on_clipboard(cx) {
+            dev::log("Finder paste: cut superseded by the clipboard");
+            clear_cut(cx);
+            return false;
+        }
+        let paste = cut_paste(
+            cut.source.same_filesystem(&self.source),
+            cut.source.side() == Side::Local,
+            &cut.paths,
+            destination,
+        );
+        dev::log(format_args!("Finder paste: cut {paste:?}"));
+        let move_files = MoveFiles {
+            sources: cut.paths.to_vec(),
+            folder: destination.to_owned(),
+            // Remote peers refresh through FilesChanged; another view's local
+            // pane only learns about the move from here.
+            also_refresh: (cut.source.side() == Side::Local
+                && cut.origin.entity_id() != cx.entity_id())
+            .then(|| cut.origin.clone()),
+        };
+        match paste {
+            CutPaste::Move => match self.source {
+                Source::Local => self.move_files(move_files, window, cx),
+                Source::Remote(_) => cx.emit(move_files),
+            },
+            CutPaste::SameFolder => {
+                clear_cut(cx);
+            }
+            CutPaste::IntoItself | CutPaste::OtherFilesystem { .. } => {
+                if let (Some(notice), Some(operations)) = (cut_notice(&paste), &self.operations) {
+                    operations
+                        .transfers
+                        .update(cx, |queue, cx| queue.finder_notice(notice, window, cx));
+                }
+            }
+        }
+        true
+    }
+
+    pub fn finder_paste(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.operations.is_none() {
+            return;
+        }
+        let destination = self.paste_destination();
+        if self.paste_cut(&destination, window, cx) {
+            return;
+        }
+        let Some(operations) = &self.operations else {
+            return;
+        };
         let relay = cx
             .global::<FinderClipboard>()
             .pane_copy
@@ -963,6 +1215,10 @@ fn ready_message() -> &'static str {
         "Ready to paste in Finder"
     }
 }
+
+#[cfg(test)]
+#[path = "pane_cut_tests.rs"]
+mod cut_tests;
 
 #[cfg(test)]
 mod tests {

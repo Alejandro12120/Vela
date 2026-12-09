@@ -127,6 +127,7 @@ Hover over the operation in an MCP approval to read the full paths or command. T
 | Back, forward, and parent folder | `⌘[`, `⌘]`, `⌘↑` | `Ctrl+[`, `Ctrl+]`, `Ctrl+↑` |
 | Open selected folder | `⌘↓` | `Ctrl+↓` |
 | Copy across panes | `F5` | `F5` |
+| Cut, then paste to move within the same server or computer | `⌘X`, then `⌘V` | `Ctrl+X`, then `Ctrl+V` |
 | Copy and paste between paired servers | `F4`, then `⌘V` in the other pane | `F4`, then `Ctrl+V` in the other pane |
 | Open the source selector from the left pane | `⌥L` | `Alt+L` |
 | Rename selected item | `Enter` | `Enter` |

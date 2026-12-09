@@ -210,11 +210,7 @@ impl Workspace {
                 {
                     backend.context = Some((
                         id.clone(),
-                        panes
-                            .remote()
-                            .read(cx)
-                            .directory()
-                            .to_string_lossy()
+                        vela_core::path::remote_text(panes.remote().read(cx).directory())
                             .into_owned(),
                     ));
                 }

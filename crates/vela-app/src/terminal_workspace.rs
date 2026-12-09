@@ -72,9 +72,9 @@ impl Workspace {
                 if let Some(Connection::Connected { panes, session }) =
                     this.connections.get(&server)
                 {
-                    let command = terminal_start_command(
-                        &panes.remote().read(cx).directory().to_string_lossy(),
-                    );
+                    let command = terminal_start_command(&vela_core::path::remote_text(
+                        panes.remote().read(cx).directory(),
+                    ));
                     terminal.update(cx, |view, cx| {
                         view.start(session.terminal_command(&command), window, cx);
                         view.focus(window, cx);
@@ -119,8 +119,9 @@ impl Workspace {
             return;
         }
         let terminal = Self::add_terminal(panes, &id, window, cx);
-        let command =
-            terminal_start_command(&panes.remote().read(cx).directory().to_string_lossy());
+        let command = terminal_start_command(&vela_core::path::remote_text(
+            panes.remote().read(cx).directory(),
+        ));
         terminal.update(cx, |view, cx| {
             view.start(session.terminal_command(&command), window, cx)
         });
@@ -370,8 +371,9 @@ impl Workspace {
         if view == SessionView::Terminal {
             let terminal = Self::terminal_for(panes, id, window, cx);
             if !terminal.read(cx).started() {
-                let command =
-                    terminal_start_command(&panes.remote().read(cx).directory().to_string_lossy());
+                let command = terminal_start_command(&vela_core::path::remote_text(
+                    panes.remote().read(cx).directory(),
+                ));
                 let ssh = session.terminal_command(&command);
                 terminal.update(cx, |terminal, cx| terminal.start(ssh, window, cx));
             }
@@ -451,8 +453,9 @@ impl Workspace {
         let Some(Connection::Connected { panes, session }) = self.connections.get(id) else {
             return;
         };
-        let command =
-            terminal_start_command(&panes.remote().read(cx).directory().to_string_lossy());
+        let command = terminal_start_command(&vela_core::path::remote_text(
+            panes.remote().read(cx).directory(),
+        ));
         let ssh = session.terminal_command(&command);
         let terminal = panes.terminal.as_ref().map(gpui::Entity::downgrade);
         let external = ExternalTerminals::selected(cx).cloned();

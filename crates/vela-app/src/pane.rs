@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
     collections::HashMap,
     path::{Component, Path, PathBuf},
@@ -154,6 +155,28 @@ impl Source {
         }
     }
 
+    /// A path as text for the path bar. Remote paths stay POSIX on Windows.
+    pub(crate) fn path_text<'a>(&self, path: &'a Path) -> Cow<'a, str> {
+        match self {
+            Self::Local => path.to_string_lossy(),
+            Self::Remote(_) => vela_core::path::remote_text(path),
+        }
+    }
+
+    pub(crate) fn with_file_name(&self, path: &Path, name: impl AsRef<std::ffi::OsStr>) -> PathBuf {
+        match self {
+            Self::Local => path.with_file_name(name),
+            Self::Remote(_) => vela_core::path::with_file_name_remote(path, name),
+        }
+    }
+
+    pub(crate) fn join(&self, base: &Path, name: impl AsRef<Path>) -> PathBuf {
+        match self {
+            Self::Local => base.join(name),
+            Self::Remote(_) => vela_core::path::join_remote(base, name),
+        }
+    }
+
     async fn resolve_parent_components(
         &self,
         path: PathBuf,
@@ -200,7 +223,7 @@ impl Source {
                     Ok(entries) => {
                         let path = path.to_owned();
                         Ok(executor
-                            .spawn(async move { tree::prepare(&path, entries) })
+                            .spawn(async move { tree::prepare_remote(&path, entries) })
                             .await)
                     }
                     Err(error) if error.io_kind() == Some(std::io::ErrorKind::PermissionDenied) => {
@@ -220,13 +243,13 @@ impl Source {
                 self.label(),
                 start.elapsed().as_secs_f64() * 1000.,
                 children.len(),
-                path.display()
+                self.path_text(path)
             )),
             Err(error) => dev::log(format_args!(
                 "{} list error: {:.2} ms at {}: {error}",
                 self.label(),
                 start.elapsed().as_secs_f64() * 1000.,
-                path.display()
+                self.path_text(path)
             )),
         }
         result.map_err(|error| error.split_whitespace().collect::<Vec<_>>().join(" "))
@@ -383,8 +406,9 @@ impl Pane {
             Source::Remote(_) => "Remote Path",
         };
         let dev_file_drag = dev::file_drag(source.side());
+        let root_text = source.path_text(&root).into_owned();
         Self {
-            input: cx.new(|cx| TextInput::new(&root.to_string_lossy(), label, label, false, cx)),
+            input: cx.new(|cx| TextInput::new(&root_text, label, label, false, cx)),
             source,
             server_name: None,
             left_picker: None,
@@ -393,7 +417,7 @@ impl Pane {
             history: History::default(),
             memory,
             path_error: None,
-            completion_text: root.to_string_lossy().into_owned(),
+            completion_text: root_text,
             completion_composing: false,
             completion_query: None,
             completion_cache: HashMap::new(),
@@ -466,7 +490,7 @@ impl Pane {
                 self.tree.expanded.extend(
                     path.ancestors()
                         .filter(|p| !p.as_os_str().is_empty())
-                        .map(|p| self.tree.root.join(p).into()),
+                        .map(|p| self.source.join(&self.tree.root, p).into()),
                 );
             }
         }
@@ -793,10 +817,10 @@ impl Pane {
 
     fn set_path_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_completion(true);
-        self.completion_text = self.tree.root.to_string_lossy().into_owned();
+        self.completion_text = self.source.path_text(&self.tree.root).into_owned();
         self.completion_composing = false;
         self.input.update(cx, |input, cx| {
-            input.set_value(&self.tree.root.to_string_lossy(), window, cx)
+            input.set_value(&self.source.path_text(&self.tree.root), window, cx)
         });
     }
 
@@ -820,7 +844,7 @@ impl Pane {
             cx.notify();
             return;
         }
-        let path = if text == self.tree.root.to_string_lossy() {
+        let path = if text == self.source.path_text(&self.tree.root) {
             self.tree.root.clone()
         } else {
             completion::resolve(
@@ -1475,7 +1499,7 @@ impl Pane {
                 return;
             };
             let root = self.root();
-            let source = root.join(source);
+            let source = self.source.join(root, source);
             if !self
                 .tree
                 .rows
@@ -1487,7 +1511,7 @@ impl Pane {
             let hovered = if hover == Path::new(".") {
                 None
             } else {
-                let path = root.join(hover);
+                let path = self.source.join(root, hover);
                 let Some(index) = self
                     .tree
                     .rows

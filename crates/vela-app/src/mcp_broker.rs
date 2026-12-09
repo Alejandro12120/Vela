@@ -104,7 +104,7 @@ impl McpBackend for Backend {
     fn edits_dirty(&self, id: &str, canonical: &str) -> bool {
         self.edits.iter().any(|row| {
             row.target.server_id == id
-                && row.canonical_remote_path().to_string_lossy() == canonical
+                && vela_core::path::remote_text(row.canonical_remote_path()) == canonical
                 && row.has_local_changes()
         })
     }
@@ -321,7 +321,7 @@ impl Broker {
             .realpath(PathBuf::from(parent))
             .await
             .map_err(|e| e.to_string())?;
-        if canonical_parent.to_string_lossy() != parent
+        if vela_core::path::remote_text(&canonical_parent) != parent
             || session
                 .stat(path)
                 .await

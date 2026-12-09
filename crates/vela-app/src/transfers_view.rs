@@ -78,8 +78,13 @@ impl Row {
                     | ItemResult::Skipped(reason),
                 ..
             } => {
-                self.details
-                    .push(format!("{} · {reason}", source.display()));
+                // Uploads read from the local disk; the other sources are remote.
+                let source = if matches!(self.direction, Direction::Upload) {
+                    source.display().to_string()
+                } else {
+                    vela_core::path::remote_text(&source).into_owned()
+                };
+                self.details.push(format!("{source} · {reason}"));
             }
             Event::Finished(summary) => {
                 self.status = summary.status;
@@ -611,7 +616,8 @@ impl Transfers {
                     }
                     match deletion.source.delete(path.clone(), &executor).await {
                         Ok(()) => removed.push(path),
-                        Err(error) => errors.push(format!("{} · {error}", path.display())),
+                        Err(error) => errors
+                            .push(format!("{} · {error}", vela_core::path::remote_text(&path))),
                     }
                 }
                 errors

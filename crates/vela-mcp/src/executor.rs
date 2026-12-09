@@ -313,7 +313,7 @@ impl<B: McpBackend> Executor<B> {
         let normalized = normalize_remote_input(value)
             .map_err(|err| ExecutorError::InvalidPath(format!("{value}: {err}")))?;
         match session.realpath(PathBuf::from(&normalized)).await {
-            Ok(path) => return Ok(path.to_string_lossy().into_owned()),
+            Ok(path) => return Ok(vela_core::path::remote_text(&path).into_owned()),
             Err(error) if !must_exist && error.io_kind() == Some(io::ErrorKind::NotFound) => {}
             Err(error) => return Err(error.into()),
         }
@@ -326,7 +326,7 @@ impl<B: McpBackend> Executor<B> {
         if name.is_empty() || name == "." || name == ".." || name.contains('/') {
             return Err(ExecutorError::InvalidPath(normalized));
         }
-        Ok(join_remote(&parent.to_string_lossy(), name))
+        Ok(join_remote(&vela_core::path::remote_text(&parent), name))
     }
 
     async fn move_destination(session: &Session, value: &str) -> Result<String, ExecutorError> {
@@ -347,7 +347,7 @@ impl<B: McpBackend> Executor<B> {
         }
         // Resolve parent symlinks for policy checks, preserving the exact name
         // the rename would create. An existing symlink also occupies that name.
-        Ok(join_remote(&parent.to_string_lossy(), name))
+        Ok(join_remote(&vela_core::path::remote_text(&parent), name))
     }
 
     /// Ruta local canónica, con el mismo criterio para destinos nuevos.

@@ -47,7 +47,7 @@ pub async fn run(
         let Some(name) = path.file_name() else {
             continue;
         };
-        let dest = folder.join(name);
+        let dest = source.join(&folder, name);
         if dest == *path {
             continue;
         }
@@ -80,7 +80,7 @@ pub async fn run(
                         Choice::Skip => Ok(None),
                         Choice::Rename => {
                             for n in 2.. {
-                                let numbered = folder.join(numbered_name(name, n));
+                                let numbered = source.join(&folder, numbered_name(name, n));
                                 match source
                                     .rename(path.clone(), numbered.clone(), executor)
                                     .await
@@ -117,7 +117,9 @@ pub async fn run(
             Ok(Some(dest)) => result.moved.push((path.clone(), dest)),
             Ok(None) => {}
             Err(Error::Cancelled) => break,
-            Err(error) => result.errors.push(format!("{} · {error}", path.display())),
+            Err(error) => result
+                .errors
+                .push(format!("{} · {error}", source.path_text(path))),
         }
     }
     result
@@ -174,7 +176,7 @@ async fn real_parent(
         Source::Local => executor.spawn(async move { parent.canonicalize() }).await?,
         Source::Remote(session) => session.realpath(parent).await?,
     };
-    Ok(real.join(name))
+    Ok(source.join(&real, name))
 }
 
 async fn remove_destination(

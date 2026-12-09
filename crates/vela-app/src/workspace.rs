@@ -1245,8 +1245,13 @@ impl Workspace {
                     return Err(Error::Cancelled);
                 }
                 let path = match server.initial_remote_path.clone() {
-                    Some(path) if vela_core::path::is_remote_absolute(&path) => Ok(path),
-                    Some(path) => session.home_dir().await.map(|home| home.join(path)),
+                    Some(path) if vela_core::path::is_remote_absolute(&path) => {
+                        Ok(vela_core::path::remote(&path).into_owned())
+                    }
+                    Some(path) => session
+                        .home_dir()
+                        .await
+                        .map(|home| vela_core::path::join_remote(&home, path)),
                     None => session.home_dir().await,
                 };
                 match path {
@@ -1372,9 +1377,9 @@ impl Workspace {
             panes.view = SessionView::Terminal;
             for _ in 0..dev::terminal_tabs() {
                 let terminal = Self::add_terminal(&mut panes, id, window, cx);
-                let command = vela_core::terminal_start_command(
-                    &panes.remote().read(cx).directory().to_string_lossy(),
-                );
+                let command = vela_core::terminal_start_command(&vela_core::path::remote_text(
+                    panes.remote().read(cx).directory(),
+                ));
                 terminal.update(cx, |terminal, cx| {
                     terminal.start(session.terminal_command(&command), window, cx)
                 });

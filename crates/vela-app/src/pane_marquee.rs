@@ -201,7 +201,7 @@ impl Pane {
             self.tree
                 .rows
                 .iter()
-                .position(|r| r.path().as_ref() == self.tree.root.join(&path))
+                .position(|r| r.path().as_ref() == self.source.join(&self.tree.root, &path))
         };
         let (Some(a), Some(b)) = (index(from), index(to)) else {
             return;

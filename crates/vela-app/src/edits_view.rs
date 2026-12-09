@@ -429,7 +429,7 @@ impl Workspace {
         }
         dev::log(format_args!(
             "edit opened {} -> {}",
-            target.remote_path.display(),
+            vela_core::path::remote_text(&target.remote_path),
             path.display()
         ));
         let editor = self.settings.editor.clone();
@@ -448,7 +448,7 @@ impl Workspace {
         activity(self, &target).schedule.changed(Instant::now());
         dev::log(format_args!(
             "edit debounce {}",
-            target.remote_path.display()
+            vela_core::path::remote_text(&target.remote_path)
         ));
         self.arm_edit_timer(target, window, cx);
     }
@@ -516,7 +516,7 @@ impl Workspace {
                     Ok(None) => {
                         dev::log(format_args!(
                             "edit unchanged {}",
-                            target.remote_path.display()
+                            vela_core::path::remote_text(&target.remote_path)
                         ));
                     }
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -596,12 +596,12 @@ impl Workspace {
                         this.edit_notice(&target, Some(Notice::Uploading), cx);
                         dev::log(format_args!(
                             "edit upload start {}",
-                            target.remote_path.display()
+                            vela_core::path::remote_text(&target.remote_path)
                         ));
                     } else {
                         dev::log(format_args!(
                             "edit pending offline {}",
-                            target.remote_path.display()
+                            vela_core::path::remote_text(&target.remote_path)
                         ));
                         this.edit_notice(&target, Some(Notice::Pending), cx);
                         this.finish_edit_job(target.clone(), window, cx);
@@ -618,7 +618,7 @@ impl Workspace {
                 Ok(Upload::Synced(baseline)) => {
                     dev::log(format_args!(
                         "edit uploaded {} sha256={}",
-                        target.remote_path.display(),
+                        vela_core::path::remote_text(&target.remote_path),
                         baseline.sha256
                     ));
                     row.baseline = baseline;
@@ -628,7 +628,7 @@ impl Workspace {
                 Ok(Upload::Conflict(stamp)) => {
                     dev::log(format_args!(
                         "edit conflict {}",
-                        target.remote_path.display()
+                        vela_core::path::remote_text(&target.remote_path)
                     ));
                     row.state = State::Conflict;
                     Some(stamp)
@@ -697,7 +697,7 @@ impl Workspace {
     ) {
         dev::log(format_args!(
             "edit error {}: {error}",
-            target.remote_path.display()
+            vela_core::path::remote_text(&target.remote_path)
         ));
         self.edit_notice(target, Some(Notice::Error(error.to_string())), cx);
     }
@@ -838,7 +838,7 @@ impl Workspace {
             ),
             EditDialog::Conflict(target, stamp) => (
                 "The remote file changed since you opened it",
-                target.remote_path.display().to_string(),
+                vela_core::path::remote_text(&target.remote_path).to_string(),
                 stamp.as_ref().map(|_| "Overwrite Remote File"),
                 "Later",
             ),
@@ -1129,9 +1129,9 @@ impl Workspace {
                     .text_color(theme.secondary_text)
                     .id(ElementId::named_usize("edit-remote-path", i))
                     .tooltip(crate::context_menu::tooltip(
-                        target.remote_path.display().to_string(),
+                        vela_core::path::remote_text(&target.remote_path).to_string(),
                     ))
-                    .child(target.remote_path.display().to_string()),
+                    .child(vela_core::path::remote_text(&target.remote_path).to_string()),
             )
             .child(
                 div()

@@ -47,7 +47,7 @@ impl Source {
         executor: &BackgroundExecutor,
     ) -> Result<PathBuf, Error> {
         for index in 1.. {
-            let path = parent.join(rename::folder_name(index));
+            let path = self.join(&parent, rename::folder_name(index));
             match self {
                 Self::Local => {
                     let candidate = path.clone();
@@ -80,7 +80,7 @@ impl Source {
         executor: &BackgroundExecutor,
     ) -> Result<PathBuf, Error> {
         for index in 1.. {
-            let path = parent.join(rename::file_name(index));
+            let path = self.join(&parent, rename::file_name(index));
             let result = match self {
                 Self::Local => {
                     let candidate = path.clone();
@@ -561,7 +561,7 @@ impl Pane {
                 .spawn(async move { dev::open_default(&path).map_err(|error| error.to_string()) }),
             Source::Remote(session) => {
                 let (Some(directory), Some(name)) = (
-                    path.parent().and_then(Path::to_str),
+                    path.parent().and_then(vela_core::path::remote_str),
                     path.file_name().and_then(std::ffi::OsStr::to_str),
                 ) else {
                     self.report_error(
@@ -578,7 +578,7 @@ impl Pane {
                     });
                     return;
                 }
-                let command = match vela_core::run_script_command(directory, name, executable) {
+                let command = match vela_core::run_script_command(&directory, name, executable) {
                     Ok(command) => command,
                     Err(error) => {
                         self.report_error(error.to_string(), cx);
@@ -652,7 +652,7 @@ impl Pane {
             return;
         }
         let from = rename.path.clone();
-        let to = from.with_file_name(value);
+        let to = self.source.with_file_name(&from, value);
         if from == to {
             self.cancel_rename(window, cx);
             return;
@@ -847,7 +847,7 @@ impl Pane {
                                     if suffix.as_os_str().is_empty() {
                                         to.as_path().into()
                                     } else {
-                                        to.join(suffix).into()
+                                        this.source.join(to, suffix).into()
                                     }
                                 })
                             })

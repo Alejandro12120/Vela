@@ -539,6 +539,8 @@ impl Workspace {
         // The setting can change while the app runs, so read it when the window is activated.
         cx.observe_window_activation(window, |_, window, cx| {
             if window.is_window_active() {
+                // A copy in another app replaces a pending cut.
+                crate::pane::finder::check_cut(cx);
                 cx.set_reduce_motion(crate::accessibility::reduce_motion());
                 let reduced = crate::accessibility::reduce_transparency();
                 if reduced != cx.global::<Appearance>().reduce_transparency {
@@ -1310,6 +1312,7 @@ impl Workspace {
                         session.closed().await;
                         let _ = this.update_in(cx, |this, window, cx| {
                             if matches!(this.connections.get(&id), Some(Connection::Connected { session: current, .. }) if current.same_connection(&session)) {
+                                crate::pane::finder::forget_session(&session, cx);
                                 this.connections.insert(id.clone(), Connection::Error(std::io::Error::new(
                                     std::io::ErrorKind::BrokenPipe, "SSH connection closed").into()));
                                 this.update_left_dependents(&id, false, window, cx);
@@ -1496,6 +1499,7 @@ impl Workspace {
                             crate::pane::MoveFiles {
                                 sources: event.sources.clone(),
                                 folder: event.folder.clone(),
+                                also_refresh: event.also_refresh.clone(),
                             },
                             window,
                             cx,
@@ -1517,6 +1521,7 @@ impl Workspace {
         else {
             return;
         };
+        crate::pane::finder::forget_session(&session, cx);
         self.update_left_dependents(id, false, window, cx);
         let terminal_cleanup: Vec<_> = panes
             .terminals

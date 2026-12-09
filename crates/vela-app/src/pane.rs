@@ -74,6 +74,7 @@ actions!(
         CopyOther,
         CopyForPane,
         FinderCopy,
+        FinderCut,
         FinderPaste,
         StartRename,
         CommitRename,
@@ -90,11 +91,13 @@ pub fn bind_keys(cx: &mut App) {
     if cfg!(target_os = "macos") {
         cx.bind_keys([
             KeyBinding::new("cmd-c", FinderCopy, Some("FileList")),
+            KeyBinding::new("cmd-x", FinderCut, Some("FileList")),
             KeyBinding::new("cmd-v", FinderPaste, Some("FileList")),
         ]);
     } else {
         cx.bind_keys([
             KeyBinding::new("ctrl-c", FinderCopy, Some("FileList")),
+            KeyBinding::new("ctrl-x", FinderCut, Some("FileList")),
             KeyBinding::new("ctrl-v", FinderPaste, Some("FileList")),
         ]);
     }
@@ -148,6 +151,16 @@ pub enum Source {
 }
 
 impl Source {
+    /// Whether both sources reach the same files: this computer, or the same
+    /// server connection, whichever pane or view shows it.
+    pub(crate) fn same_filesystem(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Local, Self::Local) => true,
+            (Self::Remote(a), Self::Remote(b)) => a.same_connection(b),
+            _ => false,
+        }
+    }
+
     fn label(&self) -> &'static str {
         match self {
             Self::Local => "Local",
@@ -304,6 +317,8 @@ pub struct EditFile(pub PathBuf);
 pub struct MoveFiles {
     pub sources: Vec<PathBuf>,
     pub folder: PathBuf,
+    /// Another pane showing the sources, refreshed after the move.
+    pub also_refresh: Option<gpui::WeakEntity<Pane>>,
 }
 
 impl gpui::EventEmitter<MoveFiles> for Pane {}
@@ -392,6 +407,8 @@ struct Expansion {
 /// How long after an expansion its rows may still fade in, which covers a slow listing.
 const FADE_WINDOW: std::time::Duration = std::time::Duration::from_millis(1500);
 const ROW_HEIGHT: Pixels = px(25.);
+/// A cut row's icon fades like a file manager's; its name keeps secondary contrast.
+const CUT_ICON_OPACITY: f32 = 0.4;
 
 impl Pane {
     pub fn new(
@@ -406,6 +423,8 @@ impl Pane {
         if !cx.has_global::<crate::file_layout::FileLayout>() {
             cx.set_global(crate::file_layout::FileLayout::default());
         }
+        cx.observe_global::<finder::PendingCut>(|_, cx| cx.notify())
+            .detach();
         let expanded = memory.borrow().get(&root).cloned().unwrap_or_default();
         let label = match &source {
             Source::Local => "Local Path",
@@ -502,6 +521,7 @@ impl Pane {
         }
         cx.on_focus_in(&self.focus, window, |this, _, cx| {
             this.scroll_to_cursor();
+            finder::check_cut(cx);
             cx.notify();
         })
         .detach();
@@ -536,6 +556,7 @@ impl Pane {
                     && this.branch_revisions.get(&path).copied() == branch
                 {
                     this.tree.finish(path, result);
+                    this.prune_cut(cx);
                     this.load_expanded(window, cx);
                     this.report_rows(window);
                     if this.dev_path_pending {
@@ -632,6 +653,7 @@ impl Pane {
                         this.check_copy_selection();
                         this.tree
                             .finish(this.tree.root.as_path().into(), Ok(children));
+                        this.prune_cut(cx);
                         this.load_expanded(window, cx);
                         this.scroll = UniformListScrollHandle::new();
                         let input_focused = this.input.read(cx).focus_handle(cx).is_focused(window);
@@ -897,6 +919,7 @@ impl Pane {
                         this.rename = None;
                         this.menu = None;
                         this.tree.refresh(listings);
+                        this.prune_cut(cx);
                         this.invalidate_drag_cache();
                         this.remember();
                         this.load_expanded(window, cx);
@@ -1228,6 +1251,7 @@ impl Pane {
             columns,
             active,
             now,
+            ..
         } = *style;
         let row = &self.tree.rows[index];
         let offset = px(row.depth.min(9) as f32 * 14.);
@@ -1283,6 +1307,10 @@ impl Pane {
         let expanded = row.expanded;
         let expandable = entry.is_directory();
         let selected = self.tree.selected.contains(row.path());
+        let cut = style
+            .cut
+            .as_ref()
+            .is_some_and(|cut| cut.contains(row.path().as_ref()));
         let path = row.path().clone();
         let name = child.display_name.clone();
         let file_icon = match entry.kind {
@@ -1402,11 +1430,16 @@ impl Pane {
                                 // the list from starting a marquee for it.
                                 cx.listener(|this, _, _, _| this.name_press = true),
                             )
-                            .child(icon(file_icon).text_color(theme.secondary_text))
+                            .child(
+                                icon(file_icon)
+                                    .text_color(theme.secondary_text)
+                                    .when(cut, |icon| icon.opacity(CUT_ICON_OPACITY)),
+                            )
                             .child(
                                 div()
                                     .ml_1()
                                     .min_w_0()
+                                    .when(cut, |cell| cell.text_color(theme.secondary_text))
                                     .when_some(editing, |cell, edit| {
                                         cell.flex_1()
                                             .key_context("FileRename")
@@ -1660,6 +1693,7 @@ impl Render for Pane {
             columns,
             active,
             now: SystemTime::now().into(),
+            cut: self.cut_rows(cx),
         };
         let list = uniform_list("rows", self.tree.rows.len(), move |range, _, cx| {
             entity.update(cx, |this, cx| {
@@ -1847,6 +1881,7 @@ impl Render for Pane {
                         .on_action(cx.listener(|this, _: &CopyForPane, window, cx| {
                             this.finder_copy(false, window, cx)
                         }))
+                        .on_action(cx.listener(|this, _: &FinderCut, _, cx| this.finder_cut(cx)))
                         .on_action(cx.listener(|this, _: &FinderPaste, window, cx| {
                             this.finder_paste(window, cx)
                         }))
@@ -2003,6 +2038,8 @@ struct RowStyle {
     columns: Columns,
     active: bool,
     now: file_metadata::CalendarDay,
+    /// Rows marked with Cut, drawn dimmed until they are pasted.
+    cut: Option<Rc<std::collections::HashSet<PathBuf>>>,
 }
 
 impl Columns {

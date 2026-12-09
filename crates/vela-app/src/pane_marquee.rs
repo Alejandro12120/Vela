@@ -165,7 +165,7 @@ impl Pane {
             self.suppress_click = true;
             self.check_copy_selection();
             cx.notify();
-        } else {
+        } else if !super::finder::clear_cut(cx) {
             cx.propagate();
         }
     }

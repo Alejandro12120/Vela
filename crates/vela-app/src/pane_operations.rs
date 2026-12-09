@@ -345,7 +345,11 @@ impl Pane {
         let sources = drag.paths.iter().map(Path::to_path_buf).collect();
         let folder = target.folder;
         if drag.pane == cx.entity_id() {
-            let move_files = MoveFiles { sources, folder };
+            let move_files = MoveFiles {
+                sources,
+                folder,
+                also_refresh: None,
+            };
             match self.source {
                 Source::Local => self.move_files(move_files, window, cx),
                 Source::Remote(_) => cx.emit(move_files),
@@ -411,8 +415,10 @@ impl Pane {
             let pane = cx.entity().downgrade();
             let source = self.source.clone();
             self.path_error = None;
-            operations.transfers.update(cx, |queue, cx| {
-                queue.move_paths(source, files.sources, files.folder, pane, window, cx);
+            let transfers = operations.transfers.clone();
+            self.cut_moved(&files.sources, cx);
+            transfers.update(cx, |queue, cx| {
+                queue.move_paths(source, files, pane, window, cx);
             });
             cx.notify();
         }
@@ -879,6 +885,7 @@ impl Pane {
                         .collect();
                     this.tree.expanded.extend(moved_expansion);
                     this.tree.refresh_branches(listings);
+                    this.prune_cut(cx);
                     this.remember();
                     this.load_expanded(window, cx);
                     if !moved.is_empty() {

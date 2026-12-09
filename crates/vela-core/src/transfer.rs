@@ -19,7 +19,11 @@ use openssh_sftp_client::{
 };
 use tokio::{fs, io::AsyncSeekExt, task::JoinSet};
 
-use crate::{Entry, EntryKind, Error, Session, local, path::remote, sftp};
+use crate::{
+    Entry, EntryKind, Error, Session, local,
+    path::{join_remote, remote, with_file_name_remote},
+    sftp,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Direction {
@@ -175,6 +179,23 @@ pub struct Job {
 enum Endpoint<'a> {
     Local,
     Remote(&'a Sftp),
+}
+
+impl Endpoint<'_> {
+    /// Remote paths stay POSIX on Windows, where `Path::join` adds `\`.
+    fn join(self, base: &Path, name: impl AsRef<Path>) -> PathBuf {
+        match self {
+            Self::Local => base.join(name),
+            Self::Remote(_) => join_remote(base, name),
+        }
+    }
+
+    fn with_file_name(self, path: &Path, name: impl AsRef<OsStr>) -> PathBuf {
+        match self {
+            Self::Local => path.with_file_name(name),
+            Self::Remote(_) => with_file_name_remote(path, name),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -394,7 +415,7 @@ impl Work {
                 });
                 continue;
             };
-            let destination = self.spec.destination.join(name);
+            let destination = to.join(&self.spec.destination, name);
             let mut nodes = match from {
                 Endpoint::Local => {
                     let path = source.clone();
@@ -450,8 +471,8 @@ impl Work {
                         }
                         pending.extend(children.into_iter().rev().map(|entry| {
                             (
-                                path.join(&entry.name),
-                                destination.join(&entry.name),
+                                from.join(&path, &entry.name),
+                                to.join(&destination, &entry.name),
                                 Some(entry),
                             )
                         }));
@@ -527,7 +548,7 @@ impl Work {
             let parent = planned.parent().unwrap_or(Path::new(""));
             let target = match directories.get(parent) {
                 Some(Some(parent)) => {
-                    Some(parent.join(planned.file_name().expect("planned child")))
+                    Some(to.join(parent, planned.file_name().expect("planned child")))
                 }
                 Some(None) => None,
                 None => Some(planned.clone()),
@@ -783,12 +804,9 @@ impl Work {
                 });
             for (path, depth, node) in sftp::join_batch(batch).await {
                 if let Ok((_, children)) = &node {
-                    pending.extend(
-                        children
-                            .iter()
-                            .filter(|entry| !complete_file(entry))
-                            .map(|entry| (path.join(&entry.name), depth + 1, file_size(entry))),
-                    );
+                    pending.extend(children.iter().filter(|entry| !complete_file(entry)).map(
+                        |entry| (join_remote(&path, &entry.name), depth + 1, file_size(entry)),
+                    ));
                 }
                 nodes.insert(path, node);
             }
@@ -834,7 +852,7 @@ impl Work {
             {
                 break;
             }
-            let next = parent.join(next.file_name().expect("planned child"));
+            let next = to.join(parent, next.file_name().expect("planned child"));
             let next_key = key(&next);
             let part_key = key(&partial_path(&next, hidden));
             if batch.iter().any(|(_, _, _, target, staged)| {
@@ -985,7 +1003,7 @@ impl Work {
                     let name = target.file_name().expect("planned name").to_owned();
                     for index in 1.. {
                         self.cancel.check()?;
-                        target.set_file_name(numbered_name(&name, index));
+                        target = to.with_file_name(&target, numbered_name(&name, index));
                         if self.existing(to, &target).await?.is_none() {
                             break;
                         }
@@ -1789,7 +1807,7 @@ pub(crate) async fn remove_remote_tree(sftp: &Sftp, path: PathBuf) -> Result<(),
             let (path, depth, children) = result?;
             if let Some(children) = children {
                 for entry in children {
-                    let child = path.join(entry.name);
+                    let child = join_remote(&path, entry.name);
                     if matches!(entry.kind, EntryKind::Directory | EntryKind::Other) {
                         pending.push((child, depth + 1));
                     } else {
@@ -1836,11 +1854,17 @@ async fn queue_unlink(
     Ok(())
 }
 
+/// The partial file beside `target`. Remote partials (`hidden`) are dotfiles
+/// and stay POSIX paths on Windows.
 fn partial_path(target: &Path, hidden: bool) -> PathBuf {
     let mut name = OsString::from(if hidden { "." } else { "" });
     name.push(target.file_name().expect("planned name"));
     name.push(".vela-part");
-    target.with_file_name(name)
+    if hidden {
+        with_file_name_remote(target, name)
+    } else {
+        target.with_file_name(name)
+    }
 }
 
 /// Preserve the last extension, treating a leading dot as part of the basename.
@@ -1858,6 +1882,35 @@ pub fn numbered_name(name: &OsStr, index: usize) -> OsString {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_partial_paths_stay_posix() {
+        assert_eq!(
+            partial_path(Path::new("/home/user/a.txt"), true),
+            Path::new("/home/user/.a.txt.vela-part")
+        );
+        assert_eq!(
+            join_remote(Path::new("/home/user"), "dir"),
+            Path::new("/home/user/dir")
+        );
+        assert_eq!(
+            with_file_name_remote(Path::new("/home/user/a.txt"), "a (1).txt"),
+            Path::new("/home/user/a (1).txt")
+        );
+        assert_eq!(
+            Endpoint::Local.join(Path::new("base"), "name"),
+            Path::new("base").join("name")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn local_partial_paths_keep_native_separators() {
+        assert_eq!(
+            partial_path(Path::new(r"C:\tmp\a.txt"), false).to_str(),
+            Some(r"C:\tmp\a.txt.vela-part")
+        );
+    }
 
     #[tokio::test]
     async fn buffered_publication_preserves_conflicts_metadata_and_cancellation() {

@@ -9,6 +9,7 @@ use std::{
 use gpui::SharedString;
 use vela_core::{
     Entry,
+    path::join_remote,
     settings::{FileSort, SortColumn},
 };
 
@@ -499,6 +500,15 @@ fn flatten(
 
 // Prepare the entries off the UI thread. Keep filesystem names intact in paths.
 pub fn prepare(path: &Path, entries: Vec<Entry>) -> Vec<Child> {
+    prepare_for(path, entries, false)
+}
+
+/// Like `prepare` for an SFTP listing, whose paths stay POSIX on Windows.
+pub fn prepare_remote(path: &Path, entries: Vec<Entry>) -> Vec<Child> {
+    prepare_for(path, entries, true)
+}
+
+fn prepare_for(path: &Path, entries: Vec<Entry>, remote: bool) -> Vec<Child> {
     let mut children = Vec::with_capacity(entries.len());
     let mut scratch = PathBuf::new();
     let mut modified = None;
@@ -511,9 +521,13 @@ pub fn prepare(path: &Path, entries: Vec<Entry>) -> Vec<Child> {
         if !valid {
             continue;
         }
-        scratch.clear();
-        scratch.push(path);
-        scratch.push(&entry.name);
+        if remote && cfg!(windows) {
+            scratch = join_remote(path, &entry.name);
+        } else {
+            scratch.clear();
+            scratch.push(path);
+            scratch.push(&entry.name);
+        }
         let mtime_parts = entry.mtime.and_then(|time| {
             // Floor negative timestamps too; display precision is one minute.
             let seconds = match time.duration_since(std::time::UNIX_EPOCH) {
@@ -777,6 +791,29 @@ mod tests {
                 assert_eq!(names(&tree), expected);
             }
         }
+    }
+
+    #[test]
+    fn remote_listing_paths_are_posix() {
+        let root = Path::new("/home/user");
+        let children = prepare_remote(root, vec![entry("project", Directory)]);
+        let text = vela_core::path::remote_text(&children[0].path);
+        assert_eq!(text, "/home/user/project");
+        let nested = prepare_remote(&children[0].path, vec![entry("src", Directory)]);
+        assert_eq!(
+            vela_core::path::remote_text(&nested[0].path),
+            "/home/user/project/src"
+        );
+        assert_eq!(nested[0].path.parent(), Some(children[0].path.as_ref()));
+        let at_root = prepare_remote(Path::new("/"), vec![entry("etc", Directory)]);
+        assert_eq!(vela_core::path::remote_text(&at_root[0].path), "/etc");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn local_listing_paths_keep_native_separators() {
+        let children = prepare(Path::new(r"C:\Users\a"), vec![entry("b", Directory)]);
+        assert_eq!(children[0].path.to_str(), Some(r"C:\Users\a\b"));
     }
 
     #[test]

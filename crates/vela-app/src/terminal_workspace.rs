@@ -129,6 +129,27 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Opens a new tab running `command` (a shell already in the chosen
+    /// folder) and shows it, from the Files view or the Terminal view.
+    pub(super) fn open_terminal_here(
+        &mut self,
+        id: &str,
+        command: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_page.is_open() || self.dialog.is_some() || self.quitting {
+            return;
+        }
+        let Some(Connection::Connected { panes, session }) = self.connections.get_mut(id) else {
+            return;
+        };
+        let terminal = Self::add_terminal(panes, id, window, cx);
+        let ssh = session.terminal_command(command);
+        terminal.update(cx, |view, cx| view.start(ssh, window, cx));
+        self.switch_session_view(SessionView::Terminal, window, cx);
+    }
+
     pub(super) fn close_terminal(
         &mut self,
         id: &str,

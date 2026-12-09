@@ -6,7 +6,7 @@ use vela_core::transfer::{Direction, Spec};
 use super::*;
 
 use crate::{
-    context_menu::{Action, Menu},
+    context_menu::{Action, Menu, TerminalHere},
     rename::{self, InlineRename},
     transfers_view::{TransferOrigin, Transfers},
 };
@@ -461,6 +461,10 @@ impl Pane {
     ) {
         self.list_focus.focus(window, cx);
         let mut folder = self.tree.root.clone();
+        let terminal_directory = crate::context_menu::terminal_directory(
+            &self.tree.root,
+            index.and_then(|index| self.tree.rows.get(index)),
+        );
         if let Some(index) = index {
             let row = &self.tree.rows[index];
             if row.entry().is_some_and(|entry| entry.is_directory()) {
@@ -476,6 +480,7 @@ impl Pane {
         self.menu = Some(Menu {
             position,
             folder,
+            terminal_directory,
             on_row: index.is_some(),
             scope: cx.focus_handle(),
             first,
@@ -490,10 +495,10 @@ impl Pane {
     }
 
     pub fn menu_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
-        let folder = self
-            .menu
-            .take()
-            .map_or_else(|| self.tree.root.clone(), |menu| menu.folder);
+        let (folder, terminal_directory) = self.menu.take().map_or_else(
+            || (self.tree.root.clone(), self.tree.root.clone()),
+            |menu| (menu.folder, menu.terminal_directory),
+        );
         self.list_focus.focus(window, cx);
         match action {
             Action::NewFolder => self.new_folder(folder, window, cx),
@@ -501,6 +506,7 @@ impl Pane {
             Action::Rename => self.start_selected_rename(window, cx),
             Action::Run => self.run_selected(false, window, cx),
             Action::RunInExternalTerminal => self.run_selected(true, window, cx),
+            Action::OpenTerminalHere => self.open_terminal_here(&terminal_directory, cx),
             Action::Delete => self.delete_selected(cx),
             Action::Copy => self.copy_to_other(window, cx),
             Action::Refresh => self.refresh(window, cx),
@@ -529,6 +535,24 @@ impl Pane {
         row.entry()
             .is_some_and(|entry| entry.kind == EntryKind::File)
             .then_some(row)
+    }
+
+    /// Integrated terminals are SSH sessions, so only remote panes offer one.
+    pub(super) fn terminal_here(&self) -> TerminalHere {
+        match self.source {
+            Source::Local => TerminalHere::Hidden,
+            Source::Remote(_) => TerminalHere::Shown,
+        }
+    }
+
+    fn open_terminal_here(&mut self, directory: &Path, cx: &mut Context<Self>) {
+        if self.terminal_here() == TerminalHere::Hidden {
+            return;
+        }
+        match terminal_here_command(directory) {
+            Ok(command) => cx.emit(super::OpenTerminalHere { command }),
+            Err(error) => self.report_error(error, cx),
+        }
     }
 
     /// A remote file runs when it has an execute bit or ends with `.sh`.
@@ -913,9 +937,23 @@ fn runnable(mode: Option<u32>, name: &str) -> bool {
     mode.is_some_and(|mode| mode & 0o111 != 0) || name.ends_with(".sh")
 }
 
+/// The remote start command for a new terminal in `directory`, as POSIX text.
+pub(super) fn terminal_here_command(directory: &Path) -> Result<String, String> {
+    let directory = vela_core::path::remote_str(directory)
+        .ok_or_else(|| "The folder name can't be passed to the shell as text.".to_owned())?;
+    vela_core::terminal_here_command(&directory).map_err(|error| error.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_terminal_here_command_quotes_the_posix_folder() {
+        let command = terminal_here_command(Path::new("/srv/it's a dir")).unwrap();
+        assert!(command.ends_with(r"sh '/srv/it'\''s a dir'"), "{command}");
+        assert!(terminal_here_command(Path::new("/srv/a\nb")).is_err());
+    }
 
     #[test]
     fn marquee_selection_drags_every_selected_path() {

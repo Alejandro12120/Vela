@@ -326,6 +326,12 @@ pub struct RunRemote {
 }
 impl gpui::EventEmitter<RunRemote> for Pane {}
 
+/// "Open Terminal Here": a new integrated terminal tab running `command`.
+pub struct OpenTerminalHere {
+    pub command: String,
+}
+impl gpui::EventEmitter<OpenTerminalHere> for Pane {}
+
 pub struct Pane {
     marquee: Option<marquee::Marquee>,
     suppress_click: bool,
@@ -1927,11 +1933,16 @@ impl Render for Pane {
                     cx,
                 ),
             )
-            .children(
-                self.menu.as_ref().map(|menu| {
-                    menu.render(selected, self.run_state(), self.copy_icon(), theme, cx)
-                }),
-            )
+            .children(self.menu.as_ref().map(|menu| {
+                menu.render(
+                    selected,
+                    self.run_state(),
+                    self.terminal_here(),
+                    self.copy_icon(),
+                    theme,
+                    cx,
+                )
+            }))
             .child(self.footer(theme, active))
             .into_any_element()
     }

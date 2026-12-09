@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, Context, FocusHandle, MouseButton, Pixels, Point, Role, Window, anchored, deferred,
@@ -10,6 +10,7 @@ use crate::{
     icons::IconName,
     pane::Pane,
     theme::Theme,
+    tree::Row,
 };
 
 #[derive(Clone, Copy)]
@@ -19,6 +20,7 @@ pub enum Action {
     Rename,
     Run,
     RunInExternalTerminal,
+    OpenTerminalHere,
     Delete,
     Copy,
     Refresh,
@@ -66,102 +68,139 @@ impl Item {
     }
 }
 
+/// The folder "Open Terminal Here" starts in: a folder row (or a folder's
+/// loading or error placeholder) itself, a file's parent, else the pane root.
+pub fn terminal_directory(root: &Path, row: Option<&Row>) -> PathBuf {
+    let Some(row) = row else {
+        return root.to_path_buf();
+    };
+    if row.entry().is_none_or(|entry| entry.is_directory()) {
+        return row.path().to_path_buf();
+    }
+    row.path()
+        .parent()
+        .map_or_else(|| root.to_path_buf(), Path::to_path_buf)
+}
+
 pub struct Menu {
     pub position: Point<Pixels>,
     pub folder: PathBuf,
+    /// Where "Open Terminal Here" starts, from the right-clicked row.
+    pub terminal_directory: PathBuf,
     pub on_row: bool,
     pub scope: FocusHandle,
     pub first: FocusHandle,
     pub last: FocusHandle,
 }
 
-impl Menu {
-    fn actions(
-        &self,
-        selected: usize,
-        run: RunState,
-        copy_icon: IconName,
-        external: Option<&crate::external_terminal::Installed>,
-    ) -> Vec<Item> {
-        let mut actions = vec![
-            Item::new(
-                Action::NewFolder,
-                IconName::FolderPlus,
-                "New Folder",
-                crate::keybindings::shortcut("⌘⇧N", "Ctrl+⇧N"),
-                true,
-            ),
-            Item::new(
-                Action::NewFile,
-                IconName::FilePlus,
-                "New Text File",
-                "",
-                true,
-            ),
-            Item::new(
-                Action::Rename,
-                IconName::Pencil,
-                "Rename",
-                "↵",
-                self.on_row && selected == 1,
-            ),
-        ];
-        if run != RunState::Hidden {
-            actions.push(Item::new(
-                Action::Run,
-                IconName::Play,
-                "Run",
-                "",
-                matches!(run, RunState::Enabled | RunState::Remote),
-            ));
-        }
-        if run == RunState::Remote {
-            actions.push(Item::new(
-                Action::RunInExternalTerminal,
-                IconName::ExternalLink,
-                crate::external_terminal::action_label("Run", external),
-                "",
-                true,
-            ));
-        }
-        actions.extend([
-            Item::new(
-                Action::Delete,
-                IconName::Trash,
-                "Delete…",
-                crate::keybindings::shortcut("⌘⌫", "Delete"),
-                self.on_row && selected > 0,
-            )
-            .danger(),
-            Item::new(
-                Action::Copy,
-                copy_icon,
-                "Copy to Other Pane",
-                "F5",
-                self.on_row && selected > 0,
-            ),
-            Item::new(
-                Action::Refresh,
-                IconName::Refresh,
-                "Refresh",
-                crate::keybindings::shortcut("⌘R", "Ctrl+R"),
-                true,
-            ),
-        ]);
-        actions
-    }
+/// Whether the pane can open an integrated terminal: remote panes only, since
+/// terminal tabs are SSH sessions.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum TerminalHere {
+    Hidden,
+    Shown,
+}
 
+fn actions(
+    on_row: bool,
+    selected: usize,
+    run: RunState,
+    terminal: TerminalHere,
+    copy_icon: IconName,
+    external: Option<&crate::external_terminal::Installed>,
+) -> Vec<Item> {
+    let mut actions = vec![
+        Item::new(
+            Action::NewFolder,
+            IconName::FolderPlus,
+            "New Folder",
+            crate::keybindings::shortcut("⌘⇧N", "Ctrl+⇧N"),
+            true,
+        ),
+        Item::new(
+            Action::NewFile,
+            IconName::FilePlus,
+            "New Text File",
+            "",
+            true,
+        ),
+        Item::new(
+            Action::Rename,
+            IconName::Pencil,
+            "Rename",
+            "↵",
+            on_row && selected == 1,
+        ),
+    ];
+    if run != RunState::Hidden {
+        actions.push(Item::new(
+            Action::Run,
+            IconName::Play,
+            "Run",
+            "",
+            matches!(run, RunState::Enabled | RunState::Remote),
+        ));
+    }
+    if run == RunState::Remote {
+        actions.push(Item::new(
+            Action::RunInExternalTerminal,
+            IconName::ExternalLink,
+            crate::external_terminal::action_label("Run", external),
+            "",
+            true,
+        ));
+    }
+    if terminal == TerminalHere::Shown {
+        actions.push(Item::new(
+            Action::OpenTerminalHere,
+            IconName::SquareTerminal,
+            "Open Terminal Here",
+            "",
+            true,
+        ));
+    }
+    actions.extend([
+        Item::new(
+            Action::Delete,
+            IconName::Trash,
+            "Delete…",
+            crate::keybindings::shortcut("⌘⌫", "Delete"),
+            on_row && selected > 0,
+        )
+        .danger(),
+        Item::new(
+            Action::Copy,
+            copy_icon,
+            "Copy to Other Pane",
+            "F5",
+            on_row && selected > 0,
+        ),
+        Item::new(
+            Action::Refresh,
+            IconName::Refresh,
+            "Refresh",
+            crate::keybindings::shortcut("⌘R", "Ctrl+R"),
+            true,
+        ),
+    ]);
+    actions
+}
+
+impl Menu {
     pub fn render(
         &self,
         selected: usize,
         run: RunState,
+        terminal: TerminalHere,
         copy_icon: IconName,
         theme: Theme,
         cx: &Context<Pane>,
     ) -> AnyElement {
-        let actions = self.actions(
+        let actions = actions(
+            self.on_row,
             selected,
             run,
+            terminal,
             copy_icon,
             crate::external_terminal::ExternalTerminals::selected(cx),
         );
@@ -317,4 +356,85 @@ pub(crate) fn tooltip_surface(theme: Theme) -> gpui::Div {
         .bg(theme.raised)
         .text_color(theme.text)
         .text_size(px(12.))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{path::Path, sync::Arc};
+
+    use vela_core::{Entry, EntryKind};
+
+    use super::*;
+    use crate::tree::{RowState, prepare};
+
+    fn labels(terminal: TerminalHere, run: RunState) -> Vec<String> {
+        actions(true, 1, run, terminal, IconName::Copy, None)
+            .into_iter()
+            .map(|item| item.label.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn open_terminal_here_is_offered_only_where_terminals_exist() {
+        assert!(
+            !labels(TerminalHere::Hidden, RunState::Enabled).contains(&"Open Terminal Here".into())
+        );
+        let shown = labels(TerminalHere::Shown, RunState::Remote);
+        let here = shown
+            .iter()
+            .position(|label| label == "Open Terminal Here")
+            .unwrap();
+        assert_eq!(shown[here - 2], "Run");
+        assert_eq!(shown[here + 1], "Delete…");
+        let folder = labels(TerminalHere::Shown, RunState::Hidden);
+        let here = folder
+            .iter()
+            .position(|label| label == "Open Terminal Here")
+            .unwrap();
+        assert_eq!(folder[here - 1], "Rename");
+    }
+
+    fn row(path: &str, kind: Option<EntryKind>) -> Row {
+        let path = Path::new(path);
+        let state = match kind {
+            Some(kind) => {
+                let entry = Entry {
+                    name: path.file_name().unwrap().into(),
+                    kind,
+                    symlink_target_kind: None,
+                    size: None,
+                    mtime: None,
+                    mode: None,
+                };
+                RowState::Entry(prepare(path.parent().unwrap(), vec![entry]).remove(0))
+            }
+            None => RowState::Loading(Arc::from(path)),
+        };
+        Row {
+            depth: 1,
+            expanded: false,
+            state,
+        }
+    }
+
+    #[test]
+    fn the_terminal_starts_in_the_folder_row_or_the_files_parent() {
+        let root = Path::new("/srv");
+        assert_eq!(terminal_directory(root, None), root);
+        let folder = row("/srv/app/logs", Some(EntryKind::Directory));
+        assert_eq!(
+            terminal_directory(root, Some(&folder)),
+            Path::new("/srv/app/logs")
+        );
+        let file = row("/srv/app/logs/today.log", Some(EntryKind::File));
+        assert_eq!(
+            terminal_directory(root, Some(&file)),
+            Path::new("/srv/app/logs")
+        );
+        let loading = row("/srv/app/cache", None);
+        assert_eq!(
+            terminal_directory(root, Some(&loading)),
+            Path::new("/srv/app/cache")
+        );
+    }
 }

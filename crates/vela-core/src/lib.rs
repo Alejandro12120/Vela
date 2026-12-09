@@ -40,7 +40,7 @@ pub use sftp::{Entry, EntryKind};
 pub use ssh::{
     Auth, ConnectionSpec, ExecOptions, ExecOutput, MAX_EXEC_TIMEOUT, TerminalCommand,
     bitwarden_agent_sockets, exec_remote_command, run_script_command, shell_quote, ssh_program,
-    terminal_start_command,
+    terminal_here_command, terminal_start_command,
 };
 
 pub mod transfer;

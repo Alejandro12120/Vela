@@ -429,7 +429,8 @@ async fn selects_one_agent_identity() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(identities, vec![fixture.path("b.pub")]);
+    // The private key beside the chosen `.pub` is what ssh loads.
+    assert_eq!(identities, vec![fixture.path("b")]);
     let session = trust_first(&client, spec).await;
     disconnect(&session).await;
     assert!(matches!(
@@ -677,6 +678,37 @@ async fn prompts_for_private_key_passphrase() {
                 result.err()
             );
         }
+    }
+}
+
+/// "Use a Key File…" stores the public key. Without an agent, ssh must still
+/// find the private key beside it and ask for its passphrase.
+#[tokio::test]
+async fn key_file_public_path_signs_with_the_private_key_without_an_agent() {
+    let fixture = Fixture::start();
+    let client = client();
+    disconnect(&trust_first(&client, fixture.spec("b.pub")).await).await;
+    for (key, passphrase) in [("c", Some(PASSPHRASE)), ("a", None)] {
+        fs::copy(
+            fixture.path(&format!("{key}.pub")),
+            fixture.path("authorized"),
+        )
+        .unwrap();
+        let mut spec = fixture.spec(&format!("{key}.pub"));
+        let Auth::Agent { agent_socket, .. } = &mut spec.auth else {
+            unreachable!()
+        };
+        *agent_socket = Some("none".into());
+        let mut prompts = 0;
+        let session = connect(&client, spec, |request| {
+            assert_eq!(request.kind, askpass::Kind::Passphrase);
+            prompts += 1;
+            request.respond(passphrase.map(Into::into));
+        })
+        .await
+        .unwrap();
+        assert_eq!(prompts > 0, passphrase.is_some(), "key {key}");
+        disconnect(&session).await;
     }
 }
 

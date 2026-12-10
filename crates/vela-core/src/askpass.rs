@@ -101,18 +101,8 @@ impl From<&Auth> for AuthContext {
     fn from(auth: &Auth) -> Self {
         match auth {
             Auth::Password => Self::Password,
-            Auth::Agent { identity_pub, .. }
-                if identity_pub.extension().is_none_or(|ext| ext != "pub") =>
-            {
-                Self::PrivateKey(identity_pub.clone())
-            }
             Auth::Agent { identity_pub, .. } => {
-                let sibling = identity_pub.with_extension("");
-                if sibling.is_file() {
-                    Self::PrivateKey(sibling)
-                } else {
-                    Self::Agent
-                }
+                crate::ssh::private_identity(identity_pub).map_or(Self::Agent, Self::PrivateKey)
             }
         }
     }

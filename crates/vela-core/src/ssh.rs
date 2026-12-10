@@ -89,6 +89,33 @@ pub enum Auth {
     Password,
 }
 
+impl Auth {
+    /// The `IdentityFile` passed to ssh for this auth: the private key next to a
+    /// chosen `.pub`, otherwise the stored path itself (agent-only keys).
+    pub fn identity_file(&self) -> Option<PathBuf> {
+        match self {
+            Self::Agent { identity_pub, .. } => {
+                Some(private_identity(identity_pub).unwrap_or_else(|| identity_pub.clone()))
+            }
+            Self::Password => None,
+        }
+    }
+}
+
+/// The private key behind a stored identity. A path without `.pub` is the
+/// private key itself; for `<key>.pub` it is `<key>` when that file exists.
+/// None means only an agent can hold the private key.
+///
+/// ssh loads the private key from the `IdentityFile` path as given, so a
+/// `.pub` path can offer the key through an agent but never sign without one.
+pub(crate) fn private_identity(identity_pub: &Path) -> Option<PathBuf> {
+    if identity_pub.extension().is_none_or(|ext| ext != "pub") {
+        return Some(identity_pub.to_path_buf());
+    }
+    let sibling = identity_pub.with_extension("");
+    sibling.is_file().then_some(sibling)
+}
+
 #[derive(Clone, Debug)]
 pub struct ConnectionSpec {
     pub host: String,
@@ -133,10 +160,7 @@ impl ConnectionSpec {
             args.extend(["-o".into(), option_path("UserKnownHostsFile", path)]);
         }
         match &self.auth {
-            Auth::Agent {
-                identity_pub,
-                agent_socket,
-            } => {
+            Auth::Agent { agent_socket, .. } => {
                 args.extend(
                     [
                         "-o",
@@ -148,7 +172,9 @@ impl ConnectionSpec {
                     ]
                     .map(OsString::from),
                 );
-                args.extend(["-o".into(), option_path("IdentityFile", identity_pub)]);
+                if let Some(identity) = self.auth.identity_file() {
+                    args.extend(["-o".into(), option_path("IdentityFile", &identity)]);
+                }
                 if let Some(path) = agent_socket {
                     args.extend(["-o".into(), option_path("IdentityAgent", path)]);
                 }
@@ -1546,6 +1572,53 @@ mod tests {
     fn control_path_maximum_counts_bytes() {
         assert!(check_control_path(Path::new(&format!("/a{}", "ñ".repeat(20)))).is_ok());
         assert!(check_control_path(Path::new(&format!("/a{}b", "ñ".repeat(20)))).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn key_file_argv_passes_the_private_key_next_to_the_public_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let private = dir.path().join("id_ed25519");
+        let public = dir.path().join("id_ed25519.pub");
+        let agent_only = dir.path().join("agent_only.pub");
+        for path in [&private, &public, &agent_only] {
+            fs::write(path, "key").unwrap();
+        }
+        let identity_file = |identity_pub: &Path| {
+            let spec = ConnectionSpec::new(
+                "host".into(),
+                22,
+                "user".into(),
+                Auth::Agent {
+                    identity_pub: identity_pub.into(),
+                    agent_socket: Some("none".into()),
+                },
+            );
+            let argv = spec.argv(Path::new("/tmp/vela-1"), &[], &[]);
+            let values: Vec<_> = argv
+                .iter()
+                .filter_map(|arg| arg.to_str()?.strip_prefix("IdentityFile="))
+                .collect();
+            assert_eq!(values.len(), 1, "{argv:?}");
+            assert!(argv.iter().any(|arg| arg == "IdentitiesOnly=yes"));
+            assert!(argv.iter().any(|arg| arg == "IdentityAgent=none"));
+            (values[0].to_owned(), spec.auth.identity_file())
+        };
+        assert_eq!(
+            identity_file(&public),
+            (private.display().to_string(), Some(private.clone()))
+        );
+        // A private key path is passed as is, and without a sibling only an agent can sign.
+        assert_eq!(
+            identity_file(&private),
+            (private.display().to_string(), Some(private.clone()))
+        );
+        assert_eq!(
+            identity_file(&agent_only),
+            (agent_only.display().to_string(), Some(agent_only.clone()))
+        );
+        assert_eq!(private_identity(&agent_only), None);
+        assert_eq!(Auth::Password.identity_file(), None);
     }
 
     #[cfg(windows)]

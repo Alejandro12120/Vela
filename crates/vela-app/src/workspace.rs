@@ -2759,14 +2759,12 @@ fn technical_text(text: String, theme: Theme) -> gpui::Div {
 async fn identity_warning(client: &Client, spec: vela_core::ConnectionSpec) -> Option<String> {
     match client.effective_identities(spec.clone()).await {
         Ok(identities) if identities.len() > 1 => {
-            let Auth::Agent { identity_pub, .. } = spec.auth else {
-                return None;
-            };
+            let identity = spec.auth.identity_file()?;
             let mut skipped_selected = false;
             let extra = identities
                 .into_iter()
                 .filter(|path| {
-                    if !skipped_selected && *path == identity_pub {
+                    if !skipped_selected && *path == identity {
                         skipped_selected = true;
                         false
                     } else {

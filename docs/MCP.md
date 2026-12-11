@@ -125,43 +125,71 @@ In **Behavior & Privacy**, **When Vela Is Closed** lets you deny pending approva
 
 **Connect Agents...** lists the five clients. **Configured** lets you remove the entry, **Detected** lets you add it, and **Update Available** updates the executable path. **Conflict** asks you to confirm replacement. **Not Found**, **Invalid File**, and **Unreadable** report the state. **Manual Setup** shows the reason and a copyable snippet. Checking a row shows the pending action beside its detected state. **View Changes** shows a summary and a colorized dry-run diff. **Apply** runs the selected operations in the background, keeps the list visible with controls disabled, and re-detects before showing the result and any `.vela.bak` path. If no client is detected, the installer shows where to find the manual JSON config. **Cancel**, Escape, and clicking the backdrop close the installer without applying changes.
 
-**Permission Profiles** lists built-in profiles from least to most permissive: **Read-Only**, **Diagnostics**, **Supervised**, **Development**. **New Profile...** creates a profile from a built-in preset, and **View > Duplicate...** copies one. You cannot delete a profile that is assigned to a server. New servers default to `readonly`.
+### Permission Profiles
 
-| Operation | Read-Only | Diagnostics | Supervised | Development |
-| --- | --- | --- | --- | --- |
-| `fs_list`, `fs_stat`, `fs_read`, `transfer_download` | Allow | Allow | Allow | Allow |
-| `fs_write`, `fs_patch`, `fs_mkdir`, `fs_move`, `transfer_upload` | Deny | Deny | Ask | Allow |
-| `fs_delete`, `fs_chmod` | Deny | Deny | Ask | Ask |
-| `exec_mode` | Disabled | AllowlistOnly | Allowlist | Allowlist |
-| `allowed_commands` | None | `SAFE_CHECKS` | `SAFE_CHECKS` | `SAFE_CHECKS` |
-| `sudo` | Deny | Deny | Deny | Ask |
+Choose a built-in level or a custom profile. **New Profile…** starts from a built-in level, and **View > Duplicate…** copies one for editing. A custom profile in use cannot be deleted. New servers start with **Read Only** and access **Off**.
 
-Profile descriptions:
+| Category | Read Only (`readonly`) | Ask Before Changes (`supervised`) | Read & Write (`development`) |
+| --- | --- | --- | --- |
+| Look around | Allow | Allow | Allow |
+| Change files | Never | Ask | Allow |
+| Delete & permissions | Never | Ask | Ask |
+| Other commands | Never | Ask | Ask |
+| sudo | Never | Never | Ask |
 
-- **Read-Only.** "Can browse and read files. Can't change anything."
-- **Diagnostics.** "Can read files and run safe checks, like disk space or service status. Can't change anything."
-- **Supervised.** "Can read files and run safe checks. Asks you before any change or other command."
-- **Development.** "Can edit files and run safe checks. Asks you before deleting files or running other commands."
+- **Read Only.** Browses and reads files and runs checks like df, du or ps aux. Never changes anything.
+- **Ask Before Changes.** Reads and runs checks freely. Asks you before any change or other command.
+- **Read & Write.** Creates, edits and moves files freely. Asks before deleting, other commands or sudo.
 
-All profiles share the same critical path denylist. `Allow` rules remain subject to path scopes, denylists, and other security checks.
+The editor groups listing, attributes, reading, downloads and checks under **Look around**. **Change files** includes writing, patching, creating folders, moving and uploading. **Delete & permissions** covers delete and chmod. Choose **Allow** or **Ask** for Look around. The other categories also offer **Never**. A category shows **Mixed** when its operation decisions differ. Expand **Advanced** to edit individual operations, command lists and path rules.
 
-Execution modes are **Deny** (`disabled`), **Listed Commands Only** (`allowlist_only`, which denies unlisted commands and shell operators), **Allow Listed, Ask for Others** (`allowlist`, which allows listed commands and asks for others and shell operators), **Always Ask** (`ask_all`), and **Allow Except Blocked Commands** (`allow_except_denylist`). Hard denials, server denials, and elevation checks run first. A listed command run with `sudo` still follows the `sudo` policy.
+#### Checks
 
-`SAFE_CHECKS` contains `ls *`, `df *`, `free *`, `uptime`, `ps *`, `uname *`, `systemctl status *`, `docker ps`, `docker ps *`, `docker logs *`, `nginx -t`, `journalctl *`, and `ss *`. The Docker pattern respects word boundaries. A match does not count as listed if `journalctl` includes `--vacuum-size`, `--vacuum-time`, `--vacuum-files`, `--rotate`, `--flush`, `--relinquish-var`, `--smart-relinquish-var`, `--setup-keys`, `--update-catalog`, or `--sync` (including `--flag=value`), or if `ss` includes `-K`, `--kill`, or combined short flags containing `K` such as `-tK` or `-Kt`. Unambiguous prefixes of those long options (`--vacuum-t`, `--rot`, `--ki`) also disqualify the match, because `getopt_long` accepts them. Diagnostics denies these; Supervised and Development ask for approval.
+Checks report system state and can include service logs. Arbitrary file-content commands such as `cat`, `sed`, `awk`, and filters with file operands use **Other commands**. So do `env`, `printenv` and `docker inspect`.
 
-When loading older development configs, Vela maps `production_protected` to `supervised` in server policies. An edited profile with the old ID is renamed only if no user `supervised` profile exists; otherwise both stay untouched. The migration persists on the next normal save, never on load. Approvals and temporary grants only turn `Ask` into `Allow`, never `Deny`. The simulator follows the same rules. Any explicit `Deny` wins.
+| Area | Check commands |
+| --- | --- |
+| Disk and files | `df`, `du`, `lsblk`, `findmnt`, `stat`, `ls`, and `find` without `-exec`, `-execdir`, `-ok`, `-okdir`, `-delete`, `-fprint`, `-fprint0`, `-fprintf` or `-fls`. Options that read operand lists from files are excluded. |
+| Processes and memory | `ps` without the BSD `e` modifier (as in `ps auxe`, which prints process environments), `pgrep`, `free`, `uptime`, `vmstat`, `nproc`, `lsof`, and `top` with both `-b` and `-n N`. |
+| Services and logs | `systemctl status`, `is-active`, `is-enabled`, `is-failed`, `list-units`, `list-unit-files` and `list-timers` (not `show`, which prints unit environment variables). Also `journalctl` without state-changing flags, `docker ps`, `logs`, `images`, `stats --no-stream`, `compose ps`, and `nginx -t`. |
+| Network and system | `ss` without `-K` or `--kill`, `ip addr\|address\|a\|route\|r\|link\|l` with optional `show` or `list` and leading `-br`, `-4`, `-6` or `-j`. Also `uname`, `id`, `whoami`, `which`, `hostname` with reporting flags only, `date` with no arguments or a single `+FORMAT`, and `dmesg` without console-control or clear flags. |
+
+A pipeline starts with a check. Later stages may be checks or stdin filters: `sort`, `uniq`, `head`, `tail`, `wc`, `grep` (including `egrep` and `fgrep`), `cut`, `tr` and `column`. Filters use supported options and take no file arguments. For example, `head` and `tail` take a count such as `-20` or `-n 20`, `grep` takes one pattern and no recursive or pattern-file flags, and `sort` has no output-file option. `du -sh /var/* 2>/dev/null | sort -h | head -20` is a check. The supported redirections are `2>/dev/null`, `>/dev/null` and `2>&1`. Command substitution, chaining, other redirections and syntax that could add command arguments use Other commands.
+
+Checks can report on the entire server, regardless of shared folders. Vela blocks path operands of disk and file checks that match the critical, profile or server denylist, including denied directories themselves. These are lexical matches against command operands. The shell still resolves its own globs and symlinks. Hard command blocks, profile and server command denylists, and the `sudo` policy take precedence over checks.
+
+#### Other commands and existing configs
+
+The built-in levels use empty command allowlists. In TOML, `exec_mode` still supports all five modes:
+
+| TOML value | Other commands category | Effect |
+| --- | --- | --- |
+| `disabled` | Never | Blocks other commands. |
+| `allowlist_only` | Never | Allows listed commands and blocks unlisted commands and shell operators. |
+| `allowlist` | Ask | Allows listed commands and asks for unlisted commands and shell operators. |
+| `ask_all` | Ask | Asks for every other command. |
+| `allow_except_denylist` | Allow | Allows commands outside the blocked lists. |
+
+The category controls save `allowlist_only`, `allowlist` or `allow_except_denylist`. An explicit `checks` value sets the decision for checks. If omitted, `disabled` denies checks, `ask_all` asks, and other modes allow them.
+
+When upgrading schema v1, a server with no remote folder rules and no profile defaults gets `/**`. The removed `diagnostics` preset migrates to `readonly`. A stored custom profile with the `diagnostics` ID keeps its name and assignments. The earlier `production_protected` migration still maps server assignments to `supervised` and renames a stored profile when that ID is unused. Vela applies migrations in memory and writes them on the next normal save.
 
 Open **Test a Rule** at the bottom of the card to evaluate the same policy assuming a connected server and an active GUI. If you pick a server, the simulation includes its rules. It evaluates raw input paths and skips remote symlink resolution and temporary grants.
 
-Open the access sheet from **MCP Access...** in the server row menu or from the shield button **MCP: Read-Only** (or the assigned profile) in the session header and server details. The button shows **MCP: Off** when the server or global switch is off. Hovering shows the full profile name or the reason for **Off**. In a session, **Agents** (with an activity icon to distinguish it from the **MCP** shield) appears beside **MCP** when there is activity. **Edits** and the external terminal button form another group, and **Disconnect** sits at the end.
+Open the access sheet from **MCP Access...** in the server row menu or from the shield button **MCP: Read Only** (or the assigned profile) in the session header and server details. The button shows **MCP: Off** when the server or global switch is off. Hovering shows the full profile name or the reason for **Off**. In a session, **Agents** (with an activity icon to distinguish it from the **MCP** shield) appears beside **MCP** when there is activity. **Edits** and the external terminal button form another group, and **Disconnect** sits at the end.
 
 When space is tight for the server name, the compact header moves actions onto a second row so it never exceeds two lines or changes height when **Agents** appears. The external terminal button and, if needed, **Disconnect** collapse to icons with tooltips. **Agents** and **MCP** keep their text labels.
 
-Initial availability is **Off**. **Unattended** requires SSH agent key authentication and disallows unattended elevation. Under **Permissions**, choose a profile and **Folder Access**. **Entire Server** saves `/**`. **Selected Folders** opens the allowed-paths editor. **Ask** leaves the server's path list empty. If the profile defines paths, they still apply and the sheet displays them. If neither list defines paths, out-of-scope operations ask for approval when policy allows asking. **Advanced Settings** contains SSH exec and `sudo` controls, custom denylists, local paths, privacy, notes, and saved rules. The command list appears when effective SSH exec is enabled. In this sheet and in the profile editor, press **Add** or **Enter** in the field to add a pending pattern before saving. If a valid profile is missing or availability conflicts with authentication, the footer explains why saving is blocked. Notes are exposed in `list_servers` with no schema length limit. Denylists always override allowed scopes. Remote path patterns must be absolute or start with `**/`. Local paths also accept `~/`. Vela's configuration directory, including `mcp.toml`, stays protected even under a broad local scope.
+**Access** controls when agents can connect. **Unattended** requires SSH key authentication and still requires approval for elevation. **Permission** shows the five effective category decisions, including server overrides for Other commands and sudo. Agents can see this information with `describe_permissions`, alongside the supported checks, shared folders and detailed rules.
+
+**Folders** controls where remote file tools can operate. **Entire Server** saves `/**`. **Only These Folders** shows the allowed-path editor. Explicit server folders take precedence over profile defaults. If a server has no explicit folders, its profile defaults apply. Remote operations outside the shared folders are denied with `outside_shared_folders` unless an exact saved or temporary approval covers the operation and destination. Local transfer paths outside the local scope still ask. Denylists and explicit operation denials remain in force regardless of grants.
+
+**Advanced Settings** contains the command mode and sudo overrides, command and path denylists, local transfer paths, privacy, notes and saved rules. Press **Add** or **Enter** to add a pending pattern before saving. Remote path patterns must be absolute or start with `**/`. Local patterns also accept `~/`. Vela’s configuration directory, including `mcp.toml`, stays protected even under a broad local scope. Notes are exposed by `list_servers`.
+
 
 **Advanced & Storage** shows backup status and disk usage. Expanding it reveals **Rollback Backups** to toggle backups, check usage, and set per-file size, quota, and expiry in **Limits...**. **Open Folder** opens `mcp-rollback` and **Clear...** deletes backups after confirmation. **Local Socket** (Unix) or **Local Pipe** (Windows) displays the local endpoint and stdio transport.
 
-Configuration stays on schema v1. Older files keep their default values. Global settings save immediately on change. Sheets and editors save when you click **Save**. Vela edits TOML with `toml_edit`, preserves key order and comments on edited entries, and validates the document before publishing it via atomic rename from a `0600` temporary file. If the file changed since it was read, the window reports the conflict and offers **Reload**.
+Configuration uses schema v2. Global settings save immediately on change. Sheets and editors save when you click **Save**. Vela edits TOML with `toml_edit`, preserves key order and comments on edited entries, and validates the document before publishing it via atomic rename from a `0600` temporary file. If the file changed since it was read, the window reports the conflict and offers **Reload**.
 
 A running `vela mcp` process rereads `mcp.toml` at the start of every tool call in headless mode. Published changes apply on the next call without restarting or waiting for a poll interval. If the file is invalid, the call is denied. In bridge mode, the client also checks the global switch before forwarding. Saves in **Settings > MCP** and **MCP Access...** update the live broker. Turning MCP off or closing Vela closes the listener and cancels waiting requests.
 

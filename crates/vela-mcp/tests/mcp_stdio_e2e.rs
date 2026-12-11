@@ -764,6 +764,16 @@ async fn next_stdio_call_uses_updated_policy_and_disabled_switch() {
         .call(3, "describe_permissions", json!({"server_id": "srv"}))
         .await;
     assert_eq!(inspect["isError"], false, "{inspect}");
+    let details = content(&inspect);
+    assert_eq!(details["level_name"], "Read Only");
+    assert_eq!(details["categories"]["Look around"], "allow");
+    assert_eq!(details["categories"]["Other commands"], "never");
+    assert!(
+        details["check_commands"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("du"))
+    );
 
     config.servers.get_mut("srv").unwrap().availability = ServerAvailability::Disabled;
     config::save(dir.path(), &config).unwrap();

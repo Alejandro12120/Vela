@@ -1,8 +1,14 @@
-use vela_mcp::{Decision, ServerAvailability, config::ExecMode, path::valid_scope_pattern};
+use vela_mcp::{
+    Decision, ServerAvailability, config::ExecMode, path::valid_scope_pattern,
+    presets::PermissionCategory,
+};
 
 use super::*;
 use crate::{
-    components::{radio::radio_dot, segmented::segmented},
+    components::{
+        radio::radio_dot,
+        segmented::{optional_segmented, segmented},
+    },
     mcp_model::{
         availability_allowed, decision_label, exec_label, permission_save_hint, profile_usage,
         server_permission_issue, valid_notes,
@@ -16,34 +22,27 @@ type DialogContent = (SharedString, AnyElement, String, Option<&'static str>, bo
 enum FolderScope {
     EntireServer,
     SelectedFolders,
-    Ask,
 }
 
 impl FolderScope {
-    const OPTIONS: [Self; 3] = [Self::EntireServer, Self::SelectedFolders, Self::Ask];
-    const LABELS: [(&str, Option<&str>); 3] = [
-        ("Entire Server", None),
-        ("Selected Folders", None),
-        ("Ask", None),
-    ];
+    const OPTIONS: [Self; 2] = [Self::EntireServer, Self::SelectedFolders];
+    const LABELS: [(&str, Option<&str>); 2] =
+        [("Entire Server", None), ("Only These Folders", None)];
 }
 
 impl ServerDraft {
     fn folder_scope(&self) -> FolderScope {
         match self.policy.allowed_remote_paths.as_slice() {
             [root] if root == "/**" => FolderScope::EntireServer,
-            [] if !self.editing_folder_scope => FolderScope::Ask,
             _ => FolderScope::SelectedFolders,
         }
     }
 
     fn set_folder_scope(&mut self, scope: FolderScope) {
         let previous = self.folder_scope();
-        self.editing_folder_scope = scope == FolderScope::SelectedFolders;
         let paths = &mut self.policy.allowed_remote_paths;
         match scope {
             FolderScope::EntireServer => *paths = vec!["/**".into()],
-            FolderScope::Ask => paths.clear(),
             FolderScope::SelectedFolders if previous == FolderScope::EntireServer => paths.clear(),
             FolderScope::SelectedFolders => {}
         }
@@ -181,11 +180,6 @@ impl RuleInputs {
             self.error = None;
         }
     }
-
-    fn clear_command_inputs(&mut self, window: &mut Window, cx: &mut Context<Workspace>) {
-        self.clear(Rule::CommandAllow, window, cx);
-        self.clear(Rule::CommandDeny, window, cx);
-    }
 }
 
 fn optional_text(input: &Entity<TextInput>, cx: &App) -> Option<String> {
@@ -234,7 +228,10 @@ impl Workspace {
             .config()
             .and_then(|config| config.servers.get(&id))
             .cloned()
-            .unwrap_or_default();
+            .unwrap_or_else(|| ServerMcpPolicy {
+                allowed_remote_paths: vec!["/**".into()],
+                ..ServerMcpPolicy::default()
+            });
         let notes = input(
             cx,
             "Notes for Agents",
@@ -245,7 +242,6 @@ impl Workspace {
         self.mcp.dialog = Some(View::Server(Box::new(ServerDraft {
             id,
             initial: policy.clone(),
-            editing_folder_scope: !policy.allowed_remote_paths.is_empty(),
             advanced: crate::dev::mcp_advanced(),
             policy,
             notes,
@@ -288,12 +284,21 @@ impl Workspace {
             Some(profile.clone())
         };
         let name = input(cx, "Profile Name", &profile.name, "Name", false);
+        let description = input(
+            cx,
+            "Description",
+            &profile.description,
+            "Describe this profile",
+            false,
+        );
         self.clear_mcp_select();
         self.mcp.dialog = Some(View::Profile(Box::new(ProfileDraft {
             readonly,
+            advanced: false,
             initial,
             profile,
             name,
+            description,
             rules: RuleInputs::new(cx),
         })));
         self.start_mcp(window, cx);
@@ -309,6 +314,7 @@ impl Workspace {
             Some(View::Profile(draft)) if !draft.readonly => {
                 draft.initial.as_ref() != Some(&draft.profile)
                     || draft.name.read(cx).value() != draft.profile.name
+                    || draft.description.read(cx).value() != draft.profile.description
                     || !draft.rules.empty(cx)
             }
             _ => false,
@@ -346,6 +352,7 @@ impl Workspace {
         {
             let mut profile = draft.profile.clone();
             profile.name = draft.name.read(cx).value().trim().to_owned();
+            profile.description = draft.description.read(cx).value().trim().to_owned();
             self.save_mcp(window, cx, true, move |config| {
                 if let Some(existing) = config
                     .profiles
@@ -384,6 +391,12 @@ impl Workspace {
                 .iter()
                 .find(|server| server.id == draft.id)
                 .map(|server| &server.auth);
+            if draft.policy.allowed_remote_paths.is_empty()
+                && presets::resolve_profile(config, &draft.policy.profile_id)
+                    .is_some_and(|profile| profile.default_allowed_remote_paths.is_empty())
+            {
+                return Some("Add a shared folder or choose Entire Server.");
+            }
             server_permission_issue(
                 config,
                 &draft.policy,
@@ -417,6 +430,8 @@ impl Workspace {
                 Some("This profile no longer exists.")
             } else if name.trim().is_empty() || !valid_notes(name) {
                 Some("Enter a profile name without control characters.")
+            } else if !valid_notes(draft.description.read(cx).value()) {
+                Some("Enter a description without control characters.")
             } else {
                 None
             }
@@ -501,67 +516,68 @@ impl Workspace {
         let inherited_folders = profile.as_ref().map_or(&[][..], |profile| {
             profile.default_allowed_remote_paths.as_slice()
         });
-        let mut permissions = vec![
-            permission_field_row(
-                "Profile",
-                profile
-                    .as_ref()
-                    .filter(|profile| !profile.description.is_empty())
-                    .map(|profile| muted(profile.description.clone(), theme)),
-                self.mcp_select(
-                    "mcp-server-profile",
-                    profile_name.to_owned(),
-                    presets::all_profiles(config)
-                        .into_iter()
-                        .map(|profile| (profile.id, profile.name))
-                        .collect(),
-                    &policy.profile_id,
-                    theme,
-                    cx,
-                    |this, id, window, cx| {
-                        let inherited = this
-                            .mcp
-                            .config()
-                            .and_then(|config| presets::resolve_profile(config, &id))
-                            .map(|profile| profile.exec_mode);
-                        if let Some(View::Server(draft)) = &mut this.mcp.dialog {
-                            draft.policy.profile_id = id;
-                            if draft.policy.exec_mode.or(inherited).unwrap_or_default()
-                                == ExecMode::Disabled
-                            {
-                                draft.rules.clear_command_inputs(window, cx);
-                            }
-                        }
-                    },
-                ),
+        let mut permissions = vec![permission_field_row(
+            "Permission",
+            profile
+                .as_ref()
+                .filter(|profile| !profile.description.is_empty())
+                .map(|profile| muted(profile.description.clone(), theme)),
+            self.mcp_select(
+                "mcp-server-profile",
+                profile_name.to_owned(),
+                presets::all_profiles(config)
+                    .into_iter()
+                    .map(|profile| (profile.id, profile.name))
+                    .collect(),
+                &policy.profile_id,
+                theme,
+                cx,
+                |this, id, _, _| {
+                    if let Some(View::Server(draft)) = &mut this.mcp.dialog {
+                        draft.policy.profile_id = id;
+                    }
+                },
             ),
-            permission_row(
-                "Folder Access",
-                Some(folder_description(folders, inherited_folders, theme)),
-                segmented(
-                    "mcp-folder-scope",
-                    "Folder Access",
-                    &FolderScope::LABELS,
-                    FolderScope::OPTIONS
-                        .iter()
-                        .position(|scope| *scope == folders)
-                        .unwrap(),
+        )];
+        if let Some(profile) = &profile {
+            permissions.extend(PermissionCategory::ALL.map(|category| {
+                summary_row(
+                    category,
+                    category.summary(
+                        profile,
+                        policy.exec_mode.unwrap_or(profile.exec_mode),
+                        policy.sudo.unwrap_or(profile.sudo),
+                    ),
                     theme,
-                    on_segment(cx, |this, index, window, cx| {
-                        if let Some(View::Server(draft)) = &mut this.mcp.dialog {
-                            let scope = FolderScope::OPTIONS[index];
-                            draft.set_folder_scope(scope);
-                            if scope != FolderScope::SelectedFolders {
-                                draft.rules.clear(Rule::RemoteAllow, window, cx);
-                            }
-                            cx.notify();
-                        }
-                    }),
                 )
-                .focus(|style| style)
-                .focus_visible(move |style| style.border_color(theme.accent)),
-            ),
-        ];
+            }));
+        }
+        permissions.push(permission_row(
+            "Folders",
+            Some(folder_description(folders, theme)),
+            segmented(
+                "mcp-folder-scope",
+                "Folders",
+                &FolderScope::LABELS,
+                FolderScope::OPTIONS
+                    .iter()
+                    .position(|scope| *scope == folders)
+                    .unwrap(),
+                theme,
+                on_segment(cx, |this, index, window, cx| {
+                    if let Some(View::Server(draft)) = &mut this.mcp.dialog {
+                        let scope = FolderScope::OPTIONS[index];
+                        draft.set_folder_scope(scope);
+                        if scope != FolderScope::SelectedFolders {
+                            draft.rules.clear(Rule::RemoteAllow, window, cx);
+                        }
+                        cx.notify();
+                    }
+                }),
+            )
+            .focus(|style| style)
+            .focus_visible(move |style| style.border_color(theme.accent)),
+        ));
         if folders == FolderScope::SelectedFolders {
             permissions.push(
                 self.rule_list(
@@ -572,16 +588,19 @@ impl Workspace {
                     theme,
                     cx,
                 )
-                .when(!inherited_folders.is_empty(), |row| {
-                    row.child(ellipsis(
-                        "mcp-inherited-folders",
-                        format!(
-                            "Folders from the profile · {}",
-                            inherited_folders.join(" · ")
-                        ),
-                        theme,
-                    ))
-                }),
+                .when(
+                    policy.allowed_remote_paths.is_empty() && !inherited_folders.is_empty(),
+                    |row| {
+                        row.child(ellipsis(
+                            "mcp-inherited-folders",
+                            format!(
+                                "Folders from the profile · {}",
+                                inherited_folders.join(" · ")
+                            ),
+                            theme,
+                        ))
+                    },
+                ),
             );
         }
 
@@ -590,21 +609,15 @@ impl Workspace {
             .gap_3()
             .children(self.mcp_error(theme, cx))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .justify_between()
-                    .child(
-                        ellipsis(
-                            "mcp-endpoint",
-                            format!("{}@{}:{}", server.user, server.host, server.port),
-                            theme,
-                        )
-                        .font_family(crate::theme::monospace())
-                        .flex_1(),
+                div().flex().items_center().gap_2().justify_between().child(
+                    ellipsis(
+                        "mcp-endpoint",
+                        format!("{}@{}:{}", server.user, server.host, server.port),
+                        theme,
                     )
-                    .child(badge(profile_name.to_owned(), Tone::Neutral, theme).max_w(px(210.))),
+                    .font_family(crate::theme::monospace())
+                    .flex_1(),
+                ),
             )
             .child(self.availability_rows(policy.availability, &server.auth, theme, cx))
             .child(permission_group("Permissions", None, permissions, theme))
@@ -681,30 +694,28 @@ impl Workspace {
                 cx,
             ),
         ];
-        if policy.exec_mode.or(inherited_exec).unwrap_or_default() != ExecMode::Disabled {
-            for (rule, own, inherited) in [
-                (
-                    Rule::CommandAllow,
-                    &policy.allowed_commands,
-                    profile.map(|profile| &profile.allowed_commands),
-                ),
-                (
-                    Rule::CommandDeny,
-                    &policy.denied_commands,
-                    profile.map(|profile| &profile.denied_commands),
-                ),
-            ] {
-                commands.push(
-                    self.rule_list(rule, own, &[], Some(&draft.rules), theme, cx)
-                        .when_some(inherited.filter(|rules| !rules.is_empty()), |row, rules| {
-                            row.child(ellipsis(
-                                format!("{}-inherited", rule.label()),
-                                format!("From the profile · {}", rules.join(" · ")),
-                                theme,
-                            ))
-                        }),
-                );
-            }
+        for (rule, own, inherited) in [
+            (
+                Rule::CommandAllow,
+                &policy.allowed_commands,
+                profile.map(|profile| &profile.allowed_commands),
+            ),
+            (
+                Rule::CommandDeny,
+                &policy.denied_commands,
+                profile.map(|profile| &profile.denied_commands),
+            ),
+        ] {
+            commands.push(
+                self.rule_list(rule, own, &[], Some(&draft.rules), theme, cx)
+                    .when_some(inherited.filter(|rules| !rules.is_empty()), |row, rules| {
+                        row.child(ellipsis(
+                            format!("{}-inherited", rule.label()),
+                            format!("From the profile · {}", rules.join(" · ")),
+                            theme,
+                        ))
+                    }),
+            );
         }
 
         let mut paths = Vec::new();
@@ -940,7 +951,6 @@ impl Workspace {
     ) -> DialogContent {
         let readonly = draft.readonly;
         let profile = &draft.profile;
-        let rules = (!readonly).then_some(&draft.rules);
         let title = if readonly {
             profile.name.clone()
         } else if draft.initial.is_none() {
@@ -952,29 +962,6 @@ impl Workspace {
             .mcp
             .config()
             .map_or(0, |config| profile_usage(config, &profile.id));
-        let mut commands = vec![
-            self.exec_control((Some(profile.exec_mode), None), true, readonly, theme, cx),
-            self.sudo_control((Some(profile.sudo), None), true, readonly, theme, cx),
-            self.rule_list(
-                Rule::CommandAllow,
-                &profile.allowed_commands,
-                &[],
-                rules,
-                theme,
-                cx,
-            ),
-            self.rule_list(
-                Rule::CommandDeny,
-                &profile.denied_commands,
-                &[],
-                rules,
-                theme,
-                cx,
-            ),
-        ];
-        commands.extend(render_operations!(self, profile, readonly, theme, cx;
-            transfer_upload => "Upload Files", transfer_download => "Download Files"
-        ));
         let body = stack()
             .gap_3()
             .children(self.mcp_error(theme, cx))
@@ -1005,48 +992,157 @@ impl Workspace {
                         .child(draft.name.clone()),
                 )
             })
-            .when(!profile.description.is_empty(), |body| {
+            .when(readonly && !profile.description.is_empty(), |body| {
                 body.child(muted(profile.description.clone(), theme))
             })
+            .when(!readonly, |body| {
+                body.child(
+                    stack()
+                        .gap_1()
+                        .child(heading("Description"))
+                        .child(draft.description.clone()),
+                )
+            })
             .child(permission_group(
-                "File Operations",
+                "Permissions",
                 None,
-                render_operations!(self, profile, readonly, theme, cx;
-                    fs_list => "List Files", fs_stat => "View Attributes", fs_read => "Read",
-                    fs_write => "Write", fs_patch => "Edit", fs_mkdir => "Create Folders",
-                    fs_move => "Move", fs_delete => "Delete", fs_chmod => "Change Permissions"
-                ),
+                PermissionCategory::ALL
+                    .into_iter()
+                    .map(|category| self.category_control(category, draft, theme, cx))
+                    .collect(),
                 theme,
             ))
-            .child(permission_group(
-                "Remote Paths",
-                None,
-                vec![
+            .child(
+                div()
+                    .id("mcp-profile-advanced")
+                    .debug_selector(|| "mcp-profile-advanced".into())
+                    .role(gpui::Role::Button)
+                    .aria_label("Advanced")
+                    .aria_expanded(draft.advanced)
+                    .tab_index(0)
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .h(px(28.))
+                    .px_1()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .text_size(px(13.))
+                    .text_color(theme.secondary_text)
+                    .cursor_pointer()
+                    .hover(move |style| style.text_color(theme.text).bg(theme.hover))
+                    .focus_visible(move |style| style.border_color(theme.accent))
+                    .child(
+                        icon(if draft.advanced {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .size(px(14.))
+                        .text_color(theme.secondary_text),
+                    )
+                    .child(heading("Advanced"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.dismiss_mcp_select(window, cx);
+                        if let Some(View::Profile(draft)) = &mut this.mcp.dialog {
+                            draft.advanced = !draft.advanced;
+                            cx.notify();
+                        }
+                    })),
+            )
+            .when(draft.advanced, |body| {
+                let rules = (!readonly).then_some(&draft.rules);
+                let mut commands = vec![
+                    permission_row(
+                        "Checks",
+                        Some(technical("checks", theme)),
+                        if readonly {
+                            muted(decision_label(profile.effective_checks()), theme)
+                                .into_any_element()
+                        } else {
+                            segmented(
+                                "mcp-profile-checks",
+                                "Checks",
+                                &DECISIONS.map(|decision| (decision_label(decision), None)),
+                                DECISIONS
+                                    .iter()
+                                    .position(|decision| *decision == profile.effective_checks())
+                                    .unwrap(),
+                                theme,
+                                on_segment(cx, |this, index, _, cx| {
+                                    if let Some(View::Profile(draft)) = &mut this.mcp.dialog {
+                                        draft.profile.checks = Some(DECISIONS[index]);
+                                        cx.notify();
+                                    }
+                                }),
+                            )
+                            .focus(|style| style)
+                            .focus_visible(move |style| style.border_color(theme.accent))
+                            .into_any_element()
+                        },
+                    ),
+                    self.exec_control((Some(profile.exec_mode), None), true, readonly, theme, cx),
                     self.rule_list(
-                        Rule::RemoteAllow,
-                        &profile.default_allowed_remote_paths,
+                        Rule::CommandAllow,
+                        &profile.allowed_commands,
                         &[],
                         rules,
                         theme,
                         cx,
                     ),
                     self.rule_list(
-                        Rule::RemoteDeny,
-                        &profile.default_denied_remote_paths,
-                        &presets::critical_denied_paths(),
+                        Rule::CommandDeny,
+                        &profile.denied_commands,
+                        &[],
                         rules,
                         theme,
                         cx,
                     ),
-                ],
-                theme,
-            ))
-            .child(permission_group(
-                "Commands and Transfers",
-                None,
-                commands,
-                theme,
-            ))
+                ];
+                commands.extend(render_operations!(self, profile, readonly, theme, cx;
+                    transfer_upload => "Upload Files", transfer_download => "Download Files"
+                ));
+                body.child(permission_group(
+                    "File Operations",
+                    None,
+                    render_operations!(self, profile, readonly, theme, cx;
+                        fs_list => "List Files", fs_stat => "View Attributes", fs_read => "Read",
+                        fs_write => "Write", fs_patch => "Edit", fs_mkdir => "Create Folders",
+                        fs_move => "Move", fs_delete => "Delete", fs_chmod => "Change Permissions"
+                    ),
+                    theme,
+                ))
+                .child(permission_group(
+                    "Remote Paths",
+                    None,
+                    vec![
+                        self.rule_list(
+                            Rule::RemoteAllow,
+                            &profile.default_allowed_remote_paths,
+                            &[],
+                            rules,
+                            theme,
+                            cx,
+                        ),
+                        self.rule_list(
+                            Rule::RemoteDeny,
+                            &profile.default_denied_remote_paths,
+                            &presets::critical_denied_paths(),
+                            rules,
+                            theme,
+                            cx,
+                        ),
+                    ],
+                    theme,
+                ))
+                .child(permission_group(
+                    "Commands and Transfers",
+                    None,
+                    commands,
+                    theme,
+                ))
+            })
             .when(!readonly && draft.initial.is_some(), |body| {
                 let id = profile.id.clone();
                 body.child(
@@ -1092,6 +1188,55 @@ impl Workspace {
         )
     }
 
+    fn category_control(
+        &self,
+        category: PermissionCategory,
+        draft: &ProfileDraft,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
+        use PermissionCategory::*;
+        let profile = &draft.profile;
+        let decision = category.summary(profile, profile.exec_mode, profile.sudo);
+        let id = match category {
+            LookAround => "mcp-category-look",
+            ChangeFiles => "mcp-category-change",
+            DeleteAndPermissions => "mcp-category-delete",
+            OtherCommands => "mcp-category-commands",
+            Sudo => "mcp-category-sudo",
+        };
+        let details = if decision.is_none() {
+            Some(muted("Mixed — set per operation in Advanced", theme))
+        } else {
+            category_detail(category).map(|detail| muted(detail, theme))
+        };
+        let control = if draft.readonly {
+            muted(category_state(decision), theme).into_any_element()
+        } else {
+            let options = [("Allow", None), ("Ask", None), ("Never", None)];
+            let count = if category == LookAround { 2 } else { 3 };
+            optional_segmented(
+                id,
+                category.label(),
+                &options[..count],
+                DECISIONS[..count]
+                    .iter()
+                    .position(|choice| Some(*choice) == decision),
+                theme,
+                on_segment(cx, move |this, index, _, cx| {
+                    if let Some(View::Profile(draft)) = &mut this.mcp.dialog {
+                        category.set(&mut draft.profile, DECISIONS[index]);
+                        cx.notify();
+                    }
+                }),
+            )
+            .focus(|style| style)
+            .focus_visible(move |style| style.border_color(theme.accent))
+            .into_any_element()
+        };
+        permission_row(category.label(), details, control)
+    }
+
     fn exec_control(
         &self,
         (current, inherited): (Option<ExecMode>, Option<ExecMode>),
@@ -1101,10 +1246,8 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Div {
         let modes = [
-            Some(ExecMode::Disabled),
             Some(ExecMode::AllowlistOnly),
             Some(ExecMode::Allowlist),
-            Some(ExecMode::AskAll),
             Some(ExecMode::AllowExceptDenylist),
         ];
         let values = if profile {
@@ -1116,8 +1259,8 @@ impl Workspace {
         let key = values
             .iter()
             .position(|mode| *mode == current)
-            .unwrap_or(0)
-            .to_string();
+            .map(|index| index.to_string())
+            .unwrap_or_default();
         let effective = current.or(inherited);
         let value = if current.is_none() && inherited.is_some() {
             format!("Use Profile · {}", label(effective))
@@ -1139,24 +1282,20 @@ impl Workspace {
                 &key,
                 theme,
                 cx,
-                move |this, choice, window, cx| {
+                move |this, choice, _, _| {
                     let value = values[choice.parse::<usize>().expect("choice index")];
                     match &mut this.mcp.dialog {
-                        Some(View::Server(draft)) => {
-                            draft.policy.exec_mode = value;
-                            if value.or(inherited).unwrap_or_default() == ExecMode::Disabled {
-                                draft.rules.clear_command_inputs(window, cx);
-                            }
-                        }
+                        Some(View::Server(draft)) => draft.policy.exec_mode = value,
                         Some(View::Profile(draft)) => {
-                            draft.profile.exec_mode = value.unwrap_or_default()
+                            draft.profile.checks = Some(draft.profile.effective_checks());
+                            draft.profile.exec_mode = value.unwrap_or_default();
                         }
                         _ => {}
                     }
                 },
             )
         };
-        permission_field_row("SSH Commands", None, control)
+        permission_field_row("Other Commands Mode", None, control)
     }
 
     fn sudo_control(
@@ -1438,23 +1577,59 @@ fn setting_row(
         )
 }
 
-/// What the chosen Folder Access option means, shown under its label.
-fn folder_description(scope: FolderScope, inherited: &[String], theme: Theme) -> Div {
+fn folder_description(scope: FolderScope, theme: Theme) -> Div {
     match scope {
-        FolderScope::EntireServer => {
-            muted("Any folder, except the ones Vela always protects.", theme)
+        FolderScope::EntireServer => muted("Share all folders except blocked paths.", theme),
+        FolderScope::SelectedFolders => {
+            muted("Block file operations outside the shared folders.", theme)
         }
-        FolderScope::SelectedFolders => muted("Only the folders listed below.", theme),
-        FolderScope::Ask if !inherited.is_empty() => div().child(ellipsis(
-            "mcp-inherited-folders",
-            format!("Folders from the profile · {}", inherited.join(" · ")),
-            theme,
-        )),
-        FolderScope::Ask => muted(
-            "With no allowed folders, operations require approval.",
-            theme,
-        ),
     }
+}
+
+fn category_detail(category: PermissionCategory) -> Option<&'static str> {
+    (category == PermissionCategory::LookAround)
+        .then_some("Files, folders and checks like df, du, ps aux")
+}
+
+fn category_state(decision: Option<Decision>) -> &'static str {
+    match decision {
+        Some(Decision::Allow) => "Allowed",
+        Some(Decision::Ask) => "Asks first",
+        Some(Decision::Deny) => "Never",
+        None => "Mixed",
+    }
+}
+
+fn summary_row(category: PermissionCategory, decision: Option<Decision>, theme: Theme) -> Div {
+    let glyph = match category {
+        PermissionCategory::LookAround => IconName::Search,
+        PermissionCategory::ChangeFiles => IconName::Pencil,
+        PermissionCategory::DeleteAndPermissions => IconName::Trash,
+        PermissionCategory::OtherCommands => IconName::SquareTerminal,
+        PermissionCategory::Sudo => IconName::Shield,
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_3()
+        .py_1()
+        .child(
+            icon(glyph)
+                .size(px(14.))
+                .flex_none()
+                .text_color(theme.secondary_text),
+        )
+        .child(
+            stack()
+                .flex_1()
+                .min_w_0()
+                .gap_0()
+                .text_size(px(13.))
+                .child(category.label())
+                .children(category_detail(category).map(|detail| muted(detail, theme))),
+        )
+        .child(muted(category_state(decision), theme).flex_none())
 }
 
 fn permission_group(

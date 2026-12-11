@@ -42,7 +42,7 @@ impl SessionView {
     }
 }
 
-pub const MCP_LABEL_MAX: Pixels = px(128.);
+pub const MCP_LABEL_MAX: Pixels = px(160.);
 const ICON_BUTTON_WIDTH: Pixels = px(26.);
 // Icon, label gap, horizontal padding and borders.
 pub const HEADER_BUTTON_CHROME: Pixels = px(16. + 6. + 8. + 2.);
@@ -793,7 +793,7 @@ mod tests {
                 px(98.),
             )
         };
-        let ample = layout(680., MCP_LABEL_MAX);
+        let ample = layout(700., MCP_LABEL_MAX);
         assert!(ample.compact);
         assert!(!ample.terminal_icon_only);
         assert!(!ample.disconnect_icon_only);

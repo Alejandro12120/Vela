@@ -129,6 +129,7 @@ async fn stdio_ipc_approval_progress_rollback_rules_and_kill_switch() {
             ServerMcpPolicy {
                 availability: ServerAvailability::ConnectedOnly,
                 profile_id: "supervised".into(),
+                allowed_remote_paths: vec![format!("{}/**", fixture.root().display())],
                 ..Default::default()
             },
         )]

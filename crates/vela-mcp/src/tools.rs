@@ -122,7 +122,7 @@ macro_rules! tools {
 tools! {
     ListServers(ListServersInput) => list_servers sync, "Lista los servidores disponibles para el agente.",
     {}, {};
-    DescribePermissions(DescribePermissionsInput) => describe_permissions sync, "Consulta las operaciones y el ámbito de permisos de un servidor.",
+    DescribePermissions(DescribePermissionsInput) => describe_permissions sync, "Show the server’s permission level, category decisions, supported checks, shared folders and detailed rules.",
     { server_id: server_id() }, {};
     GetUiContext(GetUiContextInput) => get_ui_context sync, "Devuelve el servidor y la ruta activos cuando Vela comparte ese contexto.",
     {}, { server_id: optional(string("ID del servidor que se espera encontrar activo.")) };

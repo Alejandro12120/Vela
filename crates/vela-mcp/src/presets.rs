@@ -45,6 +45,8 @@ pub struct PermissionProfile {
     pub fs_chmod: Decision,
     pub transfer_upload: Decision,
     pub transfer_download: Decision,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checks: Option<Decision>,
     pub exec_mode: ExecMode,
     pub sudo: Decision,
     pub default_allowed_remote_paths: Vec<String>,
@@ -71,6 +73,7 @@ impl Default for PermissionProfile {
             fs_chmod: Decision::Ask,
             transfer_upload: Decision::Ask,
             transfer_download: Decision::Ask,
+            checks: None,
             exec_mode: ExecMode::Disabled,
             sudo: Decision::Deny,
             default_allowed_remote_paths: Vec::new(),
@@ -82,6 +85,18 @@ impl Default for PermissionProfile {
 }
 
 impl PermissionProfile {
+    pub fn effective_checks(&self) -> Decision {
+        self.checks_for(self.exec_mode)
+    }
+
+    pub fn checks_for(&self, mode: ExecMode) -> Decision {
+        self.checks.unwrap_or(match mode {
+            ExecMode::Disabled => Decision::Deny,
+            ExecMode::AskAll => Decision::Ask,
+            _ => Decision::Allow,
+        })
+    }
+
     /// Decisión del perfil para una operación de archivo o transferencia.
     ///
     /// Los nombres son los mismos que usa el simulador (`fs_read`, `fs_write`, …).
@@ -114,21 +129,124 @@ impl PermissionProfile {
     }
 }
 
+/// A group of operations presented as one permission in the desktop UI and MCP.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PermissionCategory {
+    LookAround,
+    ChangeFiles,
+    DeleteAndPermissions,
+    OtherCommands,
+    Sudo,
+}
+
+impl PermissionCategory {
+    pub const ALL: [Self; 5] = [
+        Self::LookAround,
+        Self::ChangeFiles,
+        Self::DeleteAndPermissions,
+        Self::OtherCommands,
+        Self::Sudo,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::LookAround => "Look around",
+            Self::ChangeFiles => "Change files",
+            Self::DeleteAndPermissions => "Delete & permissions",
+            Self::OtherCommands => "Other commands",
+            Self::Sudo => "sudo",
+        }
+    }
+
+    pub fn summary(
+        self,
+        profile: &PermissionProfile,
+        mode: ExecMode,
+        sudo: Decision,
+    ) -> Option<Decision> {
+        fn unanimous(first: Decision, rest: &[Decision]) -> Option<Decision> {
+            rest.iter()
+                .all(|decision| *decision == first)
+                .then_some(first)
+        }
+        match self {
+            Self::LookAround => unanimous(
+                profile.fs_list,
+                &[
+                    profile.fs_stat,
+                    profile.fs_read,
+                    profile.transfer_download,
+                    profile.checks_for(mode),
+                ],
+            ),
+            Self::ChangeFiles => unanimous(
+                profile.fs_write,
+                &[
+                    profile.fs_patch,
+                    profile.fs_mkdir,
+                    profile.fs_move,
+                    profile.transfer_upload,
+                ],
+            ),
+            Self::DeleteAndPermissions => unanimous(profile.fs_delete, &[profile.fs_chmod]),
+            Self::OtherCommands => Some(match mode {
+                ExecMode::Disabled | ExecMode::AllowlistOnly => Decision::Deny,
+                ExecMode::AskAll | ExecMode::Allowlist => Decision::Ask,
+                ExecMode::AllowExceptDenylist => Decision::Allow,
+            }),
+            Self::Sudo => Some(sudo),
+        }
+    }
+
+    pub fn set(self, profile: &mut PermissionProfile, decision: Decision) {
+        match self {
+            Self::LookAround => {
+                profile.fs_list = decision;
+                profile.fs_stat = decision;
+                profile.fs_read = decision;
+                profile.transfer_download = decision;
+                profile.checks = Some(decision);
+            }
+            Self::ChangeFiles => {
+                profile.fs_write = decision;
+                profile.fs_patch = decision;
+                profile.fs_mkdir = decision;
+                profile.fs_move = decision;
+                profile.transfer_upload = decision;
+            }
+            Self::DeleteAndPermissions => {
+                profile.fs_delete = decision;
+                profile.fs_chmod = decision;
+            }
+            Self::OtherCommands => {
+                // Preserve legacy check behavior when changing an unrelated category.
+                profile.checks = Some(profile.effective_checks());
+                profile.exec_mode = match decision {
+                    Decision::Deny => ExecMode::AllowlistOnly,
+                    Decision::Ask => ExecMode::Allowlist,
+                    Decision::Allow => ExecMode::AllowExceptDenylist,
+                };
+            }
+            Self::Sudo => profile.sudo = decision,
+        }
+    }
+}
+
 fn base(id: &str, name: &str, description: &str) -> PermissionProfile {
     PermissionProfile {
         id: id.to_owned(),
         name: name.to_owned(),
         description: description.to_owned(),
         builtin: true,
+        checks: Some(Decision::Allow),
         ..PermissionProfile::default()
     }
 }
 
-/// Los cuatro perfiles de fábrica, en el orden en que se muestran en Ajustes.
+/// Los tres perfiles de fábrica, en el orden en que se muestran en Ajustes.
 pub fn builtin_profiles() -> Vec<PermissionProfile> {
     vec![
         readonly_profile(),
-        diagnostics_profile(),
         supervised_profile(),
         development_profile(),
     ]
@@ -152,33 +270,19 @@ pub fn resolve_profile(config: &McpConfig, id: &str) -> Option<PermissionProfile
         .or_else(|| builtin_profile(id))
 }
 
-/// Perfiles visibles en la interfaz: primero los del usuario, luego los integrados.
+/// Built-in levels in display order, followed by custom profiles.
 pub fn all_profiles(config: &McpConfig) -> Vec<PermissionProfile> {
-    let mut profiles = config.profiles.clone();
-    for builtin in builtin_profiles() {
-        if !profiles.iter().any(|profile| profile.id == builtin.id) {
-            profiles.push(builtin);
-        }
-    }
-    profiles
+    builtin_profiles()
+        .into_iter()
+        .filter(|builtin| {
+            !config
+                .profiles
+                .iter()
+                .any(|profile| profile.id == builtin.id)
+        })
+        .chain(config.profiles.iter().cloned())
+        .collect()
 }
-
-/// Shared checks; state-changing journalctl/ss flags are guarded in command.rs.
-pub const SAFE_CHECKS: &[&str] = &[
-    "ls *",
-    "df *",
-    "free *",
-    "uptime",
-    "ps *",
-    "uname *",
-    "systemctl status *",
-    "docker ps",
-    "docker ps *",
-    "docker logs *",
-    "nginx -t",
-    "journalctl *",
-    "ss *",
-];
 
 pub fn readonly_profile() -> PermissionProfile {
     PermissionProfile {
@@ -193,22 +297,12 @@ pub fn readonly_profile() -> PermissionProfile {
         fs_chmod: Decision::Deny,
         transfer_upload: Decision::Deny,
         transfer_download: Decision::Allow,
+        exec_mode: ExecMode::AllowlistOnly,
         ..base(
             "readonly",
-            "Read-Only",
-            "Can browse and read files. Can't change anything.",
+            "Read Only",
+            "Browses and reads files and runs checks like df, du or ps aux. Never changes anything.",
         )
-    }
-}
-
-pub fn diagnostics_profile() -> PermissionProfile {
-    PermissionProfile {
-        exec_mode: ExecMode::AllowlistOnly,
-        allowed_commands: SAFE_CHECKS.iter().map(|s| (*s).to_owned()).collect(),
-        id: "diagnostics".into(),
-        name: "Diagnostics".into(),
-        description: "Can read files and run safe checks, like disk space or service status. Can't change anything.".into(),
-        ..readonly_profile()
     }
 }
 
@@ -223,11 +317,10 @@ pub fn supervised_profile() -> PermissionProfile {
         transfer_upload: Decision::Ask,
         exec_mode: ExecMode::Allowlist,
         id: "supervised".into(),
-        name: "Supervised".into(),
-        description:
-            "Can read files and run safe checks. Asks you before any change or other command."
-                .into(),
-        ..diagnostics_profile()
+        name: "Ask Before Changes".into(),
+        description: "Reads and runs checks freely. Asks you before any change or other command."
+            .into(),
+        ..readonly_profile()
     }
 }
 
@@ -240,8 +333,10 @@ pub fn development_profile() -> PermissionProfile {
         transfer_upload: Decision::Allow,
         sudo: Decision::Ask,
         id: "development".into(),
-        name: "Development".into(),
-        description: "Can edit files and run safe checks. Asks you before deleting files or running other commands.".into(),
+        name: "Read & Write".into(),
+        description:
+            "Creates, edits and moves files freely. Asks before deleting, other commands or sudo."
+                .into(),
         ..supervised_profile()
     }
 }
@@ -251,17 +346,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn four_builtin_profiles_with_expected_ids_and_labels() {
+    fn three_builtin_profiles_with_expected_ids_and_labels() {
         let profiles = builtin_profiles();
-        assert_eq!(profiles.len(), 4);
+        assert_eq!(profiles.len(), 3);
         assert_eq!(
             profiles.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
-            vec!["readonly", "diagnostics", "supervised", "development"]
+            vec!["readonly", "supervised", "development"]
         );
         assert_eq!(
             profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
-            ["Read-Only", "Diagnostics", "Supervised", "Development"]
+            ["Read Only", "Ask Before Changes", "Read & Write"]
         );
+        assert_eq!(
+            profiles
+                .iter()
+                .map(|p| p.description.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "Browses and reads files and runs checks like df, du or ps aux. Never changes anything.",
+                "Reads and runs checks freely. Asks you before any change or other command.",
+                "Creates, edits and moves files freely. Asks before deleting, other commands or sudo.",
+            ]
+        );
+        use Decision::{Allow, Ask, Deny};
+        for (profile, expected) in profiles.iter().zip([
+            [Allow, Deny, Deny, Deny, Deny],
+            [Allow, Ask, Ask, Ask, Deny],
+            [Allow, Allow, Ask, Ask, Ask],
+        ]) {
+            assert!(profile.allowed_commands.is_empty());
+            assert_eq!(profile.checks, Some(Allow));
+            assert_eq!(
+                PermissionCategory::ALL.map(|category| category.summary(
+                    profile,
+                    profile.exec_mode,
+                    profile.sudo
+                )),
+                expected.map(Some)
+            );
+        }
         assert!(profiles.iter().all(|profile| profile.builtin));
     }
 
@@ -279,56 +402,8 @@ mod tests {
         assert_eq!(profile.fs_chmod, Decision::Deny);
         assert_eq!(profile.transfer_upload, Decision::Deny);
         assert_eq!(profile.transfer_download, Decision::Allow);
-        assert_eq!(profile.exec_mode, ExecMode::Disabled);
+        assert_eq!(profile.exec_mode, ExecMode::AllowlistOnly);
         assert_eq!(profile.sudo, Decision::Deny);
-    }
-
-    #[test]
-    fn diagnostics_shares_readonly_filesystem_decisions() {
-        let readonly = readonly_profile();
-        let diagnostics = diagnostics_profile();
-        for operation in [
-            "fs_list",
-            "fs_stat",
-            "fs_read",
-            "fs_write",
-            "fs_patch",
-            "fs_mkdir",
-            "fs_move",
-            "fs_delete",
-            "fs_chmod",
-            "transfer_upload",
-            "transfer_download",
-        ] {
-            assert_eq!(
-                diagnostics.decision_for(operation),
-                readonly.decision_for(operation),
-                "differ on {operation}"
-            );
-        }
-        assert_eq!(diagnostics.exec_mode, ExecMode::AllowlistOnly);
-        assert_eq!(diagnostics.sudo, Decision::Deny);
-    }
-
-    #[test]
-    fn diagnostics_allowlist_has_no_file_reading_commands() {
-        let commands = diagnostics_profile().allowed_commands;
-        assert!(
-            commands
-                .iter()
-                .any(|command| command == "systemctl status *")
-        );
-        assert!(commands.iter().any(|command| command == "journalctl *"));
-        assert!(commands.iter().any(|command| command == "docker ps *"));
-        assert!(commands.iter().any(|command| command == "nginx -t"));
-        for forbidden in ["cat", "head", "tail"] {
-            assert!(
-                commands
-                    .iter()
-                    .all(|command| command.split_whitespace().next() != Some(forbidden)),
-                "{forbidden} must not be allowed"
-            );
-        }
     }
 
     #[test]
@@ -409,6 +484,6 @@ mod tests {
         assert_eq!(resolved.name, "Mío");
         assert_eq!(resolved.fs_write, Decision::Allow);
         assert!(resolve_profile(&config, "inexistente").is_none());
-        assert_eq!(all_profiles(&config).len(), 4);
+        assert_eq!(all_profiles(&config).len(), 3);
     }
 }

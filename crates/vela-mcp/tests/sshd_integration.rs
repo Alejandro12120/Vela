@@ -17,7 +17,7 @@ use tokio::time::timeout;
 use vela_core::Session;
 use vela_mcp::{
     ApprovalMode, ApprovalPreview, BackupEntry, Executor, ExecutorError, FsDeleteInput,
-    FsListInput, FsMoveInput, FsReadInput, McpBackend, McpConfig, PolicyWarning, RollbackStore,
+    FsListInput, FsMoveInput, FsReadInput, McpBackend, McpConfig, RollbackStore,
     ServerAvailability, ServerIdentity, ServerMcpPolicy, TextEdit, ToolOutcome, config::Decision,
     config::ExecMode, protocol::ToolResponse, restore_snapshot,
 };
@@ -312,15 +312,11 @@ async fn fs_read_blocks_symlinks_outside_scope_and_into_ssh() {
     ))
     .await;
     match asked {
-        ToolOutcome::NeedsApproval { decision, .. } => {
-            assert!(
-                decision
-                    .warnings
-                    .iter()
-                    .any(|warning| matches!(warning, PolicyWarning::OutOfScopePath { .. }))
-            );
+        ToolOutcome::Denied(decision) => {
+            assert_eq!(decision.matched_rule, "outside_shared_folders");
+            assert!(decision.reason.contains(root.to_str().unwrap()));
         }
-        other => panic!("expected out-of-scope approval, got {other:?}"),
+        other => panic!("expected out-of-scope denial, got {other:?}"),
     }
 
     assert_denied(
@@ -1213,10 +1209,10 @@ async fn exec_command_validates_the_working_directory_with_policy() {
     ))
     .await
     {
-        ToolOutcome::NeedsApproval { decision, .. } => {
-            assert_eq!(decision.matched_rule, "out_of_scope_path");
+        ToolOutcome::Denied(decision) => {
+            assert_eq!(decision.matched_rule, "outside_shared_folders");
         }
-        other => panic!("expected cwd approval, got {other:?}"),
+        other => panic!("expected cwd denial, got {other:?}"),
     }
 }
 
@@ -1301,10 +1297,36 @@ async fn list_servers_hides_disabled_and_identity_when_configured() {
 }
 
 #[tokio::test]
+async fn readonly_executes_disk_check_pipeline() {
+    let fixture = Fixture::start();
+    let root = fixture.root();
+    let harness =
+        Harness::with_config(&fixture, connect(&fixture).await, config(&root, "readonly"));
+    let output = within(harness.executor().exec_command(
+        vela_mcp::ExecCommandInput {
+            server_id: "srv".into(),
+            command: format!(
+                "du -sh {} | sort -h",
+                vela_core::shell_quote(root.to_str().unwrap())
+            ),
+            cwd: None,
+            timeout_secs: None,
+            reason: None,
+        },
+        ApprovalMode::Normal,
+    ))
+    .await
+    .executed()
+    .unwrap();
+    assert_eq!(output.exit_code, Some(0));
+    assert!(output.stdout.contains(root.to_str().unwrap()));
+}
+
+#[tokio::test]
 async fn describe_permissions_and_ui_context_work_without_a_live_transfer() {
     let fixture = Fixture::start();
     let session = connect(&fixture).await;
-    let mut config = config(&fixture.root(), "diagnostics");
+    let mut config = config(&fixture.root(), "readonly");
     config.servers.get_mut("srv").unwrap().allowed_commands = vec!["mi-comando *".into()];
     config.servers.get_mut("srv").unwrap().denied_commands = vec!["rm *".into()];
     let harness = Harness::with_config(&fixture, session, config);
@@ -1319,7 +1341,7 @@ async fn describe_permissions_and_ui_context_work_without_a_live_transfer() {
         .unwrap()
         .executed()
         .unwrap();
-    assert_eq!(permissions.profile_id, "diagnostics");
+    assert_eq!(permissions.profile_id, "readonly");
     assert_eq!(permissions.operations["fs_read"], Decision::Allow);
     assert_eq!(permissions.operations["fs_delete"], Decision::Deny);
     // Listas efectivas: perfil + servidor + denylist crítica.
@@ -1334,7 +1356,10 @@ async fn describe_permissions_and_ui_context_work_without_a_live_transfer() {
             .iter()
             .any(|path| path == "**/.env")
     );
-    assert!(permissions.allowed_commands.contains(&"ls *".to_owned()));
+    assert_eq!(permissions.level_name, "Read Only");
+    assert_eq!(permissions.categories["Look around"], "allow");
+    assert_eq!(permissions.categories["Other commands"], "never");
+    assert!(permissions.check_commands.contains(&"ls".to_owned()));
     assert!(
         permissions
             .allowed_commands

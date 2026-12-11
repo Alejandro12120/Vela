@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::presets::PermissionProfile;
 
 /// Versión del formato `mcp.toml` que entiende esta versión de Vela.
-pub const FILE_VERSION: u32 = 1;
+pub const FILE_VERSION: u32 = 2;
 pub const CONFIG_FILE_NAME: &str = "mcp.toml";
 
 /// Qué hacer cuando una aprobación se solicita sin interfaz gráfica.
@@ -154,7 +154,7 @@ impl Default for ServerMcpPolicy {
 /// Configuración global del sistema MCP de Vela.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct McpConfig {
-    #[serde(default = "default_version")]
+    #[serde(default = "legacy_version")]
     pub version: u32,
     #[serde(default)]
     pub enabled: bool,
@@ -175,8 +175,8 @@ pub struct McpConfig {
     pub servers: BTreeMap<String, ServerMcpPolicy>,
 }
 
-fn default_version() -> u32 {
-    FILE_VERSION
+fn legacy_version() -> u32 {
+    1
 }
 
 fn default_hide_server_identity() -> bool {
@@ -247,6 +247,31 @@ fn parse(text: &str) -> io::Result<McpConfig> {
             }
         }
     }
+    if config.version < 2 {
+        let mut custom_diagnostics = false;
+        for profile in config
+            .profiles
+            .iter_mut()
+            .filter(|profile| profile.id == "diagnostics")
+        {
+            profile.builtin = false;
+            custom_diagnostics = true;
+        }
+        for policy in config.servers.values_mut() {
+            if policy.profile_id == "diagnostics" && !custom_diagnostics {
+                policy.profile_id = "readonly".into();
+            }
+            let default_paths = config
+                .profiles
+                .iter()
+                .rev()
+                .find(|profile| profile.id == policy.profile_id)
+                .is_some_and(|profile| !profile.default_allowed_remote_paths.is_empty());
+            if policy.allowed_remote_paths.is_empty() && !default_paths {
+                policy.allowed_remote_paths.push("/**".into());
+            }
+        }
+    }
     config.validate();
     Ok(config)
 }
@@ -304,7 +329,10 @@ impl ConfigSnapshot {
             .map(toml::from_str)
             .transpose()
             .map_err(invalid_data)?
-            .unwrap_or_default();
+            .unwrap_or_else(|| McpConfig {
+                version: legacy_version(),
+                ..McpConfig::default()
+            });
         let old = encode(&original)?;
         let new = encode(&config)?;
         patch_table(
@@ -563,7 +591,7 @@ mod tests {
     #[test]
     fn defaults_are_fail_closed_and_private() {
         let config = McpConfig::default();
-        assert_eq!(config.version, 1);
+        assert_eq!(config.version, FILE_VERSION);
         assert!(!config.enabled);
         assert_eq!(config.headless_ask, HeadlessAskBehavior::Deny);
         assert!(config.hide_server_identity);
@@ -674,7 +702,7 @@ mod tests {
     fn config_serializes_to_json_for_inspection() {
         let json = super::to_json(&McpConfig::default()).unwrap();
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(value["version"], 1);
+        assert_eq!(value["version"], FILE_VERSION);
         assert_eq!(value["enabled"], false);
         assert_eq!(value["hide_server_identity"], true);
     }
@@ -956,6 +984,73 @@ allowed_remote_paths = [
         }
         assert_eq!(load(dir.path()).unwrap(), config);
     }
+    #[test]
+    fn legacy_folder_and_diagnostics_migrations_persist_only_on_save() {
+        for custom in [false, true] {
+            let dir = temp_dir();
+            let text = r#"version = 1
+[servers.old]
+profile_id = "diagnostics"
+[servers.root]
+profile_id = "readonly"
+[servers.restricted]
+allowed_remote_paths = ["/srv/**"]
+"#;
+            let custom_text = r#"[[profiles]]
+id = "diagnostics"
+name = "My Checks"
+builtin = true
+default_allowed_remote_paths = ["/app/**"]
+"#;
+            let text = if custom {
+                format!("{text}{custom_text}")
+            } else {
+                text.to_owned()
+            };
+            let file = dir.path().join(CONFIG_FILE_NAME);
+            fs::write(&file, &text).unwrap();
+            let snapshot = ConfigSnapshot::load(dir.path()).unwrap();
+            assert_eq!(fs::read_to_string(&file).unwrap(), text);
+            let config = &snapshot.config;
+            assert_eq!(config.servers["root"].allowed_remote_paths, ["/**"]);
+            assert_eq!(
+                config.servers["restricted"].allowed_remote_paths,
+                ["/srv/**"]
+            );
+            if custom {
+                assert_eq!(config.servers["old"].profile_id, "diagnostics");
+                assert!(config.servers["old"].allowed_remote_paths.is_empty());
+                assert_eq!(config.profiles[0].name, "My Checks");
+                assert!(!config.profiles[0].builtin);
+            } else {
+                assert_eq!(config.servers["old"].profile_id, "readonly");
+                assert_eq!(config.servers["old"].allowed_remote_paths, ["/**"]);
+            }
+            snapshot.save(dir.path(), config).unwrap();
+            let saved: McpConfig = toml::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+            assert_eq!(&saved, config);
+        }
+    }
+
+    #[test]
+    fn profile_checks_are_optional_in_toml() {
+        for (mode, expected) in [("ask_all", Decision::Ask), ("disabled", Decision::Deny)] {
+            let raw = format!(
+                r#"id = "custom"
+exec_mode = "{mode}"
+"#
+            );
+            let profile: PermissionProfile = toml::from_str(&raw).unwrap();
+            assert_eq!(profile.effective_checks(), expected);
+            let encoded = toml::to_string(&profile).unwrap();
+            assert!(!encoded.contains("checks"));
+            assert_eq!(
+                toml::from_str::<PermissionProfile>(&encoded).unwrap(),
+                profile
+            );
+        }
+    }
+
     #[test]
     fn legacy_profile_migrates_on_load_and_next_save() {
         for collision in [false, true] {

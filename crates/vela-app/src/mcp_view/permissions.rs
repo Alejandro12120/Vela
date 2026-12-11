@@ -1588,7 +1588,7 @@ fn folder_description(scope: FolderScope, theme: Theme) -> Div {
 
 fn category_detail(category: PermissionCategory) -> Option<&'static str> {
     (category == PermissionCategory::LookAround)
-        .then_some("Files, folders and checks like df, du, ps")
+        .then_some("Files, folders and checks like df, du, ps aux")
 }
 
 fn category_state(decision: Option<Decision>) -> &'static str {

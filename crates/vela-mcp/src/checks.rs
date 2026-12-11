@@ -14,7 +14,7 @@ pub const COMMANDS: &[&str] = &[
     "stat",
     "ls",
     "find",
-    "ps",
+    "ps (without BSD e)",
     "pgrep",
     "free",
     "uptime",
@@ -22,7 +22,7 @@ pub const COMMANDS: &[&str] = &[
     "nproc",
     "lsof",
     "top -b -n N",
-    "systemctl status/is-active/is-enabled/is-failed/list-*/show",
+    "systemctl status/is-active/is-enabled/is-failed/list-*",
     "journalctl",
     "docker ps/logs/images/stats --no-stream/compose ps",
     "nginx -t",
@@ -151,8 +151,44 @@ fn short_option(args: &[&str], blocked: &str) -> bool {
 
 fn is_check(name: &str, args: &[&str], tokens: &[&Token]) -> bool {
     match name {
-        "df" | "stat" | "ls" | "ps" | "pgrep" | "free" | "uptime" | "vmstat" | "nproc"
-        | "uname" | "id" | "whoami" | "which" => true,
+        "df" | "stat" | "ls" | "pgrep" | "free" | "uptime" | "vmstat" | "nproc" | "uname"
+        | "id" | "whoami" | "which" => true,
+        // The BSD-style `e` modifier (`ps auxe`, `ps eww`) prints each process's
+        // environment, which often holds credentials. A bare word is only safe as
+        // the value of a preceding option such as `-o etime` or `--sort start`.
+        // procps may also reread `-auxe` as BSD `auxe` when no user `xe` exists, so
+        // a short-option group may only use `e` (every process) as its first flag.
+        "ps" => args.iter().enumerate().all(|(index, arg)| {
+            arg.starts_with("--")
+                || (arg.starts_with('-') && !arg[1..].contains('e'))
+                || (arg.starts_with("-e") && !arg[2..].contains('e'))
+                || (!arg.starts_with('-') && !arg.contains('e'))
+                || index.checked_sub(1).is_some_and(|previous| {
+                    let previous = args[previous];
+                    matches!(
+                        previous,
+                        "--format"
+                            | "--sort"
+                            | "--pid"
+                            | "--ppid"
+                            | "--quick-pid"
+                            | "--user"
+                            | "--User"
+                            | "--group"
+                            | "--Group"
+                            | "--tty"
+                            | "--sid"
+                            | "--cols"
+                            | "--columns"
+                            | "--rows"
+                            | "--lines"
+                            | "--width"
+                    ) || (previous.starts_with('-')
+                        && !previous.starts_with("--")
+                        && previous
+                            .ends_with(['o', 'O', 'p', 'q', 'u', 'U', 'g', 'G', 'C', 't', 's']))
+                })
+        }),
         "du" => {
             !long_option(args, &["--files0-from", "--exclude-from"]) && !short_option(args, "X")
         }
@@ -202,8 +238,7 @@ fn is_check(name: &str, args: &[&str], tokens: &[&Token]) -> bool {
                         | "is-failed"
                         | "list-units"
                         | "list-unit-files"
-                        | "list-timers"
-                        | "show")
+                        | "list-timers")
                 )
             ) && !long_option(args, &["--host", "--machine"])
                 && !short_option(args, "HM")

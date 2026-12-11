@@ -651,7 +651,7 @@ impl PolicyEngine {
                             profile.name
                         );
                         if profile.checks_for(mode) == Decision::Allow {
-                            reason.push_str(" Checks like df, du, ps, systemctl status and journalctl are allowed.");
+                            reason.push_str(" Checks like df, du, ps aux, systemctl status and journalctl are allowed.");
                         }
                         reason
                     }

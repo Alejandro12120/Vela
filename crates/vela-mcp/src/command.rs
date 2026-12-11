@@ -751,6 +751,9 @@ mod tests {
             "top -b -n 1",
             "ps | grep 'x; y | z'",
             "ps | grep '$(literal)'",
+            "ps -eo pid,etime,cmd",
+            "ps aux --sort -rss | head",
+            "ps -o etime -p 1",
         ] {
             let result = readonly(command);
             assert_eq!(result.matched_rule, "check_allowed", "{command}");
@@ -808,6 +811,14 @@ mod tests {
             "ps | grep -r x",
             "du --files0-from=.env",
             "find -files0-from .env",
+            "ps auxe",
+            "ps eww",
+            "ps -auxe",
+            "ps -fe",
+            "ps aux e | grep TOKEN",
+            "ps --forest e",
+            "systemctl show nginx",
+            "systemctl show -p Environment nginx",
             "ls $HOME/.ssh",
             "find /tmp -de\
 lete",

@@ -301,7 +301,7 @@ pub fn readonly_profile() -> PermissionProfile {
         ..base(
             "readonly",
             "Read Only",
-            "Browses and reads files and runs checks like df, du or ps. Never changes anything.",
+            "Browses and reads files and runs checks like df, du or ps aux. Never changes anything.",
         )
     }
 }
@@ -363,7 +363,7 @@ mod tests {
                 .map(|p| p.description.as_str())
                 .collect::<Vec<_>>(),
             [
-                "Browses and reads files and runs checks like df, du or ps. Never changes anything.",
+                "Browses and reads files and runs checks like df, du or ps aux. Never changes anything.",
                 "Reads and runs checks freely. Asks you before any change or other command.",
                 "Creates, edits and moves files freely. Asks before deleting, other commands or sudo.",
             ]

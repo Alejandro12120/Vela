@@ -137,7 +137,7 @@ Choose a built-in level or a custom profile. **New Profile…** starts from a bu
 | Other commands | Never | Ask | Ask |
 | sudo | Never | Never | Ask |
 
-- **Read Only.** Browses and reads files and runs checks like df, du or ps. Never changes anything.
+- **Read Only.** Browses and reads files and runs checks like df, du or ps aux. Never changes anything.
 - **Ask Before Changes.** Reads and runs checks freely. Asks you before any change or other command.
 - **Read & Write.** Creates, edits and moves files freely. Asks before deleting, other commands or sudo.
 
@@ -150,8 +150,8 @@ Checks report system state and can include service logs. Arbitrary file-content 
 | Area | Check commands |
 | --- | --- |
 | Disk and files | `df`, `du`, `lsblk`, `findmnt`, `stat`, `ls`, and `find` without `-exec`, `-execdir`, `-ok`, `-okdir`, `-delete`, `-fprint`, `-fprint0`, `-fprintf` or `-fls`. Options that read operand lists from files are excluded. |
-| Processes and memory | `ps`, `pgrep`, `free`, `uptime`, `vmstat`, `nproc`, `lsof`, and `top` with both `-b` and `-n N`. |
-| Services and logs | `systemctl status`, `is-active`, `is-enabled`, `is-failed`, `list-units`, `list-unit-files`, `list-timers`, and `show`. Also `journalctl` without state-changing flags, `docker ps`, `logs`, `images`, `stats --no-stream`, `compose ps`, and `nginx -t`. |
+| Processes and memory | `ps` without the BSD `e` modifier (as in `ps auxe`, which prints process environments), `pgrep`, `free`, `uptime`, `vmstat`, `nproc`, `lsof`, and `top` with both `-b` and `-n N`. |
+| Services and logs | `systemctl status`, `is-active`, `is-enabled`, `is-failed`, `list-units`, `list-unit-files` and `list-timers` (not `show`, which prints unit environment variables). Also `journalctl` without state-changing flags, `docker ps`, `logs`, `images`, `stats --no-stream`, `compose ps`, and `nginx -t`. |
 | Network and system | `ss` without `-K` or `--kill`, `ip addr\|address\|a\|route\|r\|link\|l` with optional `show` or `list` and leading `-br`, `-4`, `-6` or `-j`. Also `uname`, `id`, `whoami`, `which`, `hostname` with reporting flags only, `date` with no arguments or a single `+FORMAT`, and `dmesg` without console-control or clear flags. |
 
 A pipeline starts with a check. Later stages may be checks or stdin filters: `sort`, `uniq`, `head`, `tail`, `wc`, `grep` (including `egrep` and `fgrep`), `cut`, `tr` and `column`. Filters use supported options and take no file arguments. For example, `head` and `tail` take a count such as `-20` or `-n 20`, `grep` takes one pattern and no recursive or pattern-file flags, and `sort` has no output-file option. `du -sh /var/* 2>/dev/null | sort -h | head -20` is a check. The supported redirections are `2>/dev/null`, `>/dev/null` and `2>&1`. Command substitution, chaining, other redirections and syntax that could add command arguments use Other commands.

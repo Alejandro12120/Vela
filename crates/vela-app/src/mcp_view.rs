@@ -97,7 +97,6 @@ struct ServerDraft {
     id: String,
     initial: ServerMcpPolicy,
     policy: ServerMcpPolicy,
-    editing_folder_scope: bool,
     advanced: bool,
     notes: Entity<TextInput>,
     rules: RuleInputs,
@@ -105,9 +104,11 @@ struct ServerDraft {
 
 struct ProfileDraft {
     readonly: bool,
+    advanced: bool,
     initial: Option<PermissionProfile>,
     profile: PermissionProfile,
     name: Entity<TextInput>,
+    description: Entity<TextInput>,
     rules: RuleInputs,
 }
 
@@ -184,6 +185,7 @@ impl Workspace {
                 this.mcp.conflict = false;
                 match result {
                     Ok(snapshot) => {
+                        let initial_load = this.mcp.snapshot.is_none();
                         this.mcp.snapshot = Some(snapshot);
                         this.sync_mcp_broker(window, cx);
                         this.mcp.simulator.get_or_insert_with(|| {
@@ -192,6 +194,11 @@ impl Workspace {
                         if let Some(View::Server(draft)) = &this.mcp.dialog {
                             let id = draft.id.clone();
                             this.make_server_draft(id, cx);
+                        } else if initial_load
+                            && let Some(request) = crate::dev::mcp_view()
+                            && let Some(id) = request.strip_prefix("profile:")
+                        {
+                            this.open_mcp_profile(id.into(), false, window, cx);
                         }
                     }
                     Err(error) => {
@@ -1020,14 +1027,14 @@ mod tests {
     fn header_uses_the_builtin_and_full_custom_profile_names() {
         let mut config = config(ServerAvailability::ConnectedOnly, "readonly");
         let status = McpHeaderStatus::for_server(Some(&config), SERVER);
-        assert_eq!(status.label(), "Read-Only");
+        assert_eq!(status.label(), "Read Only");
         assert_eq!(
             status.tooltip(),
-            "MCP access for this server: Read-Only profile"
+            "MCP access for this server: Read Only profile"
         );
         assert!(!status.is_off());
 
-        let name = "Read-Only Access for the Production Infrastructure Team";
+        let name = "Read Only Access for the Production Infrastructure Team";
         config.profiles.push(PermissionProfile {
             id: "custom".into(),
             name: name.into(),
@@ -1177,7 +1184,8 @@ mod tests {
             let Some(View::Server(draft)) = &mut this.mcp.dialog else {
                 panic!("no server view")
             };
-            assert_eq!(draft.policy, ServerMcpPolicy::default());
+            assert_eq!(draft.policy.allowed_remote_paths, ["/**"]);
+            assert_eq!(draft.policy.profile_id, "readonly");
             assert!(!this.mcp_has_draft_changes(cx));
         });
         cx.simulate_keystrokes("escape");
@@ -1224,7 +1232,7 @@ mod tests {
             let Some(View::Server(draft)) = &this.mcp.dialog else {
                 panic!("no server view")
             };
-            assert_eq!(draft.policy.profile_id, "diagnostics");
+            assert_eq!(draft.policy.profile_id, "supervised");
             assert!(trigger_focus.is_focused(window));
         });
         assert!(cx.debug_bounds("mcp-server-profile-options").is_none());
@@ -1250,9 +1258,7 @@ mod tests {
         assert!(cx.debug_bounds("mcp-exec").is_none());
         cx.simulate_click(toggle.center(), Modifiers::none());
         assert!(cx.debug_bounds("mcp-exec").is_some());
-        assert!(cx.debug_bounds("Allowed Commands-add").is_none());
-        let privacy = cx.debug_bounds("mcp-server-hide").unwrap();
-        assert!(privacy.size.width < scope.size.width);
+        assert!(cx.debug_bounds("Allowed Commands-add").is_some());
         press(cx, "space");
         assert!(cx.debug_bounds("mcp-exec").is_none());
         view.update(cx, |this, cx| assert!(!this.mcp_has_draft_changes(cx)));
@@ -1269,12 +1275,13 @@ mod tests {
             assert_eq!(draft.policy.allowed_remote_paths, ["/**"]);
         });
         let scope = cx.debug_bounds("mcp-folder-scope").unwrap();
-        select_at(scope.center().x, scope, cx);
-        assert!(cx.debug_bounds("Allowed Folders-add").is_some());
-        view.update(cx, |this, cx| assert!(!this.mcp_has_draft_changes(cx)));
-        let scope = cx.debug_bounds("mcp-folder-scope").unwrap();
         select_at(scope.right() - px(8.), scope, cx);
+        assert!(cx.debug_bounds("Allowed Folders-add").is_some());
+        view.update(cx, |this, cx| assert!(this.mcp_has_draft_changes(cx)));
+        let scope = cx.debug_bounds("mcp-folder-scope").unwrap();
+        select_at(scope.left() + px(8.), scope, cx);
         assert!(cx.debug_bounds("Allowed Folders-add").is_none());
+        view.update(cx, |this, cx| assert!(!this.mcp_has_draft_changes(cx)));
     }
 
     #[gpui::test]
@@ -1289,8 +1296,8 @@ mod tests {
         // Label and description share one column, with the control beside it,
         // centred vertically; no divider sits between label and description.
         for (row, control) in [
-            ("Profile", "mcp-server-profile"),
-            ("Folder Access", "mcp-folder-scope"),
+            ("Permission", "mcp-server-profile"),
+            ("Folders", "mcp-folder-scope"),
         ] {
             let row_id: &'static str = Box::leak(format!("mcp-row:{row}").into_boxed_str());
             let text_id: &'static str = Box::leak(format!("mcp-row-text:{row}").into_boxed_str());
@@ -1306,11 +1313,11 @@ mod tests {
         }
 
         // In a narrow window the control drops below the text, aligned to the end.
-        cx.simulate_resize(size(px(500.), px(900.)));
+        cx.simulate_resize(size(px(430.), px(900.)));
         cx.run_until_parked();
         for (row, control) in [
-            ("Profile", "mcp-server-profile"),
-            ("Folder Access", "mcp-folder-scope"),
+            ("Permission", "mcp-server-profile"),
+            ("Folders", "mcp-folder-scope"),
         ] {
             let row_id: &'static str = Box::leak(format!("mcp-row:{row}").into_boxed_str());
             let text_id: &'static str = Box::leak(format!("mcp-row-text:{row}").into_boxed_str());
@@ -1341,15 +1348,28 @@ mod tests {
             cx.debug_bounds(selector)
                 .unwrap_or_else(|| panic!("No element {selector}"))
         };
-        // Operation rows keep the identifier under the label, with the control beside.
+        assert!(cx.debug_bounds("fs_write").is_none());
+        view.update(cx, |this, cx| {
+            let Some(View::Profile(draft)) = &mut this.mcp.dialog else {
+                panic!("no profile editor")
+            };
+            draft.profile.fs_write = vela_mcp::Decision::Ask;
+            cx.notify();
+        });
+        cx.run_until_parked();
         let (row, text, control) = (
-            bounds("mcp-row:Write", cx),
-            bounds("mcp-row-text:Write", cx),
-            bounds("fs_write", cx),
+            bounds("mcp-row:Change files", cx),
+            bounds("mcp-row-text:Change files", cx),
+            bounds("mcp-category-change", cx),
         );
         assert!(text.size.height > px(30.), "{text:?}");
         assert!(control.left() >= text.right(), "{text:?} {control:?}");
         assert!((control.center().y - text.center().y).abs() <= px(1.));
         assert!(control.right() <= row.right());
+        let toggle = bounds("mcp-profile-advanced", cx);
+        cx.simulate_click(toggle.center(), Modifiers::none());
+        assert!(cx.debug_bounds("fs_write").is_some());
+        press(cx, "space");
+        assert!(cx.debug_bounds("fs_write").is_none());
     }
 }

@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::checks::{self, Check};
 use crate::config::{Decision, ExecMode};
 use crate::path::normalize_lexical;
 
@@ -15,10 +16,12 @@ pub enum OperatorKind {
 }
 
 /// Token con información de si es un operador shell.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Token {
     pub text: String,
     pub operator: Option<OperatorKind>,
+    pub(crate) dynamic: bool,
+    pub(crate) glob: bool,
 }
 
 /// Error de tokenización de un comando.
@@ -52,154 +55,120 @@ pub struct CommandCheck {
 /// Tokeniza un comando reconociendo comillas, escapes y operadores shell.
 pub fn tokenize(command: &str) -> Result<Vec<Token>, CommandError> {
     let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut quote: Option<char> = None;
+    let mut word = Token::default();
+    let mut started = false;
+    let mut literal = true;
+    let mut quote = None;
     let mut chars = command.chars().peekable();
 
-    let flush = |tokens: &mut Vec<Token>, current: &mut String| {
-        if !current.is_empty() {
-            tokens.push(Token {
-                text: std::mem::take(current),
-                operator: None,
-            });
-        }
-    };
+    let flush =
+        |tokens: &mut Vec<Token>, word: &mut Token, started: &mut bool, literal: &mut bool| {
+            if std::mem::take(started) {
+                tokens.push(std::mem::take(word));
+            }
+            *literal = true;
+        };
 
     while let Some(ch) = chars.next() {
-        match quote {
-            Some('\'') => {
-                if ch == '\'' {
-                    quote = None;
-                } else {
-                    current.push(ch);
-                }
+        if quote == Some('\'') {
+            if ch == '\'' {
+                quote = None;
+            } else {
+                word.text.push(ch);
             }
-            Some('"') => match ch {
-                '"' => quote = None,
-                '\\' => match chars.next() {
-                    Some(next @ ('$' | '`' | '"' | '\\')) => current.push(next),
-                    Some('\n') => {}
-                    Some(next) => {
-                        current.push('\\');
-                        current.push(next);
-                    }
-                    None => return Err(CommandError::UnclosedQuote),
-                },
-                // Las comillas dobles no desactivan la sustitución de comandos en sh.
-                '`' => {
-                    flush(&mut tokens, &mut current);
-                    tokens.push(Token {
-                        text: "`".to_owned(),
-                        operator: Some(OperatorKind::Subshell),
-                    });
+            continue;
+        }
+        if ch == '\\' {
+            let next = chars.next().ok_or(if quote.is_some() {
+                CommandError::UnclosedQuote
+            } else {
+                CommandError::TrailingEscape
+            })?;
+            if next != '\n' {
+                if quote.is_some() && !matches!(next, '$' | '`' | '"' | '\\') {
+                    word.text.push('\\');
                 }
-                '$' if chars.peek() == Some(&'(') => {
-                    chars.next();
-                    flush(&mut tokens, &mut current);
-                    tokens.push(Token {
-                        text: "$(".to_owned(),
-                        operator: Some(OperatorKind::Subshell),
-                    });
-                }
-                other => current.push(other),
-            },
-            None => match ch {
-                '\'' | '"' => quote = Some(ch),
-                '\\' => match chars.next() {
-                    Some(next) => current.push(next),
-                    None => return Err(CommandError::TrailingEscape),
-                },
-                '\n' => {
-                    flush(&mut tokens, &mut current);
-                    tokens.push(Token {
-                        text: "\n".to_owned(),
-                        operator: Some(OperatorKind::Chaining),
-                    });
-                }
-                ';' => {
-                    flush(&mut tokens, &mut current);
-                    tokens.push(Token {
-                        text: ";".to_owned(),
-                        operator: Some(OperatorKind::Chaining),
-                    });
-                }
-                '&' => {
-                    let text = if chars.peek() == Some(&'&') {
-                        chars.next();
-                        "&&"
-                    } else {
-                        "&"
-                    };
-                    flush(&mut tokens, &mut current);
-                    tokens.push(Token {
-                        text: text.to_owned(),
-                        operator: Some(OperatorKind::Chaining),
-                    });
-                }
-                '|' => {
-                    let text = if chars.peek() == Some(&'|') {
-                        chars.next();
-                        "||"
-                    } else {
-                        "|"
-                    };
-                    flush(&mut tokens, &mut current);
-                    tokens.push(Token {
-                        text: text.to_owned(),
-                        operator: Some(OperatorKind::Chaining),
-                    });
-                }
-                '`' => {
-                    flush(&mut tokens, &mut current);
-                    tokens.push(Token {
-                        text: "`".to_owned(),
-                        operator: Some(OperatorKind::Subshell),
-                    });
-                }
-                '$' if chars.peek() == Some(&'(') => {
-                    chars.next();
-                    flush(&mut tokens, &mut current);
-                    tokens.push(Token {
-                        text: "$(".to_owned(),
-                        operator: Some(OperatorKind::Subshell),
-                    });
-                }
-                '>' => {
-                    let text = if chars.peek() == Some(&'>') {
-                        chars.next();
-                        ">>"
-                    } else {
-                        ">"
-                    };
-                    flush(&mut tokens, &mut current);
-                    tokens.push(Token {
-                        text: text.to_owned(),
-                        operator: Some(OperatorKind::Redirection),
-                    });
-                }
-                '<' => {
-                    let text = if chars.peek() == Some(&'<') {
-                        chars.next();
-                        "<<"
-                    } else {
-                        "<"
-                    };
-                    flush(&mut tokens, &mut current);
-                    tokens.push(Token {
-                        text: text.to_owned(),
-                        operator: Some(OperatorKind::Redirection),
-                    });
-                }
-                other if other.is_whitespace() => flush(&mut tokens, &mut current),
-                other => current.push(other),
-            },
-            _ => unreachable!("solo se usan comillas simples y dobles"),
+                word.text.push(next);
+                started = true;
+                literal = false;
+            }
+            continue;
+        }
+
+        let operator = match ch {
+            '`' => Some(("`", OperatorKind::Subshell)),
+            '$' if chars.peek() == Some(&'(') => {
+                chars.next();
+                Some(("$(", OperatorKind::Subshell))
+            }
+            '"' => {
+                quote = if quote.is_some() { None } else { Some('"') };
+                started = true;
+                literal = false;
+                None
+            }
+            '$' => {
+                word.dynamic = true;
+                word.text.push(ch);
+                started = true;
+                None
+            }
+            _ if quote.is_some() => {
+                word.text.push(ch);
+                None
+            }
+            '\'' => {
+                quote = Some('\'');
+                started = true;
+                literal = false;
+                None
+            }
+            '\n' => Some(("\n", OperatorKind::Chaining)),
+            ';' => Some((";", OperatorKind::Chaining)),
+            '|' if chars.next_if_eq(&'|').is_some() => Some(("||", OperatorKind::Chaining)),
+            '|' => Some(("|", OperatorKind::Chaining)),
+            '&' if chars.next_if_eq(&'&').is_some() => Some(("&&", OperatorKind::Chaining)),
+            '&' => Some(("&", OperatorKind::Chaining)),
+            '>' if chars.next_if_eq(&'>').is_some() => Some((">>", OperatorKind::Redirection)),
+            '>' if chars.next_if_eq(&'&').is_some() => Some((">&", OperatorKind::Redirection)),
+            '>' => Some((">", OperatorKind::Redirection)),
+            '<' if chars.next_if_eq(&'<').is_some() => Some(("<<", OperatorKind::Redirection)),
+            '<' => Some(("<", OperatorKind::Redirection)),
+            ' ' | '\t' => {
+                flush(&mut tokens, &mut word, &mut started, &mut literal);
+                None
+            }
+            _ => {
+                word.dynamic |= matches!(ch, '(' | ')' | '{' | '}') || (ch == '#' && !started);
+                word.glob |= matches!(ch, '*' | '?' | '[');
+                word.text.push(ch);
+                started = true;
+                None
+            }
+        };
+        if let Some((text, operator)) = operator {
+            let mut text = text.to_owned();
+            if operator == OperatorKind::Redirection
+                && started
+                && literal
+                && word.text.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                text.insert_str(0, &word.text);
+                word = Token::default();
+                started = false;
+            }
+            flush(&mut tokens, &mut word, &mut started, &mut literal);
+            tokens.push(Token {
+                text,
+                operator: Some(operator),
+                ..Token::default()
+            });
         }
     }
     if quote.is_some() {
         return Err(CommandError::UnclosedQuote);
     }
-    flush(&mut tokens, &mut current);
+    flush(&mut tokens, &mut word, &mut started, &mut literal);
     Ok(tokens)
 }
 
@@ -271,6 +240,20 @@ fn command_positions(tokens: &[Token]) -> Vec<usize> {
         }
     }
     positions
+}
+
+/// Remove shell redirections and their targets before matching argv rules.
+fn without_redirections(tokens: &[Token]) -> Vec<Token> {
+    let mut tokens = tokens.iter().peekable();
+    let mut words = Vec::new();
+    while let Some(token) = tokens.next() {
+        if token.operator == Some(OperatorKind::Redirection) {
+            tokens.next_if(|next| next.operator.is_none());
+        } else {
+            words.push(token.clone());
+        }
+    }
+    words
 }
 
 /// Sub-comandos separados por operadores, empezando en cada posición de comando.
@@ -396,7 +379,7 @@ fn abbreviates_mutating(arg: &str, mutating: &[&str]) -> bool {
 }
 
 /// These flags turn otherwise observational tools into state-changing commands.
-fn mutating_check(tokens: &[String]) -> bool {
+pub(crate) fn mutating_check(tokens: &[String]) -> bool {
     tokens.iter().enumerate().any(|(index, token)| {
         let args = &tokens[index + 1..];
         match basename(token) {
@@ -448,14 +431,27 @@ fn any_match(tokens: &[String], patterns: &[String]) -> Option<String> {
         .cloned()
 }
 
+pub struct CommandPolicy<'a> {
+    pub mode: ExecMode,
+    pub allowed: &'a [String],
+    pub denied: &'a [String],
+    pub sudo: Decision,
+    pub checks: Decision,
+    pub denied_paths: &'a [String],
+    pub cwd: Option<&'a str>,
+}
+
 /// Evalúa un comando con el modo de ejecución y las listas indicadas.
-pub fn evaluate_command(
-    command: &str,
-    mode: ExecMode,
-    allowed: &[String],
-    denied: &[String],
-    sudo: Decision,
-) -> CommandCheck {
+pub fn evaluate_command(command: &str, policy: CommandPolicy<'_>) -> CommandCheck {
+    let CommandPolicy {
+        mode,
+        allowed,
+        denied,
+        sudo,
+        checks,
+        denied_paths,
+        cwd,
+    } = policy;
     let mut warnings = Vec::new();
     let tokens = match tokenize(command) {
         Ok(tokens) => tokens,
@@ -502,7 +498,10 @@ pub fn evaluate_command(
         warnings.push(CommandWarning::Redirection);
     }
 
-    if let Some(pattern) = hard_denylist_match(command, &tokens) {
+    let argv_tokens = without_redirections(&tokens);
+    if let Some(pattern) =
+        hard_denylist_match(command, &tokens).or_else(|| hard_denylist_match(command, &argv_tokens))
+    {
         return CommandCheck {
             outcome: Decision::Deny,
             warnings,
@@ -516,10 +515,14 @@ pub fn evaluate_command(
     // separado: `true && systemctl stop api` no puede eludirla encadenando.
     let mut denied_segments = vec![plain.clone()];
     denied_segments.extend(subcommands(&tokens));
-    if let Some(pattern) = denied_segments
-        .iter()
-        .find_map(|segment| any_match(segment, denied))
-    {
+    denied_segments.push(plain_tokens(&argv_tokens));
+    denied_segments.extend(subcommands(&argv_tokens));
+    if let Some(pattern) = denied_segments.iter().find_map(|segment| {
+        any_match(segment, denied).or_else(|| match segment.split_first() {
+            Some((sudo, args)) if sudo == "sudo" => any_match(args, denied),
+            _ => None,
+        })
+    }) {
         return CommandCheck {
             outcome: Decision::Deny,
             warnings,
@@ -544,6 +547,51 @@ pub fn evaluate_command(
     } else {
         false
     };
+
+    match checks::classify(&tokens, denied_paths, cwd) {
+        Check::DeniedPath => {
+            return CommandCheck {
+                outcome: Decision::Deny,
+                warnings,
+                matched_rule: "check_denied_path".into(),
+                reason: "The check targets a blocked remote path.".into(),
+            };
+        }
+        Check::AllowedSyntax => {
+            let (outcome, rule, reason) = if sudo_ask && checks != Decision::Deny {
+                (
+                    Decision::Ask,
+                    "sudo_requires_approval",
+                    "Elevated privileges require approval.",
+                )
+            } else {
+                match checks {
+                    Decision::Allow => (
+                        Decision::Allow,
+                        "check_allowed",
+                        "The permission profile allows checks.",
+                    ),
+                    Decision::Ask => (
+                        Decision::Ask,
+                        "check_requires_approval",
+                        "Checks require approval.",
+                    ),
+                    Decision::Deny => (
+                        Decision::Deny,
+                        "check_denied",
+                        "The permission profile blocks checks.",
+                    ),
+                }
+            };
+            return CommandCheck {
+                outcome,
+                warnings,
+                matched_rule: rule.into(),
+                reason: reason.into(),
+            };
+        }
+        Check::Other => {}
+    }
 
     let operator_present = has_chaining || has_subshell || has_redirection;
     let (outcome, matched_rule, reason) = match mode {
@@ -648,17 +696,141 @@ mod tests {
     ) -> CommandCheck {
         evaluate_command(
             command,
-            mode,
-            &allowed
-                .iter()
-                .map(|value| (*value).to_owned())
-                .collect::<Vec<_>>(),
-            &denied
-                .iter()
-                .map(|value| (*value).to_owned())
-                .collect::<Vec<_>>(),
-            sudo,
+            CommandPolicy {
+                mode,
+                allowed: &allowed
+                    .iter()
+                    .map(|value| (*value).to_owned())
+                    .collect::<Vec<_>>(),
+                denied: &denied
+                    .iter()
+                    .map(|value| (*value).to_owned())
+                    .collect::<Vec<_>>(),
+                sudo,
+                checks: crate::presets::PermissionProfile {
+                    exec_mode: mode,
+                    ..Default::default()
+                }
+                .effective_checks(),
+                denied_paths: &[],
+                cwd: None,
+            },
         )
+    }
+
+    fn readonly(command: &str) -> CommandCheck {
+        evaluate_command(
+            command,
+            CommandPolicy {
+                mode: ExecMode::AllowlistOnly,
+                allowed: &[],
+                denied: &[],
+                sudo: Decision::Deny,
+                checks: Decision::Allow,
+                denied_paths: &[],
+                cwd: None,
+            },
+        )
+    }
+
+    #[test]
+    fn readonly_allows_checks_and_pipelines() {
+        for command in [
+            "du -sh /var",
+            "du -sh /var/* 2>/dev/null | sort -h | head -20",
+            "df -h",
+            "ps aux | grep nginx",
+            "systemctl status nginx",
+            "journalctl -u nginx -n 50",
+            "docker stats --no-stream",
+            "ip -br a",
+            "df > /dev/null",
+            "du -sh /var/* | sort --human-numeric-sort",
+            "ps | grep --ignore-case nginx | wc --lines",
+            "df 2>&1 | wc -l",
+            "top -b -n 1",
+            "ps | grep 'x; y | z'",
+            "ps | grep '$(literal)'",
+        ] {
+            let result = readonly(command);
+            assert_eq!(result.matched_rule, "check_allowed", "{command}");
+            assert_eq!(result.outcome, Decision::Allow, "{command}");
+        }
+    }
+
+    #[test]
+    fn denied_commands_still_win_in_check_pipelines() {
+        for command in ["df 2>/dev/null -h | head -20", "ps | sudo df -h"] {
+            let result = evaluate_command(
+                command,
+                CommandPolicy {
+                    mode: ExecMode::AllowlistOnly,
+                    allowed: &[],
+                    denied: &["df -h".into()],
+                    sudo: Decision::Allow,
+                    checks: Decision::Allow,
+                    denied_paths: &[],
+                    cwd: None,
+                },
+            );
+            assert_eq!(result.outcome, Decision::Deny);
+            assert_eq!(result.matched_rule, "df -h");
+        }
+    }
+
+    #[test]
+    fn readonly_denies_non_checks_and_blocked_check_paths() {
+        for command in [
+            "cat .env",
+            "grep x /etc/shadow",
+            "find / -delete",
+            r"find . -exec rm {} \;",
+            "du -sh /var | tee out",
+            "du -sh /var > /tmp/x",
+            "sort -o /etc/x",
+            "tail -f /var/log/syslog",
+            "docker inspect x",
+            "hostname evil",
+            "date -s 2020-01-01",
+            "ip addr add 1.2.3.4 dev eth0",
+            "systemctl restart nginx",
+            "journalctl --vacuum-size=1M",
+            "ss -K",
+            "du -sh $(cat /etc/shadow)",
+            "df; rm -rf x",
+            r#"ps | grep "$(cat /etc/shadow)""#,
+            "ps | grep x /etc/shadow",
+            "ps | sort --files0-from=somewhere",
+            "ps | uniq x",
+            "ps | wc /etc/shadow",
+            "ps | head -f",
+            "ps | grep -f secret",
+            "ps | grep -r x",
+            "du --files0-from=.env",
+            "find -files0-from .env",
+            "ls $HOME/.ssh",
+            "find /tmp -de\
+lete",
+            "ps | grep '' /etc/shadow",
+            "df >&2",
+            "df 3>/dev/null",
+            "df || ls",
+            "df < /etc/shadow",
+        ] {
+            assert_eq!(readonly(command).outcome, Decision::Deny, "{command}");
+        }
+        for command in [
+            "ls /root/.ssh",
+            "du ~/.ssh",
+            "find .ssh",
+            "df | ls /root/.ssh/",
+        ] {
+            assert_eq!(
+                readonly(command).matched_rule,
+                "check_denied_path",
+                "{command}"
+            );
+        }
     }
 
     #[test]
@@ -698,9 +870,9 @@ mod tests {
     #[test]
     fn clean_allowlisted_command_is_allowed() {
         let result = check(
-            "systemctl status api",
+            "systemctl is-system-running --wait",
             ExecMode::Allowlist,
-            &["systemctl status *"],
+            &["systemctl is-system-running *"],
             &[],
             Decision::Deny,
         );
@@ -710,7 +882,13 @@ mod tests {
 
     #[test]
     fn allowlist_accepts_bare_command_with_trailing_star() {
-        let result = check("ls", ExecMode::Allowlist, &["ls *"], &[], Decision::Deny);
+        let result = check(
+            "printf",
+            ExecMode::Allowlist,
+            &["printf *"],
+            &[],
+            Decision::Deny,
+        );
         assert_eq!(result.outcome, Decision::Allow);
     }
 
@@ -733,7 +911,7 @@ mod tests {
             "ls; whoami",
             "ls && whoami",
             "ls || whoami",
-            "ls | grep x",
+            "ls | tee out",
             "ls & whoami",
             "ls\nwhoami",
         ] {
@@ -795,7 +973,13 @@ mod tests {
 
     #[test]
     fn disabled_execution_always_denies() {
-        let result = check("ls", ExecMode::Disabled, &["ls *"], &[], Decision::Allow);
+        let result = check(
+            "printf",
+            ExecMode::Disabled,
+            &["printf *"],
+            &[],
+            Decision::Allow,
+        );
         assert_eq!(result.outcome, Decision::Deny);
         assert_eq!(result.matched_rule, "exec_disabled");
     }
@@ -1174,13 +1358,7 @@ mod tests {
             "docker ps",
             "docker ps -a",
         ] {
-            let result = evaluate_command(
-                command,
-                ExecMode::AllowlistOnly,
-                &crate::presets::diagnostics_profile().allowed_commands,
-                &[],
-                Decision::Deny,
-            );
+            let result = readonly(command);
             assert_eq!(result.outcome, Decision::Allow, "{command}");
         }
         assert_eq!(

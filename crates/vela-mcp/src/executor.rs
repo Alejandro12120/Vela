@@ -491,13 +491,20 @@ impl<B: McpBackend> Executor<B> {
         }
         let effective_exec = policy.exec_mode.unwrap_or(profile.exec_mode);
         let effective_sudo = policy.sudo.unwrap_or(profile.sudo);
-        // Listas efectivas: perfil + servidor, con la denylist crítica ya
-        // incluida por `PermissionProfile::denied_paths()`.
-        let denied_remote_paths = merge_unique(profile.denied_paths(), &policy.denied_remote_paths);
-        let allowed_remote_paths = merge_unique(
-            profile.default_allowed_remote_paths.clone(),
-            &policy.allowed_remote_paths,
-        );
+        let (allowed_remote_paths, denied_remote_paths) =
+            engine.effective_remote_path_scopes(&input.server_id);
+        let categories = crate::presets::PermissionCategory::ALL
+            .into_iter()
+            .map(|category| {
+                let state = match category.summary(&profile, effective_exec, effective_sudo) {
+                    Some(Decision::Allow) => "allow",
+                    Some(Decision::Ask) => "ask",
+                    Some(Decision::Deny) => "never",
+                    None => "mixed",
+                };
+                (category.label().to_owned(), state.to_owned())
+            })
+            .collect();
         let allowed_commands =
             merge_unique(profile.allowed_commands.clone(), &policy.allowed_commands);
         let denied_commands =
@@ -509,6 +516,12 @@ impl<B: McpBackend> Executor<B> {
             availability: format!("{:?}", info.availability).to_lowercase(),
             connected: info.connected,
             profile_id: info.effective_profile,
+            level_name: info.level_name,
+            categories,
+            check_commands: crate::checks::COMMANDS
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect(),
             operations,
             allowed_remote_paths,
             denied_remote_paths,
@@ -1114,7 +1127,9 @@ impl<B: McpBackend> Executor<B> {
             server_id: input.server_id.clone(),
             command: input.command.clone(),
         };
-        let mut decision = self.policy().evaluate_base(&action, &ctx);
+        let mut decision = self
+            .policy()
+            .evaluate_exec_base(&action, &ctx, input.cwd.as_deref());
         // Un comando denegado nunca puede rebajarse a `Ask` por un cwd fuera
         // del ámbito, ni siquiera con aprobación previa.
         if decision.outcome == Decision::Deny {
@@ -1130,8 +1145,19 @@ impl<B: McpBackend> Executor<B> {
             Some(cwd) => vela_core::exec_remote_command(&input.command, Some(cwd)),
             None => input.command.clone(),
         });
+        let is_check = decision.matched_rule.starts_with("check_")
+            || (matches!(
+                decision.matched_rule.as_str(),
+                "sudo_requires_approval" | "on_demand_ask" | "jit_scoped_allow"
+            ) && crate::checks::is_check_syntax(&input.command));
+        let home = if canonical_cwd.is_none() && is_check {
+            Some(vela_core::path::remote_text(&session.home_dir().await?).into_owned())
+        } else {
+            None
+        };
         let policy = self.policy();
-        decision = policy.evaluate_base(&action, &ctx);
+        decision =
+            policy.evaluate_exec_base(&action, &ctx, canonical_cwd.as_deref().or(home.as_deref()));
         if decision.outcome == Decision::Deny {
             return Ok(ToolOutcome::Denied(decision));
         }
@@ -1142,25 +1168,43 @@ impl<B: McpBackend> Executor<B> {
                 path: cwd.clone(),
                 canonical_path: Some(canonical.clone()),
             };
-            let path_decision = policy.evaluate_base(&path_action, &ctx);
             preview.paths.push(canonical.clone());
-            if path_decision.outcome == Decision::Deny {
-                return Ok(ToolOutcome::Denied(path_decision));
-            }
-            // Solo un `Allow` puede elevarse a `Ask`: un `Ask` previo conserva
-            // su regla y su motivo; el `Deny` ya se ha devuelto arriba.
-            if path_decision.outcome == Decision::Ask && decision.outcome == Decision::Allow {
-                let mut warnings = decision.warnings.clone();
-                warnings.extend(path_decision.warnings.clone());
-                decision = PolicyDecision {
-                    outcome: Decision::Ask,
-                    matched_rule: path_decision.matched_rule.clone(),
-                    reason: format!("Directorio de trabajo: {}", path_decision.reason),
-                    warnings,
-                    requires_launch_vela: false,
-                };
+            let path_decision = if is_check {
+                let (_, denied) = policy.effective_remote_path_scopes(&input.server_id);
+                if let path::PathAccess::Denied { .. } =
+                    path::check_remote_path(cwd, Some(canonical), &[], &denied)
+                {
+                    return Ok(ToolOutcome::Denied(PolicyDecision {
+                        outcome: Decision::Deny,
+                        matched_rule: "check_denied_path".into(),
+                        reason: "The check targets a blocked remote working directory.".into(),
+                        warnings: decision.warnings,
+                        requires_launch_vela: false,
+                    }));
+                }
+                None
             } else {
-                decision.warnings.extend(path_decision.warnings);
+                Some(policy.evaluate_working_directory(&path_action, &ctx, &preview))
+            };
+            if let Some(path_decision) = path_decision {
+                if path_decision.outcome == Decision::Deny {
+                    return Ok(ToolOutcome::Denied(path_decision));
+                }
+                // Solo un `Allow` puede elevarse a `Ask`: un `Ask` previo conserva
+                // su regla y su motivo; el `Deny` ya se ha devuelto arriba.
+                if path_decision.outcome == Decision::Ask && decision.outcome == Decision::Allow {
+                    let mut warnings = decision.warnings.clone();
+                    warnings.extend(path_decision.warnings.clone());
+                    decision = PolicyDecision {
+                        outcome: Decision::Ask,
+                        matched_rule: path_decision.matched_rule.clone(),
+                        reason: format!("Directorio de trabajo: {}", path_decision.reason),
+                        warnings,
+                        requires_launch_vela: false,
+                    };
+                } else {
+                    decision.warnings.extend(path_decision.warnings);
+                }
             }
         }
         let decision = policy.finish_evaluation(decision, &ctx, Some(&preview));
@@ -1444,6 +1488,12 @@ pub struct PermissionsInfo {
     pub availability: String,
     pub connected: bool,
     pub profile_id: String,
+    #[serde(default)]
+    pub level_name: String,
+    #[serde(default)]
+    pub categories: BTreeMap<String, String>,
+    #[serde(default)]
+    pub check_commands: Vec<String>,
     pub operations: BTreeMap<String, Decision>,
     pub allowed_remote_paths: Vec<String>,
     pub denied_remote_paths: Vec<String>,
@@ -1745,10 +1795,10 @@ mod tests {
         let (_dir, executor) = executor_with(backend, config);
         let ctx = executor.context("srv", false);
         assert!(!ctx.vela_gui_open);
-        let action = McpAction::FsRead {
+        let action = McpAction::FsDelete {
             server_id: "srv".into(),
-            path: "/tmp/fuera".into(),
-            canonical_path: Some("/tmp/fuera".into()),
+            path: "/srv/api/app.js".into(),
+            canonical_path: Some("/srv/api/app.js".into()),
         };
         let decision = executor.policy.evaluate(&action, &ctx);
         assert_eq!(decision.outcome, Decision::Deny);

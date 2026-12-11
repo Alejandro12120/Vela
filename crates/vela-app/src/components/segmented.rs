@@ -15,6 +15,17 @@ pub fn segmented(
     theme: Theme,
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    optional_segmented(id, label, options, Some(selected), theme, on_select)
+}
+
+pub fn optional_segmented(
+    id: &'static str,
+    label: &'static str,
+    options: &[(&'static str, Option<&'static str>)],
+    selected: Option<usize>,
+    theme: Theme,
+    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
     let on_select = Rc::new(on_select);
     let key_select = on_select.clone();
     let enabled: Vec<_> = options.iter().map(|(_, reason)| reason.is_none()).collect();
@@ -40,8 +51,16 @@ pub fn segmented(
             group
                 .tab_index(0)
                 .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    let Some(next) = step_segment(event.keystroke.key.as_str(), selected, &enabled)
-                    else {
+                    let key = event.keystroke.key.as_str();
+                    let next = match selected {
+                        Some(selected) => step_segment(key, selected, &enabled),
+                        None => match key {
+                            "left" | "up" => enabled.iter().rposition(|enabled| *enabled),
+                            "right" | "down" => enabled.iter().position(|enabled| *enabled),
+                            _ => None,
+                        },
+                    };
+                    let Some(next) = next else {
                         return;
                     };
                     cx.stop_propagation();
@@ -58,7 +77,7 @@ pub fn segmented(
                         id,
                         index,
                         (label, *disabled_reason),
-                        selected == index,
+                        selected == Some(index),
                         theme,
                         move |window, cx| on_select(index, window, cx),
                     )

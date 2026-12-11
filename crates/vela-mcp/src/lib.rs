@@ -14,6 +14,7 @@
 //!
 //! IPC local autenticado: sockets Unix o named pipes de Windows del mismo usuario.
 
+pub mod checks;
 pub mod cli;
 pub mod command;
 pub mod config;

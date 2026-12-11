@@ -612,25 +612,16 @@ pub fn exec_label(mode: ExecMode) -> &'static str {
     }
 }
 
-pub fn profile_summary(profile: &PermissionProfile) -> [String; 4] {
-    let summary = |decision| match decision {
-        Decision::Allow => "allowed",
-        Decision::Ask => "ask",
-        Decision::Deny => "denied",
-    };
-    let exec = match profile.exec_mode {
-        ExecMode::Disabled => "denied",
-        ExecMode::AllowlistOnly => "listed commands only",
-        ExecMode::Allowlist => "listed commands; asks for others",
-        ExecMode::AskAll => "ask",
-        ExecMode::AllowExceptDenylist => "allowed except blocked commands",
-    };
-    [
-        format!("Read: {}", summary(profile.fs_read)),
-        format!("Write: {}", summary(profile.fs_write)),
-        format!("Delete: {}", summary(profile.fs_delete)),
-        format!("SSH: {exec}"),
-    ]
+pub fn profile_summary(profile: &PermissionProfile) -> [String; 5] {
+    presets::PermissionCategory::ALL.map(|category| {
+        let state = match category.summary(profile, profile.exec_mode, profile.sudo) {
+            Some(Decision::Allow) => "allowed",
+            Some(Decision::Ask) => "asks first",
+            Some(Decision::Deny) => "never",
+            None => "mixed",
+        };
+        format!("{} · {state}", category.label())
+    })
 }
 
 pub fn profile_usage(config: &McpConfig, id: &str) -> usize {
@@ -879,10 +870,11 @@ mod tests {
         assert_eq!(
             profile_summary(&presets::readonly_profile()),
             [
-                "Read: allowed",
-                "Write: denied",
-                "Delete: denied",
-                "SSH: denied"
+                "Look around · allowed",
+                "Change files · never",
+                "Delete & permissions · never",
+                "Other commands · never",
+                "sudo · never"
             ]
         );
     }
@@ -1130,7 +1122,7 @@ mod tests {
         let original = profile_summary(&profile);
         profile.fs_read = Decision::Deny;
         assert_ne!(original, profile_summary(&profile));
-        assert_eq!(profile_summary(&profile)[0], "Read: denied");
+        assert_eq!(profile_summary(&profile)[0], "Look around · mixed");
         let mut config = McpConfig::default();
         assert_eq!(profile_usage(&config, &profile.id), 0);
         config
@@ -1171,7 +1163,7 @@ mod tests {
                 false,
                 "readonly",
                 "fs_read /var/log/nginx.log",
-                Decision::Ask,
+                Decision::Deny,
             ),
             (false, "development", "exec uname -a", Decision::Allow),
             (false, "readonly", "fs_read /srv/.env", Decision::Deny),

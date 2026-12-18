@@ -91,6 +91,9 @@ pub struct Entry {
     pub size: Option<u64>,
     pub mtime: Option<SystemTime>,
     pub mode: Option<u32>,
+    /// Numeric owner and group. SFTP v3 reports no names.
+    pub uid: Option<u32>,
+    pub gid: Option<u32>,
 }
 
 fn kind(meta: &MetaData) -> EntryKind {
@@ -110,6 +113,8 @@ pub(crate) fn entry(name: OsString, meta: MetaData) -> Entry {
         size: meta.len(),
         mtime: meta.modified().map(|time| time.as_system_time()),
         mode: meta.permissions().map(|mode| mode.as_raw().bits()),
+        uid: meta.uid(),
+        gid: meta.gid(),
     }
 }
 

@@ -31,7 +31,7 @@ use crate::{
     agent::{self, AgentError, AgentKey},
     askpass, ssh,
 };
-use crate::{Entry, Error, kex::KexInfo, path::remote, sftp, transfer};
+use crate::{Entry, Error, kex::KexInfo, path::remote, permissions, sftp, transfer};
 
 type Job = Pin<Box<dyn Future<Output = ()> + Send>>;
 type Operation = Box<dyn FnOnce(Arc<Sftp>) -> Job + Send>;
@@ -766,6 +766,24 @@ impl Session {
     pub async fn chmod(&self, path: PathBuf, mode: u32) -> Result<(), Error> {
         self.run(move |sftp| async move { sftp::chmod(&sftp, &path, mode).await })
             .await
+    }
+
+    /// Applies `change` to `paths` and, with a recursive `scope`, inside the
+    /// selected folders, without changing or following symbolic links.
+    /// `progress` receives the number of items examined and runs on the worker
+    /// thread. `cancel` stops the walk between items.
+    pub async fn chmod_tree(
+        &self,
+        paths: Vec<PathBuf>,
+        change: permissions::ModeChange,
+        scope: permissions::Scope,
+        cancel: Arc<AtomicBool>,
+        progress: impl Fn(usize) + Send + Sync + 'static,
+    ) -> Result<permissions::ChmodOutcome, Error> {
+        self.run_cancellable(Some(cancel.clone()), move |sftp| async move {
+            Ok(permissions::chmod_tree(&sftp, paths, change, scope, &cancel, &progress).await)
+        })
+        .await
     }
 
     /// Lee como máximo `max_bytes`; el booleano indica que el archivo sigue.

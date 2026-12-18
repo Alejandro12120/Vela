@@ -405,6 +405,8 @@ mod tests {
                     size: None,
                     mtime: None,
                     mode: None,
+                    uid: None,
+                    gid: None,
                 };
                 RowState::Entry(prepare(path.parent().unwrap(), vec![entry]).remove(0))
             }

@@ -280,6 +280,8 @@ mod tests {
             symlink_target_kind: None,
             size: None,
             mode: None,
+            uid: None,
+            gid: None,
             mtime: None,
         };
         for bytes in [0, 1, 999, 1000, 1050, 999_949, 999_950, 1_000_000, u64::MAX] {
@@ -309,6 +311,8 @@ mod tests {
             size: Some(1_200_000),
             mtime: None,
             mode: Some(0o4644),
+            uid: None,
+            gid: None,
         };
         assert_eq!(size(&entry), "1.2 MB");
         assert_eq!(permissions(&entry), "-rwSr--r--");

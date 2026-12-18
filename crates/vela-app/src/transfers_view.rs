@@ -1226,6 +1226,8 @@ fn history_heading(row: &Row, has_bottom_pad: bool, theme: Theme) -> gpui::Div {
         size: Some(row.totals.bytes),
         mtime: None,
         mode: None,
+        uid: None,
+        gid: None,
     });
     div()
         .border_t_1()

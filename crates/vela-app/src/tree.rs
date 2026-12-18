@@ -696,6 +696,8 @@ mod tests {
             size: None,
             mtime: None,
             mode: None,
+            uid: None,
+            gid: None,
         }
     }
 

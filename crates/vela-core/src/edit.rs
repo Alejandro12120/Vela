@@ -1244,6 +1244,8 @@ mod tests {
             size: Some(12),
             mtime: Some(SystemTime::UNIX_EPOCH),
             mode: Some(0o640),
+            uid: None,
+            gid: None,
         };
         let original = Stamp::remote(&entry).unwrap();
         entry.size = Some(13);

@@ -22,6 +22,7 @@ use tempfile::TempDir;
 use tokio::time::timeout;
 use vela_core::{
     Auth, Client, ConnectCancel, ConnectionSpec, EntryKind, Error, ExecOptions, Session, askpass,
+    permissions,
 };
 
 const SHORT_WAIT: Duration = Duration::from_secs(8);
@@ -2636,4 +2637,234 @@ async fn large_file_paths_round_trip_at_request_boundaries() {
     same(&remote.join("source"), &source);
     disconnect(&from).await;
     disconnect(&to).await;
+}
+
+fn mode_of(path: &Path) -> u32 {
+    fs::symlink_metadata(path).unwrap().mode() & 0o7777
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// `root/` 0757 holding `a.txt` 0646 and `sub/` 0757 with `b.sh` 0757, plus
+/// links to a file and a folder outside `root`.
+fn permission_tree(fixture: &Fixture, name: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let root = fixture.path(name);
+    let outside = fixture.path(&format!("{name}-outside"));
+    fs::create_dir_all(root.join("sub")).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(root.join("a.txt"), "a").unwrap();
+    fs::write(root.join("sub/b.sh"), "b").unwrap();
+    let target = outside.join("target.txt");
+    fs::write(&target, "target").unwrap();
+    symlink(&target, root.join("sub/file-link")).unwrap();
+    symlink(&outside, root.join("folder-link")).unwrap();
+    for (path, mode) in [
+        (root.clone(), 0o757),
+        (root.join("a.txt"), 0o646),
+        (root.join("sub"), 0o757),
+        (root.join("sub/b.sh"), 0o757),
+        (target.clone(), 0o646),
+        (outside.clone(), 0o757),
+    ] {
+        set_mode(&path, mode);
+    }
+    (root, target, outside)
+}
+
+async fn chmod_tree(
+    session: &Session,
+    paths: Vec<PathBuf>,
+    change: permissions::ModeChange,
+    scope: permissions::Scope,
+) -> permissions::ChmodOutcome {
+    within(session.chmod_tree(
+        paths,
+        change,
+        scope,
+        Arc::new(AtomicBool::new(false)),
+        |_| {},
+    ))
+    .await
+}
+
+#[tokio::test]
+async fn chmod_tree_changes_only_the_changed_bits_in_each_scope() {
+    use permissions::{ModeChange, Scope};
+
+    let fixture = Fixture::start();
+    let client = client();
+    let session = trust_first(&client, fixture.spec("b.pub")).await;
+
+    // One file, every bit explicit, through the plain chmod as well.
+    let single = fixture.path("single.txt");
+    fs::write(&single, "x").unwrap();
+    set_mode(&single, 0o644);
+    within(session.chmod(single.clone(), 0o600)).await;
+    assert_eq!(mode_of(&single), 0o600);
+    let outcome = chmod_tree(
+        &session,
+        vec![single.clone()],
+        ModeChange::exact(0o4750),
+        Scope::Selected,
+    )
+    .await;
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    assert_eq!((outcome.items, outcome.skipped_symlinks), (1, 0));
+    assert_eq!(mode_of(&single), 0o4750);
+    let entry = within(session.stat(single.clone())).await;
+    assert_eq!(entry.uid, Some(fs::metadata(&single).unwrap().uid()));
+    assert_eq!(entry.gid, Some(fs::metadata(&single).unwrap().gid()));
+
+    // Clear others write and set group write everywhere: folders keep execute.
+    let clear_others_write = ModeChange::new(0o022, 0o020);
+    let (root, target, outside) = permission_tree(&fixture, "everything");
+    let outcome = chmod_tree(
+        &session,
+        vec![root.clone(), root.join("sub"), root.join("folder-link")],
+        clear_others_write,
+        Scope::Everything,
+    )
+    .await;
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    assert_eq!(outcome.items, 4);
+    assert_eq!(
+        outcome.skipped_symlinks, 2,
+        "the selected link and the inner one"
+    );
+    for path in [root.clone(), root.join("sub"), root.join("sub/b.sh")] {
+        assert_eq!(mode_of(&path), 0o775, "{}", path.display());
+    }
+    assert_eq!(mode_of(&root.join("a.txt")), 0o664);
+    assert_eq!(
+        mode_of(&target),
+        0o646,
+        "the link target outside is unchanged"
+    );
+    assert_eq!(mode_of(&outside), 0o757);
+
+    // Files inside only: the selected folders keep their mode, a selected file changes.
+    let clear_others_read = ModeChange::new(0o004, 0);
+    let (root, target, _) = permission_tree(&fixture, "files");
+    let loose = fixture.path("files-loose.txt");
+    fs::write(&loose, "loose").unwrap();
+    set_mode(&loose, 0o644);
+    let outcome = chmod_tree(
+        &session,
+        vec![root.clone(), loose.clone()],
+        clear_others_read,
+        Scope::FilesInside,
+    )
+    .await;
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    assert_eq!(outcome.skipped_symlinks, 2);
+    assert_eq!(mode_of(&root), 0o757);
+    assert_eq!(mode_of(&root.join("sub")), 0o757);
+    assert_eq!(mode_of(&root.join("a.txt")), 0o642);
+    assert_eq!(mode_of(&root.join("sub/b.sh")), 0o753);
+    assert_eq!(mode_of(&loose), 0o640);
+    assert_eq!(mode_of(&target), 0o646);
+
+    // Folders inside only: the selected folder and the files keep their mode.
+    let (root, target, outside) = permission_tree(&fixture, "folders");
+    let outcome = chmod_tree(
+        &session,
+        vec![root.clone()],
+        clear_others_read,
+        Scope::FoldersInside,
+    )
+    .await;
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    assert_eq!(mode_of(&root), 0o757);
+    assert_eq!(mode_of(&root.join("sub")), 0o753);
+    assert_eq!(mode_of(&root.join("a.txt")), 0o646);
+    assert_eq!(mode_of(&root.join("sub/b.sh")), 0o757);
+    assert_eq!(mode_of(&target), 0o646);
+    assert_eq!(mode_of(&outside), 0o757);
+
+    // Folders lose read and execute after their contents, and a locked folder
+    // the change opens is changed before it is listed.
+    let (root, _, _) = permission_tree(&fixture, "lock");
+    let outcome = chmod_tree(
+        &session,
+        vec![root.clone()],
+        ModeChange::exact(0o600),
+        Scope::Everything,
+    )
+    .await;
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    assert_eq!(mode_of(&root), 0o600);
+    set_mode(&root, 0o700);
+    assert_eq!(mode_of(&root.join("sub")), 0o600);
+    set_mode(&root.join("sub"), 0o000);
+    let outcome = chmod_tree(
+        &session,
+        vec![root.clone()],
+        ModeChange::new(0o700, 0o700),
+        Scope::Everything,
+    )
+    .await;
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    assert_eq!(mode_of(&root.join("sub")), 0o700);
+    assert_eq!(mode_of(&root.join("sub/b.sh")), 0o700);
+
+    // Missing items are reported and the rest still changes.
+    let missing = fixture.path("missing.txt");
+    let outcome = chmod_tree(
+        &session,
+        vec![missing.clone(), single.clone()],
+        ModeChange::exact(0o640),
+        Scope::Selected,
+    )
+    .await;
+    assert_eq!(outcome.errors.len(), 1);
+    assert_eq!(outcome.errors[0].0, missing);
+    assert_eq!(mode_of(&single), 0o640);
+    disconnect(&session).await;
+}
+
+#[tokio::test]
+async fn cancelled_chmod_tree_stops_between_items() {
+    use permissions::{ModeChange, Scope};
+
+    let fixture = Fixture::start();
+    let client = client();
+    let session = trust_first(&client, fixture.spec("b.pub")).await;
+    let root = fixture.path("many");
+    let mut files = Vec::new();
+    for folder in 0..8 {
+        let folder = root.join(format!("folder {folder}"));
+        fs::create_dir_all(&folder).unwrap();
+        for file in 0..40 {
+            let file = folder.join(format!("{file}.txt"));
+            fs::write(&file, "x").unwrap();
+            set_mode(&file, 0o644);
+            files.push(file);
+        }
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    let signal = cancel.clone();
+    let seen = Arc::new(AtomicU64::new(0));
+    let progress = seen.clone();
+    let outcome = within(session.chmod_tree(
+        vec![root.clone()],
+        ModeChange::new(0o004, 0),
+        Scope::Everything,
+        cancel,
+        move |items| {
+            progress.store(items as u64, Relaxed);
+            signal.store(true, Relaxed);
+        },
+    ))
+    .await;
+    assert!(outcome.cancelled);
+    assert!(outcome.items > 0 && outcome.items < files.len());
+    assert_eq!(seen.load(Relaxed), outcome.items as u64);
+    let changed = files.iter().filter(|file| mode_of(file) == 0o640).count();
+    assert!(changed > 0 && changed < files.len(), "{changed}");
+    assert_eq!(mode_of(&root) & 0o004, 0o004, "the folder changes last");
+    // The session stays usable.
+    assert!(within(session.list_dir(root)).await.len() == 8);
+    disconnect(&session).await;
 }

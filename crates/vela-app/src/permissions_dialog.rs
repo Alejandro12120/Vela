@@ -172,17 +172,17 @@ impl PermissionsDialog {
         cx.notify();
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn draft(&self) -> &Draft {
         &self.draft
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn advanced(&self) -> bool {
         self.advanced
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn octal_input(&self) -> Entity<TextInput> {
         self.octal.clone()
     }

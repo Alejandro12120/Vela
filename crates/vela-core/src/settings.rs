@@ -297,7 +297,10 @@ mod tests {
         assert_eq!(actual.split_ratio, 0.15);
         assert_eq!(actual.left.widths.size, 240.);
         assert_eq!(actual.left.widths.modified, 122.);
-        assert_eq!(actual.left.widths.owner, 128., "older settings lack the key");
+        assert_eq!(
+            actual.left.widths.owner, 128.,
+            "older settings lack the key"
+        );
         for width in [0., 200., 400., 600., 1200.] {
             let ratio = actual.effective_ratio(width);
             assert!((0. ..=1.).contains(&ratio));

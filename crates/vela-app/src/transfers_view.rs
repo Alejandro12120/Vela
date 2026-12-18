@@ -550,7 +550,7 @@ impl Transfers {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn permissions(&self) -> Option<&Entity<PermissionsDialog>> {
         self.permissions.as_ref()
     }

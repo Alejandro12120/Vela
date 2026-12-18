@@ -980,6 +980,8 @@ mod tests {
                         mode: None,
                         uid: None,
                         gid: None,
+                        owner_name: None,
+                        group_name: None,
                     })
                     .collect(),
             )),
@@ -1012,6 +1014,8 @@ mod tests {
                     mode: None,
                     uid: None,
                     gid: None,
+                    owner_name: None,
+                    group_name: None,
                 }],
             )),
         );

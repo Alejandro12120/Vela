@@ -1246,6 +1246,8 @@ mod tests {
             mode: Some(0o640),
             uid: None,
             gid: None,
+            owner_name: None,
+            group_name: None,
         };
         let original = Stamp::remote(&entry).unwrap();
         entry.size = Some(13);

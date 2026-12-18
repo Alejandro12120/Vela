@@ -1661,12 +1661,17 @@ impl Render for Pane {
         let left = self.left_picker.is_some();
         let preferences = cx.global::<crate::file_layout::FileLayout>().pane(left);
         self.tree.set_sort(preferences.sort);
-        let mut columns = Columns::for_width(self.bounds.get().size.width, preferences.widths);
+        let mut columns = Columns::for_width(
+            self.bounds.get().size.width,
+            preferences.widths,
+            matches!(self.source, Source::Remote(_)),
+        );
         let layout = cx.global_mut::<crate::file_layout::FileLayout>();
-        if let Some([size, modified, permissions]) = layout.visible_columns(left) {
+        if let Some([size, modified, permissions, owner]) = layout.visible_columns(left) {
             columns.size = size;
             columns.modified = modified;
             columns.permissions = permissions;
+            columns.owner = owner;
         }
         let used = if columns.size {
             columns.widths.size + 8.
@@ -1680,9 +1685,18 @@ impl Render for Pane {
             columns.widths.permissions + 8.
         } else {
             0.
+        } + if columns.owner {
+            columns.widths.owner + 8.
+        } else {
+            0.
         };
         layout.columns[left as usize] = (
-            [columns.size, columns.modified, columns.permissions],
+            [
+                columns.size,
+                columns.modified,
+                columns.permissions,
+                columns.owner,
+            ],
             (f32::from(self.bounds.get().size.width) - 174. - used).max(0.),
         );
         let bounds = self.bounds.clone();
@@ -2030,6 +2044,8 @@ struct Columns {
     size: bool,
     modified: bool,
     permissions: bool,
+    /// Remote panes only; the first column to hide.
+    owner: bool,
     widths: ColumnWidths,
 }
 
@@ -2043,7 +2059,7 @@ struct RowStyle {
 }
 
 impl Columns {
-    fn for_width(width: Pixels, widths: ColumnWidths) -> Self {
+    fn for_width(width: Pixels, widths: ColumnWidths, remote: bool) -> Self {
         let widths = widths.clamped();
         // 16 px row padding, 38 px name inset and 120 px usable filename.
         let available = f32::from(width) - 16. - 38. - 120.;
@@ -2051,10 +2067,14 @@ impl Columns {
         let modified = size && available >= widths.size + widths.modified + 16.;
         let permissions =
             modified && available >= widths.size + widths.modified + widths.permissions + 24.;
+        let owner = remote
+            && permissions
+            && available >= widths.size + widths.modified + widths.permissions + widths.owner + 32.;
         Self {
             size,
             modified,
             permissions,
+            owner,
             widths,
         }
     }
@@ -2147,6 +2167,7 @@ impl Columns {
             .when(self.permissions, |r| {
                 r.child(cell(SortColumn::Permissions, "Permissions"))
             })
+            .when(self.owner, |r| r.child(cell(SortColumn::Owner, "Owner")))
     }
 
     fn metadata(
@@ -2174,6 +2195,8 @@ impl Columns {
                 self.mode_cell(child.permissions_text.clone())
                     .font_family(crate::theme::monospace())
             }),
+            self.owner
+                .then(|| self.owner_cell(child.owner_text.clone())),
         ]
         .into_iter()
         .flatten()
@@ -2204,6 +2227,14 @@ impl Columns {
             .truncate()
             .child(text.into())
     }
+
+    fn owner_cell(self, text: impl Into<gpui::SharedString>) -> Div {
+        div()
+            .w(px(self.widths.owner))
+            .flex_none()
+            .truncate()
+            .child(text.into())
+    }
 }
 
 #[cfg(test)]
@@ -2222,38 +2253,55 @@ mod column_tests {
     fn columns_hide_progressively_without_changing_saved_widths() {
         let widths = ColumnWidths::default();
         for (width, expected) in [
-            (200., (false, false, false)),
-            (250., (true, false, false)),
-            (400., (true, true, false)),
-            (500., (true, true, true)),
+            (200., (false, false, false, false)),
+            (250., (true, false, false, false)),
+            (400., (true, true, false, false)),
+            (500., (true, true, true, false)),
+            (600., (true, true, true, true)),
         ] {
-            let columns = Columns::for_width(px(width), widths);
+            let columns = Columns::for_width(px(width), widths, true);
             assert_eq!(
-                (columns.size, columns.modified, columns.permissions),
-                expected
+                (
+                    columns.size,
+                    columns.modified,
+                    columns.permissions,
+                    columns.owner
+                ),
+                expected,
+                "{width}"
             );
             assert_eq!(columns.widths, widths);
+            // Local panes never show Owner.
+            let local = Columns::for_width(px(width), widths, false);
+            assert_eq!(
+                (local.size, local.modified, local.permissions, local.owner),
+                (expected.0, expected.1, expected.2, false)
+            );
         }
         let wide = ColumnWidths {
             size: 200.,
             modified: 250.,
             permissions: 200.,
+            owner: 200.,
         };
-        let columns = Columns::for_width(px(500.), wide);
+        let columns = Columns::for_width(px(500.), wide, true);
         assert!(columns.size);
         assert!(!columns.modified);
         assert!(!columns.permissions);
+        assert!(!columns.owner);
         assert_eq!(columns.widths, wide);
-        for w in 180..1100 {
-            let c = Columns::for_width(px(w as f32), wide);
+        for w in 180..1300 {
+            let c = Columns::for_width(px(w as f32), wide, true);
             let metadata = if c.size { wide.size + 8. } else { 0. }
                 + if c.modified { wide.modified + 8. } else { 0. }
                 + if c.permissions {
                     wide.permissions + 8.
                 } else {
                     0.
-                };
+                }
+                + if c.owner { wide.owner + 8. } else { 0. };
             assert!(w as f32 - 54. - metadata >= 120.);
+            assert!(!c.owner || c.permissions, "Owner hides first");
         }
     }
 }

@@ -2716,6 +2716,16 @@ async fn chmod_tree_changes_only_the_changed_bits_in_each_scope() {
     let entry = within(session.stat(single.clone())).await;
     assert_eq!(entry.uid, Some(fs::metadata(&single).unwrap().uid()));
     assert_eq!(entry.gid, Some(fs::metadata(&single).unwrap().gid()));
+    // OpenSSH's longname names the owner in listings; stat has ids only.
+    let listed = within(session.list_dir(fixture.path(""))).await;
+    let listed = listed
+        .iter()
+        .find(|entry| entry.name == "single.txt")
+        .unwrap();
+    assert_eq!(listed.uid, entry.uid);
+    assert_eq!(listed.owner_name.as_deref(), Some(fixture.user.as_str()));
+    assert!(listed.group_name.is_some());
+    assert_eq!(entry.owner_name, None);
 
     // Clear others write and set group write everywhere: folders keep execute.
     let clear_others_write = ModeChange::new(0o022, 0o020);

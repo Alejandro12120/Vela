@@ -65,6 +65,8 @@ pub(crate) fn transfer_entries(
                     mode: None,
                     uid: None,
                     gid: None,
+                    owner_name: None,
+                    group_name: None,
                 },
             };
             visit(&entry)?;
@@ -104,6 +106,8 @@ fn metadata_entry(name: OsString, metadata: fs::Metadata) -> Entry {
         mode: crate::platform::mode(&metadata),
         uid,
         gid,
+        owner_name: None,
+        group_name: None,
     }
 }
 

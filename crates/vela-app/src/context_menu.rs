@@ -407,6 +407,8 @@ mod tests {
                     mode: None,
                     uid: None,
                     gid: None,
+                    owner_name: None,
+                    group_name: None,
                 };
                 RowState::Entry(prepare(path.parent().unwrap(), vec![entry]).remove(0))
             }

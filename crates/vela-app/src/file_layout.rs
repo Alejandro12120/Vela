@@ -11,7 +11,7 @@ use vela_core::settings::{ColumnWidths, FilePaneSettings, FilesSettings, SortCol
 pub struct FileLayout {
     pub settings: FilesSettings,
     pub commit: u64,
-    pub(crate) columns: [([bool; 3], f32); 2],
+    pub(crate) columns: [([bool; 4], f32); 2],
     pub(crate) drag: Option<Drag>,
 }
 impl Global for FileLayout {}
@@ -25,11 +25,11 @@ pub(crate) struct Drag {
     start: Pixels,
     initial: f32,
     bounds: Bounds<Pixels>,
-    columns: [bool; 3],
+    columns: [bool; 4],
     maximum: f32,
 }
 impl FileLayout {
-    pub fn visible_columns(&self, left: bool) -> Option<[bool; 3]> {
+    pub fn visible_columns(&self, left: bool) -> Option<[bool; 4]> {
         self.drag.as_ref().and_then(|d| match d.target {
             Target::Column(side, _) if side == left => Some(d.columns),
             _ => None,
@@ -64,6 +64,7 @@ impl FileLayout {
                     SortColumn::Size => widths.size = value,
                     SortColumn::Modified => widths.modified = value,
                     SortColumn::Permissions => widths.permissions = value,
+                    SortColumn::Owner => widths.owner = value,
                     SortColumn::Name => {}
                 }
             }
@@ -88,6 +89,7 @@ pub fn width(widths: ColumnWidths, column: SortColumn) -> f32 {
         SortColumn::Size => widths.size,
         SortColumn::Modified => widths.modified,
         SortColumn::Permissions => widths.permissions,
+        SortColumn::Owner => widths.owner,
         SortColumn::Name => 0.,
     }
 }
@@ -152,7 +154,7 @@ pub fn handle(
                     bounds: bounds.get(),
                     columns: match target {
                         Target::Column(left, _) => layout.columns[left as usize].0,
-                        _ => [false; 3],
+                        _ => [false; 4],
                     },
                     maximum: match target {
                         Target::Column(left, _) => {
@@ -254,18 +256,24 @@ mod tests {
                 start: px(100.),
                 initial: 65.,
                 bounds: Bounds::default(),
-                columns: [true, true, false],
+                columns: [true, true, false, false],
                 maximum: 85.,
             }),
             ..Default::default()
         };
         layout.move_to(px(-100.));
         assert_eq!(layout.settings.left.widths.size, 85.);
-        assert_eq!(layout.visible_columns(true), Some([true, true, false]));
+        assert_eq!(
+            layout.visible_columns(true),
+            Some([true, true, false, false])
+        );
         assert_eq!(layout.visible_columns(false), None);
         layout.move_to(px(200.));
         assert_eq!(layout.settings.left.widths.size, 48.);
-        assert_eq!(layout.visible_columns(true), Some([true, true, false]));
+        assert_eq!(
+            layout.visible_columns(true),
+            Some([true, true, false, false])
+        );
         layout.drag = None;
         assert_eq!(layout.visible_columns(true), None);
     }
@@ -274,7 +282,7 @@ mod tests {
     fn resizing_and_resetting_never_clicks_the_header(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let mut layout = FileLayout::default();
-            layout.columns[1] = ([true; 3], 40.);
+            layout.columns[1] = ([true; 4], 40.);
             cx.set_global(layout);
         });
         let (view, cx) = cx.add_window_view(|_, _| Harness {
@@ -320,7 +328,7 @@ mod tests {
     fn split_drag_clamps_and_double_click_resets(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let mut layout = FileLayout::default();
-            layout.columns[1] = ([true; 3], 40.);
+            layout.columns[1] = ([true; 4], 40.);
             cx.set_global(layout);
         });
         let (_, cx) = cx.add_window_view(|_, _| Harness {

@@ -26,6 +26,8 @@ pub struct ChildNode {
     pub display_name: SharedString,
     pub size_text: SharedString,
     pub permissions_text: SharedString,
+    /// `owner:group`, prepared for remote listings only.
+    pub owner_text: SharedString,
     pub is_text: bool,
     pub mtime_parts: Option<Modified>,
 }
@@ -524,6 +526,8 @@ fn prepare_for(path: &Path, entries: Vec<Entry>, remote: bool) -> Vec<Child> {
     let mut children = Vec::with_capacity(entries.len());
     let mut scratch = PathBuf::new();
     let mut modified = None;
+    // Most entries share an owner, so they share one label.
+    let mut owner: Option<(OwnerKey, SharedString)> = None;
     for entry in entries {
         let bytes = entry.name.as_encoded_bytes();
         #[cfg(unix)]
@@ -568,12 +572,71 @@ fn prepare_for(path: &Path, entries: Vec<Entry>, remote: bool) -> Vec<Child> {
             display_name: SharedString::new(entry.name.to_string_lossy()),
             size_text: file_metadata::size_shared(&entry),
             permissions_text: file_metadata::permissions_shared(&entry),
+            owner_text: if remote {
+                let key = OwnerKey::of(&entry);
+                match &owner {
+                    Some((last, text)) if *last == key => text.clone(),
+                    _ => {
+                        let text = file_metadata::owner_shared(&entry);
+                        owner = Some((key, text.clone()));
+                        text
+                    }
+                }
+            } else {
+                SharedString::new_static("—")
+            },
             is_text: vela_core::local::has_text_extension(Path::new(&entry.name)),
             mtime_parts,
             entry,
         }));
     }
     children
+}
+
+#[derive(PartialEq)]
+struct OwnerKey(Option<u32>, Option<u32>, Option<Arc<str>>, Option<Arc<str>>);
+
+impl OwnerKey {
+    fn of(entry: &Entry) -> Self {
+        Self(
+            entry.uid,
+            entry.gid,
+            entry.owner_name.clone(),
+            entry.group_name.clone(),
+        )
+    }
+}
+
+/// Owner, then group. Each half orders numeric-only ids first, by id, then
+/// names in natural order, which keeps the order total. Entries with no owner
+/// or group are missing metadata and order like other columns.
+fn owner_order(a: &Entry, b: &Entry) -> Ordering {
+    fn part(a: (Option<&str>, Option<u32>), b: (Option<&str>, Option<u32>)) -> Ordering {
+        match (a.0, b.0) {
+            (Some(x), Some(y)) => natural_cmp(x.as_bytes(), y.as_bytes()).then_with(|| x.cmp(y)),
+            (None, None) => a.1.cmp(&b.1),
+            (None, Some(_)) => Ordering::Less,
+            (Some(_), None) => Ordering::Greater,
+        }
+    }
+    let known = |entry: &Entry| {
+        entry.owner_name.is_some()
+            || entry.uid.is_some()
+            || entry.group_name.is_some()
+            || entry.gid.is_some()
+    };
+    known(a).cmp(&known(b)).then_with(|| {
+        part(
+            (a.owner_name.as_deref(), a.uid),
+            (b.owner_name.as_deref(), b.uid),
+        )
+        .then_with(|| {
+            part(
+                (a.group_name.as_deref(), a.gid),
+                (b.group_name.as_deref(), b.gid),
+            )
+        })
+    })
 }
 
 fn sort_children(children: &mut [Child], sort: FileSort) {
@@ -602,6 +665,7 @@ fn sort_children(children: &mut [Child], sort: FileSort) {
                         .mode
                         .map(|m| m & 0o7777)
                         .cmp(&b.entry.mode.map(|m| m & 0o7777)),
+                    SortColumn::Owner => owner_order(&a.entry, &b.entry),
                 };
                 let order = if sort.descending {
                     order.reverse()
@@ -698,6 +762,8 @@ mod tests {
             mode: None,
             uid: None,
             gid: None,
+            owner_name: None,
+            group_name: None,
         }
     }
 
@@ -718,6 +784,69 @@ mod tests {
         tree
     }
 
+    #[test]
+    fn owner_sorts_by_name_then_id_with_missing_first() {
+        let owned = |name: &str, owner: Option<&str>, uid: Option<u32>, group: Option<&str>| {
+            let mut entry = entry(name, File);
+            entry.owner_name = owner.map(Arc::from);
+            entry.uid = uid;
+            entry.group_name = group.map(Arc::from);
+            entry.gid = uid;
+            entry
+        };
+        let mut tree = tree(vec![
+            owned("e", Some("bob"), Some(1001), Some("staff")),
+            owned("d", Some("alice"), Some(1000), Some("wheel")),
+            owned("c", Some("alice"), Some(1000), Some("staff")),
+            owned("b", None, Some(33), None),
+            owned("a", None, None, None),
+            owned("f", Some("user10"), Some(1010), Some("staff")),
+            owned("g", Some("user9"), Some(1009), Some("staff")),
+            owned("h", None, Some(0), None),
+        ]);
+        tree.set_sort(FileSort {
+            column: SortColumn::Owner,
+            descending: false,
+        });
+        let ascending: Vec<_> = names(&tree).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(ascending, ["a", "h", "b", "c", "d", "e", "g", "f"]);
+        tree.set_sort(FileSort {
+            column: SortColumn::Owner,
+            descending: true,
+        });
+        let descending: Vec<_> = names(&tree).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(descending, ["f", "g", "e", "d", "c", "b", "h", "a"]);
+    }
+
+    #[test]
+    fn remote_listings_share_owner_labels() {
+        let mut first = entry("a", File);
+        first.owner_name = Some("alice".into());
+        first.group_name = Some("staff".into());
+        let mut second = entry("b", File);
+        second.owner_name = first.owner_name.clone();
+        second.group_name = first.group_name.clone();
+        let mut numeric = entry("c", File);
+        numeric.uid = Some(1000);
+        numeric.gid = Some(100);
+        let children = prepare_remote(
+            Path::new("/srv"),
+            vec![first, second, numeric, entry("d", File)],
+        );
+        assert_eq!(children[0].owner_text, "alice:staff");
+        assert_eq!(children[1].owner_text, "alice:staff");
+        assert_eq!(children[2].owner_text, "1000:100");
+        assert_eq!(children[3].owner_text, "—");
+        let local = prepare(Path::new("/srv"), vec![numeric_entry()]);
+        assert_eq!(local[0].owner_text, "—", "local panes have no Owner column");
+
+        fn numeric_entry() -> Entry {
+            let mut entry = entry("n", File);
+            entry.uid = Some(1);
+            entry
+        }
+    }
+
     fn names(tree: &Tree) -> Vec<(&str, usize)> {
         tree.rows
             .iter()
@@ -732,6 +861,7 @@ mod tests {
             SortColumn::Size,
             SortColumn::Modified,
             SortColumn::Permissions,
+            SortColumn::Owner,
         ] {
             for descending in [false, true] {
                 let entries = || {
@@ -739,10 +869,12 @@ mod tests {
                     low.size = Some(2);
                     low.mtime = Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(2));
                     low.mode = Some(0o100600);
+                    low.owner_name = Some("alice".into());
                     let mut high = entry("a10", File);
                     high.size = Some(10);
                     high.mtime = Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(10));
                     high.mode = Some(0o100755);
+                    high.owner_name = Some("bob".into());
                     vec![high, entry("z", Directory), low, entry("b", Directory)]
                 };
                 let mut tree = tree(entries());
@@ -836,9 +968,11 @@ mod tests {
             SortColumn::Size,
             SortColumn::Modified,
             SortColumn::Permissions,
+            SortColumn::Owner,
         ] {
             for descending in [false, true] {
                 let mut known = entry("known", File);
+                known.uid = Some(0);
                 known.size = Some(0);
                 known.mtime = Some(std::time::UNIX_EPOCH);
                 known.mode = Some(0o100000);

@@ -2,13 +2,17 @@
 
 Drag the divider between file panes to resize them. Double-click it to restore an equal split. Each pane keeps at least 200 logical pixels when the window has room; smaller workspaces divide evenly. The saved ratio is retained when the window temporarily narrows.
 
-Click Name, Size, Modified or Permissions to sort a pane. Clicking its active header reverses the order; the chevron shows the direction. Directories, including resolved directory symlinks, always precede files. Metadata ties use natural, case-insensitive names, then exact filesystem names. Missing metadata precedes known values in ascending order and follows them in descending order. Permissions compare permission/special bits, excluding the file-type bits.
+Click Name, Size, Modified, Permissions or Owner to sort a pane. Clicking its active header reverses the order; the chevron shows the direction. Directories, including resolved directory symlinks, always precede files. Metadata ties use natural, case-insensitive names, then exact filesystem names. Missing metadata precedes known values in ascending order and follows them in descending order. Permissions compare permission/special bits, excluding the file-type bits. Owner compares the owner, then the group: numeric-only ids first, by id, then names in natural order; an item with neither an owner nor a group counts as missing metadata.
 
-Drag the left edge of a metadata header to resize its column: dragging left widens it, and dragging right narrows it. Double-click that handle to reset the column. Name fills the remaining space. Permissions, Modified and Size hide in that order as space runs out, preserving their saved widths. Name reserves 120 pixels of filename space plus its icon/indent area. Deeply nested names still truncate normally. During a column drag, visible columns stay fixed and growth stops when Name reaches its reserved space. A release without a width change does not save preferences.
+Drag the left edge of a metadata header to resize its column: dragging left widens it, and dragging right narrows it. Double-click that handle to reset the column. Name fills the remaining space. Owner, Permissions, Modified and Size hide in that order as space runs out, preserving their saved widths. Name reserves 120 pixels of filename space plus its icon/indent area. Deeply nested names still truncate normally. During a column drag, visible columns stay fixed and growth stops when Name reaches its reserved space. A release without a width change does not save preferences.
 
-`settings.toml` stores these preferences under `[files]` (`split_ratio`, default `0.5`), `[files.left]` and `[files.right]`. Each pane has a `sort` table (`column`, default `"name"`; `descending`, default `false`) and a `widths` table (`size = 65`, `modified = 122`, `permissions = 79`). Widths use logical pixels. Allowed ranges are 48–240, 80–300 and 72–240 respectively; the saved split ratio is limited to 0.15–0.85. Non-finite values fall back to defaults. Existing settings without these tables retain defaults.
+`settings.toml` stores these preferences under `[files]` (`split_ratio`, default `0.5`), `[files.left]` and `[files.right]`. Each pane has a `sort` table (`column`, default `"name"`; also `"size"`, `"modified"`, `"permissions"` and `"owner"`; `descending`, default `false`) and a `widths` table (`size = 65`, `modified = 122`, `permissions = 79`, `owner = 96`). Widths use logical pixels. Allowed ranges are 48–240, 80–300, 72–240 and 64–240 respectively; the saved split ratio is limited to 0.15–0.85. Non-finite values fall back to defaults. Existing settings without these tables or keys retain defaults.
 
 Preferences belong to the left/right positions across server views. Changes save after a header click, handle double-click or pointer release. Sorting cached roots and subdirectories does not contact the server. Incoming listings use the current sort, including when a request completes after a header click. Sort comparisons use raw metadata and prepared name keys, with in-place unstable sorting and deterministic name ties.
+
+## Owner column
+
+Remote panes show an Owner column as `owner:group`; local panes do not have it. OpenSSH servers name the owner and group in the `ls -l` style "longname" of each directory listing entry, and Vela reads the names from it. When the longname gives numeric ids, has another layout, or its size disagrees with the entry's attributes, the column shows the numeric `uid:gid` from the SFTP attributes instead, with `?` for a missing half and "—" when both are missing. Single-item lookups (stat) carry ids only, so names come from listings.
 
 ## Selection
 
@@ -25,3 +29,26 @@ Ctrl+X (Cmd+X on macOS) in a file list marks the selected items as cut. Their ic
 A cut moves only within one filesystem: the same server connection, in any pane or view that shows it, or this computer's local panes. Pasting on another server or across Local and Remote leaves the files untouched, keeps the cut and shows "Cut files can only be moved within the same server" (or "within this computer"); use Copy for those. Pasting into the folder the items already sit in clears the cut without moving anything, and pasting a folder into itself or one of its folders is refused with a notice, as a drag would be.
 
 Cut puts the paths on the system clipboard as plain text only, so other apps never receive the files and cannot move or delete them. Whichever of Cut and Copy happened last wins: a later Copy in Vela (Ctrl/Cmd+C or F4) or any copy in another app clears the cut, and paste then behaves as before. Escape in a file list, disconnecting the server, or a refresh showing that the items are gone also clears it. Ctrl/Cmd+X in the path bar or a rename field still cuts text.
+
+## Permissions
+
+Right-click a selection in a remote pane and choose **Permissions…** to change its mode. Local panes do not offer it. The item is disabled when the selection holds only symbolic links. Chmod is plain SFTP, so every remote session supports it, including sessions opened over a caller-provided stream.
+
+The dialog shows the item name, or "<n> items" for a multi-selection, and a grid of Read, Write and Execute for Owner, Group and Others. The octal field (`755`, or four digits such as `2775`) and the checkboxes follow each other; anything other than 3 or 4 digits from 0 to 7 shows an inline error and disables Apply. A symbolic preview such as `rwxr-xr-x` uses `s`/`S` for setuid and setgid and `t`/`T` for sticky, lowercase when the execute bit beneath is set. Owner and group are read-only, because changing ownership needs root: the name and id, such as "alejandro (1000)", when the listing named them, otherwise the numeric id. A selection with different owners or groups shows "Mixed".
+
+In a multi-selection each bit is set, clear or mixed. A mixed checkbox shows a dash and the octal field stays empty with the placeholder "Mixed". Clicking a mixed bit sets it, again clears it, and a third click returns it to mixed. Apply changes only the bits the user changed: for each item, `new = (old & !changed) | (chosen & changed)`, so every untouched bit keeps that item's own value. A bit clicked back to its initial value counts as unchanged. Typing a valid octal value makes every bit explicit, including the special bits, which a 3-digit value clears. Apply stays disabled until something changes.
+
+**Advanced** holds setuid, setgid and the sticky bit, each with a short explanation and a caution about setuid and setgid on programs. It opens by itself when a selected item already has a special bit.
+
+When the selection contains a folder, **Apply to** chooses how far the change reaches:
+
+- **Selected items only** (default).
+- **Selected items and everything inside**.
+- **Files inside only**: files inside the selected folders change; the selected folders and the folders inside keep their mode.
+- **Folders inside only**: folders inside the selected folders change; the selected folders themselves and every file keep their mode.
+
+Selected files always change. Recursion uses the same changed-bits rule, so clearing Others → Write recursively never removes Execute from folders. Folders change after their contents, so removing read or execute from folders does not stop the walk; a folder that cannot be listed is changed first when the change applies to it, then listed again.
+
+Symbolic links are never changed or followed, since SFTP SETSTAT changes a link's target. Selected links and links found inside are skipped; the footer counts selected links, and a notice reports how many were skipped in total.
+
+Apply runs on the session's worker. During a long run the button counts the items examined, and Cancel (or Esc) stops between items. Failures, such as "Operation not permitted" on items owned by someone else, do not stop the run; they appear afterwards in the transfer strip's error banner with one `path · error` line per item (the first 20, then "…and N more"). A stopped run and skipped links are reported as a short notice. Affected listings refresh, so the Permissions column shows the new modes. Esc or a click on the backdrop closes the dialog without applying; Enter applies when Apply is available. The dialog has no keyboard shortcut.

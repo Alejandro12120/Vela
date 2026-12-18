@@ -67,7 +67,7 @@ impl Default for ColumnWidths {
             size: 65.,
             modified: 122.,
             permissions: 79.,
-            owner: 96.,
+            owner: 128.,
         }
     }
 }
@@ -86,7 +86,7 @@ impl ColumnWidths {
             size: bounded(self.size, 65., 48., 240.),
             modified: bounded(self.modified, 122., 80., 300.),
             permissions: bounded(self.permissions, 79., 72., 240.),
-            owner: bounded(self.owner, 96., 64., 240.),
+            owner: bounded(self.owner, 128., 64., 240.),
         }
     }
 }
@@ -297,7 +297,7 @@ mod tests {
         assert_eq!(actual.split_ratio, 0.15);
         assert_eq!(actual.left.widths.size, 240.);
         assert_eq!(actual.left.widths.modified, 122.);
-        assert_eq!(actual.left.widths.owner, 96., "older settings lack the key");
+        assert_eq!(actual.left.widths.owner, 128., "older settings lack the key");
         for width in [0., 200., 400., 600., 1200.] {
             let ratio = actual.effective_ratio(width);
             assert!((0. ..=1.).contains(&ratio));

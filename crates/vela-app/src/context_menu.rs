@@ -21,6 +21,7 @@ pub enum Action {
     Run,
     RunInExternalTerminal,
     OpenTerminalHere,
+    Permissions,
     Delete,
     Copy,
     Refresh,
@@ -93,6 +94,15 @@ pub struct Menu {
     pub last: FocusHandle,
 }
 
+/// Whether "Permissions…" is offered: remote panes only, disabled when the
+/// selection holds nothing but symbolic links, which are never changed.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum PermissionsItem {
+    Hidden,
+    Disabled,
+    Enabled,
+}
+
 /// Whether the pane can open an integrated terminal: remote panes only, since
 /// terminal tabs are SSH sessions.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -106,6 +116,7 @@ fn actions(
     selected: usize,
     run: RunState,
     terminal: TerminalHere,
+    permissions: PermissionsItem,
     copy_icon: IconName,
     external: Option<&crate::external_terminal::Installed>,
 ) -> Vec<Item> {
@@ -159,6 +170,15 @@ fn actions(
             true,
         ));
     }
+    if permissions != PermissionsItem::Hidden {
+        actions.push(Item::new(
+            Action::Permissions,
+            IconName::Lock,
+            "Permissions…",
+            "",
+            on_row && permissions == PermissionsItem::Enabled,
+        ));
+    }
     actions.extend([
         Item::new(
             Action::Delete,
@@ -187,11 +207,13 @@ fn actions(
 }
 
 impl Menu {
+    #[allow(clippy::too_many_arguments)]
     pub fn render(
         &self,
         selected: usize,
         run: RunState,
         terminal: TerminalHere,
+        permissions: PermissionsItem,
         copy_icon: IconName,
         theme: Theme,
         cx: &Context<Pane>,
@@ -201,6 +223,7 @@ impl Menu {
             selected,
             run,
             terminal,
+            permissions,
             copy_icon,
             crate::external_terminal::ExternalTerminals::selected(cx),
         );
@@ -368,10 +391,81 @@ mod tests {
     use crate::tree::{RowState, prepare};
 
     fn labels(terminal: TerminalHere, run: RunState) -> Vec<String> {
-        actions(true, 1, run, terminal, IconName::Copy, None)
-            .into_iter()
-            .map(|item| item.label.to_string())
-            .collect()
+        actions(
+            true,
+            1,
+            run,
+            terminal,
+            PermissionsItem::Hidden,
+            IconName::Copy,
+            None,
+        )
+        .into_iter()
+        .map(|item| item.label.to_string())
+        .collect()
+    }
+
+    fn permissions_item(on_row: bool, item: PermissionsItem) -> Option<(usize, bool)> {
+        actions(
+            on_row,
+            1,
+            RunState::Hidden,
+            TerminalHere::Shown,
+            item,
+            IconName::Copy,
+            None,
+        )
+        .iter()
+        .position(|item| matches!(item.action, Action::Permissions))
+        .map(|index| (index, actions_enabled(on_row, item, index)))
+    }
+
+    fn actions_enabled(on_row: bool, item: PermissionsItem, index: usize) -> bool {
+        actions(
+            on_row,
+            1,
+            RunState::Hidden,
+            TerminalHere::Shown,
+            item,
+            IconName::Copy,
+            None,
+        )[index]
+            .enabled
+    }
+
+    #[test]
+    fn permissions_sit_before_delete_and_need_a_changeable_row() {
+        let labels: Vec<_> = actions(
+            true,
+            1,
+            RunState::Hidden,
+            TerminalHere::Shown,
+            PermissionsItem::Enabled,
+            IconName::Copy,
+            None,
+        )
+        .into_iter()
+        .map(|item| item.label.to_string())
+        .collect();
+        let at = labels
+            .iter()
+            .position(|label| label == "Permissions…")
+            .unwrap();
+        assert_eq!(labels[at - 1], "Open Terminal Here");
+        assert_eq!(labels[at + 1], "Delete…");
+        assert!(matches!(
+            permissions_item(true, PermissionsItem::Enabled),
+            Some((_, true))
+        ));
+        assert!(matches!(
+            permissions_item(true, PermissionsItem::Disabled),
+            Some((_, false))
+        ));
+        assert!(matches!(
+            permissions_item(false, PermissionsItem::Enabled),
+            Some((_, false))
+        ));
+        assert_eq!(permissions_item(true, PermissionsItem::Hidden), None);
     }
 
     #[test]

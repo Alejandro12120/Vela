@@ -14,7 +14,7 @@ use super::*;
 use crate::transfers_view::Transfers;
 use crate::{components::text_input, pane::bind_keys, tree::Selection};
 
-fn pane(source: Source, root: &Path, cx: &mut Context<Pane>) -> Pane {
+pub(crate) fn pane(source: Source, root: &Path, cx: &mut Context<Pane>) -> Pane {
     Pane::new(
         source,
         root.to_owned(),
@@ -26,7 +26,7 @@ fn pane(source: Source, root: &Path, cx: &mut Context<Pane>) -> Pane {
     )
 }
 
-fn bind(cx: &mut TestAppContext) {
+pub(crate) fn bind(cx: &mut TestAppContext) {
     cx.update(|cx| {
         text_input::bind_keys(cx);
         bind_keys(cx);
@@ -53,14 +53,14 @@ fn open_local<'a>(
 /// An SFTP session served by the system `sftp-server` over a socket pair.
 /// It exercises the same SFTP path as a remote server without sshd.
 #[cfg(unix)]
-struct SftpServer {
-    session: vela_core::Session,
+pub(crate) struct SftpServer {
+    pub(crate) session: vela_core::Session,
     child: std::process::Child,
 }
 
 #[cfg(unix)]
 impl SftpServer {
-    fn start() -> Option<Self> {
+    pub(crate) fn start() -> Option<Self> {
         use std::{os::fd::OwnedFd, process::Stdio};
         let Some(program) = [
             "/usr/lib/ssh/sftp-server",
@@ -108,16 +108,16 @@ impl Drop for SftpServer {
 }
 
 #[cfg(unix)]
-struct Pair<'a> {
-    left: Entity<Pane>,
-    right: Entity<Pane>,
-    transfers: Entity<Transfers>,
-    cx: &'a mut VisualTestContext,
+pub(crate) struct Pair<'a> {
+    pub(crate) left: Entity<Pane>,
+    pub(crate) right: Entity<Pane>,
+    pub(crate) transfers: Entity<Transfers>,
+    pub(crate) cx: &'a mut VisualTestContext,
 }
 
 /// Two wired panes, as in a server view. The left one is rendered and takes keys.
 #[cfg(unix)]
-fn open_pair<'a>(
+pub(crate) fn open_pair<'a>(
     (left_source, left_root): (Source, &Path),
     (right_source, right_root): (Source, &Path),
     server: &SftpServer,
@@ -158,7 +158,10 @@ fn open_pair<'a>(
 
 /// Waits for work on the session's worker thread to reach the panes.
 #[cfg(unix)]
-fn wait_until(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
+pub(crate) fn wait_until(
+    cx: &mut VisualTestContext,
+    mut done: impl FnMut(&mut VisualTestContext) -> bool,
+) {
     for _ in 0..500 {
         cx.run_until_parked();
         if done(cx) {
@@ -169,7 +172,7 @@ fn wait_until(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestCo
     panic!("timed out");
 }
 
-fn select(pane: &Entity<Pane>, name: &str, cx: &mut VisualTestContext) {
+pub(crate) fn select(pane: &Entity<Pane>, name: &str, cx: &mut VisualTestContext) {
     pane.update_in(cx, |pane, window, cx| {
         let index = pane
             .tree
@@ -394,7 +397,9 @@ async fn paste_moves_local_files_and_rejects_a_folder_into_itself(cx: &mut TestA
     assert!(local.join("dir/a.txt").exists());
     assert_eq!(cut_paths(cx), Some(vec![local.join("dir")]));
     assert_eq!(
-        transfers.read_with(cx, |queue, _| queue.notice()),
+        transfers
+            .read_with(cx, |queue, _| queue.notice().map(str::to_owned))
+            .as_deref(),
         Some("A folder can't be moved into itself")
     );
 }
@@ -430,7 +435,9 @@ async fn paste_on_another_filesystem_keeps_the_originals(cx: &mut TestAppContext
     assert!(local.join("a.txt").exists() && !remote.join("a.txt").exists());
     assert_eq!(cut_paths(cx), Some(vec![local.join("a.txt")]));
     assert_eq!(
-        transfers.read_with(cx, |queue, _| queue.notice()),
+        transfers
+            .read_with(cx, |queue, _| queue.notice().map(str::to_owned))
+            .as_deref(),
         Some("Cut files can only be moved within this computer. Use Copy to copy them here.")
     );
 }

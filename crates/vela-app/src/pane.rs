@@ -1987,6 +1987,7 @@ impl Render for Pane {
                     selected,
                     self.run_state(),
                     self.terminal_here(),
+                    self.permissions_item(),
                     self.copy_icon(),
                     theme,
                     cx,
@@ -2244,6 +2245,10 @@ mod keyboard_tests;
 #[cfg(test)]
 #[path = "pane_perf_tests.rs"]
 mod perf_tests;
+
+#[cfg(all(test, unix))]
+#[path = "pane_permissions_tests.rs"]
+mod permissions_tests;
 
 #[cfg(test)]
 mod column_tests {

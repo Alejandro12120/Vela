@@ -60,6 +60,7 @@ pub enum IconName {
     RotateCcw,
     RefreshCw,
     CircleArrowDown,
+    Minus,
 }
 
 impl IconName {
@@ -118,6 +119,7 @@ impl IconName {
         IconName::RotateCcw,
         IconName::RefreshCw,
         IconName::CircleArrowDown,
+        IconName::Minus,
     ];
 
     pub fn path(self) -> &'static str {
@@ -175,6 +177,7 @@ impl IconName {
             Self::RotateCcw => "icons/rotate-ccw.svg",
             Self::RefreshCw => "icons/refresh-cw.svg",
             Self::CircleArrowDown => "icons/circle-arrow-down.svg",
+            Self::Minus => "icons/minus.svg",
         }
     }
 }
@@ -334,6 +337,10 @@ const ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/key-round.svg"),
     ),
     ("icons/lock.svg", include_bytes!("../assets/icons/lock.svg")),
+    (
+        "icons/minus.svg",
+        include_bytes!("../assets/icons/minus.svg"),
+    ),
     ("icons/plug.svg", include_bytes!("../assets/icons/plug.svg")),
     (
         "icons/unplug.svg",

@@ -41,6 +41,8 @@ pub enum SortColumn {
     Size,
     Modified,
     Permissions,
+    /// Remote panes only.
+    Owner,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -56,6 +58,7 @@ pub struct ColumnWidths {
     pub size: f32,
     pub modified: f32,
     pub permissions: f32,
+    pub owner: f32,
 }
 
 impl Default for ColumnWidths {
@@ -64,6 +67,7 @@ impl Default for ColumnWidths {
             size: 65.,
             modified: 122.,
             permissions: 79.,
+            owner: 128.,
         }
     }
 }
@@ -82,6 +86,7 @@ impl ColumnWidths {
             size: bounded(self.size, 65., 48., 240.),
             modified: bounded(self.modified, 122., 80., 300.),
             permissions: bounded(self.permissions, 79., 72., 240.),
+            owner: bounded(self.owner, 128., 64., 240.),
         }
     }
 }
@@ -257,7 +262,13 @@ mod tests {
         };
         settings.files.right.widths.modified = 170.;
         settings.files.right.sort.column = SortColumn::Permissions;
+        settings.files.right.widths.owner = 140.;
         settings.save(dir.path()).unwrap();
+        assert!(
+            fs::read_to_string(dir.path().join("settings.toml"))
+                .unwrap()
+                .contains("owner = 140")
+        );
         assert_eq!(Settings::load(dir.path()).unwrap(), settings);
         for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -10., 0., 1000.] {
             settings.files.split_ratio = value;
@@ -265,6 +276,7 @@ mod tests {
                 size: value,
                 modified: value,
                 permissions: value,
+                owner: value,
             };
             settings.files.right.widths = settings.files.left.widths;
             settings.save(dir.path()).unwrap();
@@ -273,6 +285,7 @@ mod tests {
             assert!((48. ..=240.).contains(&actual.left.widths.size));
             assert!((80. ..=300.).contains(&actual.left.widths.modified));
             assert!((72. ..=240.).contains(&actual.left.widths.permissions));
+            assert!((64. ..=240.).contains(&actual.left.widths.owner));
             assert_eq!(actual.left.widths, actual.right.widths);
         }
         fs::write(
@@ -284,6 +297,10 @@ mod tests {
         assert_eq!(actual.split_ratio, 0.15);
         assert_eq!(actual.left.widths.size, 240.);
         assert_eq!(actual.left.widths.modified, 122.);
+        assert_eq!(
+            actual.left.widths.owner, 128.,
+            "older settings lack the key"
+        );
         for width in [0., 200., 400., 600., 1200.] {
             let ratio = actual.effective_ratio(width);
             assert!((0. ..=1.).contains(&ratio));
@@ -299,6 +316,7 @@ mod tests {
             SortColumn::Size,
             SortColumn::Modified,
             SortColumn::Permissions,
+            SortColumn::Owner,
         ] {
             for descending in [false, true] {
                 settings.files = FilesSettings::default();

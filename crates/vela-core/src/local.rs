@@ -63,6 +63,10 @@ pub(crate) fn transfer_entries(
                     size: None,
                     mtime: None,
                     mode: None,
+                    uid: None,
+                    gid: None,
+                    owner_name: None,
+                    group_name: None,
                 },
             };
             visit(&entry)?;
@@ -92,6 +96,7 @@ fn entry<P: AsRef<Path>>(
 }
 
 fn metadata_entry(name: OsString, metadata: fs::Metadata) -> Entry {
+    let (uid, gid) = crate::platform::owner(&metadata);
     Entry {
         name,
         kind: entry_kind(metadata.file_type()),
@@ -99,6 +104,10 @@ fn metadata_entry(name: OsString, metadata: fs::Metadata) -> Entry {
         size: Some(metadata.len()),
         mtime: metadata.modified().ok(),
         mode: crate::platform::mode(&metadata),
+        uid,
+        gid,
+        owner_name: None,
+        group_name: None,
     }
 }
 

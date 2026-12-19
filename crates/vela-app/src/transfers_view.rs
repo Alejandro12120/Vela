@@ -27,6 +27,7 @@ use crate::{
     icons::{IconName, icon},
     move_paths,
     pane::{Pane, Source, finder::Purpose},
+    permissions_dialog::PermissionsDialog,
     theme::Theme,
 };
 
@@ -182,7 +183,8 @@ pub struct Transfers {
     last: FocusHandle,
     previous: Option<FocusHandle>,
     error: Option<String>,
-    finder_notice: Option<(Instant, &'static str)>,
+    finder_notice: Option<(Instant, gpui::SharedString)>,
+    permissions: Option<Entity<PermissionsDialog>>,
 }
 
 impl Transfers {
@@ -204,6 +206,7 @@ impl Transfers {
             previous: None,
             error: None,
             finder_notice: None,
+            permissions: None,
         }
     }
 
@@ -469,13 +472,20 @@ impl Transfers {
     }
 
     #[cfg(all(test, unix))]
-    pub fn notice(&self) -> Option<&'static str> {
-        self.finder_notice.map(|(_, notice)| notice)
+    pub fn notice(&self) -> Option<&str> {
+        self.finder_notice
+            .as_ref()
+            .map(|(_, notice)| notice.as_ref())
     }
 
-    pub fn finder_notice(&mut self, notice: &'static str, window: &Window, cx: &mut Context<Self>) {
+    pub fn finder_notice(
+        &mut self,
+        notice: impl Into<gpui::SharedString>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let shown = Instant::now();
-        self.finder_notice = Some((shown, notice));
+        self.finder_notice = Some((shown, notice.into()));
         cx.notify();
         let timer = cx.background_executor().timer(Duration::from_secs(5));
         cx.spawn_in(window, async move |this, cx| {
@@ -483,7 +493,8 @@ impl Transfers {
             let _ = this.update(cx, |this, cx| {
                 if this
                     .finder_notice
-                    .is_some_and(|(timestamp, _)| timestamp == shown)
+                    .as_ref()
+                    .is_some_and(|(timestamp, _)| *timestamp == shown)
                 {
                     this.finder_notice = None;
                     cx.notify();
@@ -511,6 +522,53 @@ impl Transfers {
             self.dialog_revision += 1;
             cx.notify();
         }
+    }
+
+    /// Opens the Permissions dialog unless another dialog is showing.
+    pub fn open_permissions(
+        &mut self,
+        target: crate::permissions_dialog::Target,
+        pane: WeakEntity<Pane>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<PermissionsDialog>> {
+        if self.permissions.is_some() || self.deletion.is_some() || !self.conflicts.is_empty() {
+            return None;
+        }
+        let transfers = cx.weak_entity();
+        let dialog = cx.new(|cx| PermissionsDialog::new(target, pane, transfers, window, cx));
+        self.permissions = Some(dialog.clone());
+        self.dialog_revision += 1;
+        cx.notify();
+        Some(dialog)
+    }
+
+    pub(crate) fn close_permissions(&mut self, cx: &mut Context<Self>) {
+        if self.permissions.take().is_some() {
+            self.dialog_revision += 1;
+            cx.notify();
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn permissions(&self) -> Option<&Entity<PermissionsDialog>> {
+        self.permissions.as_ref()
+    }
+
+    /// Shows per-item failures in the error banner, as moves do, and a stop or
+    /// skipped-link note as a transient notice.
+    pub(crate) fn report_permissions(
+        &mut self,
+        error: Option<String>,
+        notice: Option<String>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.error = error;
+        if let Some(notice) = notice {
+            self.finder_notice(notice, window, cx);
+        }
+        cx.notify();
     }
 
     fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -869,8 +927,8 @@ impl Transfers {
         let progress = active.map_or(0., Row::progress);
         let caption = active.map_or_else(
             || {
-                if let Some((_, notice)) = self.finder_notice {
-                    return notice.into();
+                if let Some((_, notice)) = &self.finder_notice {
+                    return notice.to_string();
                 }
                 self.rows.last().map_or_else(
                     || "Transfers".into(),
@@ -1021,6 +1079,7 @@ impl Transfers {
             })
             .when_some(
                 self.finder_notice
+                    .clone()
                     .filter(|_| active.is_some() || self.rows.is_empty()),
                 |strip, (_, notice)| {
                     strip.child(
@@ -1226,6 +1285,10 @@ fn history_heading(row: &Row, has_bottom_pad: bool, theme: Theme) -> gpui::Div {
         size: Some(row.totals.bytes),
         mtime: None,
         mode: None,
+        uid: None,
+        gid: None,
+        owner_name: None,
+        group_name: None,
     });
     div()
         .border_t_1()
@@ -1308,7 +1371,12 @@ impl Render for TransferOverlay {
         let theme = Theme::current(window, cx);
         self.transfers.update(cx, |queue, cx| {
             let Some(dialog) = queue.dialog(theme, cx) else {
-                return div().into_any_element();
+                return match queue.permissions.clone() {
+                    Some(permissions) => gpui::deferred(permissions)
+                        .with_priority(2)
+                        .into_any_element(),
+                    None => div().into_any_element(),
+                };
             };
             if !queue.focus.contains_focused(window, cx) {
                 let weak = cx.entity().downgrade();

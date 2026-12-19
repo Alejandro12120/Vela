@@ -4,6 +4,7 @@ use std::{
     io,
     path::Component,
     path::Path,
+    sync::Arc,
     sync::atomic::{AtomicBool, Ordering},
     task::Poll,
     time::{Duration, SystemTime},
@@ -91,6 +92,12 @@ pub struct Entry {
     pub size: Option<u64>,
     pub mtime: Option<SystemTime>,
     pub mode: Option<u32>,
+    /// Numeric owner and group from the attributes.
+    pub uid: Option<u32>,
+    pub gid: Option<u32>,
+    /// Owner and group names, when a listing's `ls -l` style longname gave them.
+    pub owner_name: Option<Arc<str>>,
+    pub group_name: Option<Arc<str>>,
 }
 
 fn kind(meta: &MetaData) -> EntryKind {
@@ -110,6 +117,57 @@ pub(crate) fn entry(name: OsString, meta: MetaData) -> Entry {
         size: meta.len(),
         mtime: meta.modified().map(|time| time.as_system_time()),
         mode: meta.permissions().map(|mode| mode.as_raw().bits()),
+        uid: meta.uid(),
+        gid: meta.gid(),
+        owner_name: None,
+        group_name: None,
+    }
+}
+
+/// The owner and group names in an OpenSSH-style READDIR longname, such as
+/// `-rw-r--r--    1 alice    staff        123 Dec 18 10:00 notes.txt`.
+/// Numeric fields (no name known on the server) and anything that does not
+/// match the expected shape, including a size that disagrees with the
+/// attributes, give None so the caller falls back to the numeric ids.
+pub(crate) fn longname_owner(longname: &[u8], size: Option<u64>) -> Option<(&str, &str)> {
+    let text = std::str::from_utf8(longname).ok()?;
+    let mut fields = text.split_ascii_whitespace();
+    let mode = fields.next()?;
+    let links = fields.next()?;
+    let owner = fields.next()?;
+    let group = fields.next()?;
+    let length = fields.next()?;
+    let mode = mode.as_bytes();
+    let mode_ok = mode.len() >= 10
+        && b"-dlcbps".contains(&mode[0])
+        && mode[1..10].iter().all(|byte| b"rwxsStTlL-".contains(byte));
+    let numeric =
+        |field: &str| !field.is_empty() && field.bytes().all(|byte| byte.is_ascii_digit());
+    if !mode_ok || !numeric(links) || !numeric(length) {
+        return None;
+    }
+    if size.is_some_and(|size| length.parse::<u64>().ok() != Some(size)) {
+        return None;
+    }
+    let name = |field: &str| !numeric(field) && !field.bytes().any(|byte| byte.is_ascii_control());
+    (name(owner) && name(group)).then_some((owner, group))
+}
+
+/// Shares one allocation per distinct name across a listing.
+#[derive(Default)]
+struct Names(Vec<Arc<str>>);
+
+impl Names {
+    fn get(&mut self, name: &str) -> Arc<str> {
+        if let Some(shared) = self.0.iter().find(|shared| &***shared == name) {
+            return shared.clone();
+        }
+        let shared: Arc<str> = Arc::from(name);
+        // Bounded, so a listing with many owners does not scan forever.
+        if self.0.len() < 64 {
+            self.0.push(shared.clone());
+        }
+        shared
     }
 }
 
@@ -275,6 +333,7 @@ pub(crate) async fn read_dir_with(
     };
     let mut reader = std::pin::pin!(dir.read_dir());
     let mut entries = Vec::new();
+    let mut names = Names::default();
     while let Some(item) = reader.next().await {
         let item = item.map_err(listing_error)?;
         let name = item.filename();
@@ -284,7 +343,11 @@ pub(crate) async fn read_dir_with(
             {
                 return Err(Error::Sftp("Invalid filename in the remote listing".into()));
             }
-            let entry = entry(name.as_os_str().to_owned(), item.metadata());
+            let mut entry = entry(name.as_os_str().to_owned(), item.metadata());
+            if let Some((owner, group)) = longname_owner(item.longname(), entry.size) {
+                entry.owner_name = Some(names.get(owner));
+                entry.group_name = Some(names.get(group));
+            }
             visit(&entry)?;
             entries.push(entry);
         }

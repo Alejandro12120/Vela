@@ -1218,7 +1218,7 @@ fn ready_message() -> &'static str {
 
 #[cfg(test)]
 #[path = "pane_cut_tests.rs"]
-mod cut_tests;
+pub(crate) mod cut_tests;
 
 #[cfg(test)]
 mod tests {

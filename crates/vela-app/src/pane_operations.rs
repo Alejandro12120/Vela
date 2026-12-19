@@ -488,6 +488,7 @@ impl Pane {
             folder,
             terminal_directory,
             on_row: index.is_some(),
+            scrolled: px(0.),
             scope: cx.focus_handle(),
             first,
             last: cx.focus_handle().tab_stop(true),

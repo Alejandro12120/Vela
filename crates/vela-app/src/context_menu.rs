@@ -88,6 +88,9 @@ pub struct Menu {
     /// Where "Open Terminal Here" starts, from the right-clicked row.
     pub terminal_directory: PathBuf,
     pub on_row: bool,
+    /// Scroll travel over the file list since the menu opened. A physical
+    /// two-finger click on a macOS trackpad jitters by a few pixels.
+    pub scrolled: Pixels,
     pub scope: FocusHandle,
     pub first: FocusHandle,
     pub last: FocusHandle,

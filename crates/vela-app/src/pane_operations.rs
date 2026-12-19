@@ -237,7 +237,7 @@ impl Pane {
     ) -> Stateful<Div> {
         let is_folder = target.is_some();
         element.when(
-            cfg!(target_os = "macos")
+            super::finder::EXTERNAL_DROP
                 && self.source.side() == Side::Remote
                 && self.operations.is_some(),
             |element| {

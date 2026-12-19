@@ -52,6 +52,8 @@ mod pasteboard {
 }
 
 const EXTERNAL_DRAG: bool = cfg!(any(target_os = "macos", target_os = "linux"));
+// Inbound drops from other apps. Windows is left out: its drop target is unverified.
+pub(super) const EXTERNAL_DROP: bool = cfg!(any(target_os = "macos", target_os = "linux"));
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Purpose {

@@ -22,6 +22,12 @@ Drag in blank list space, including metadata and the space beside a name on unse
 
 Drag the icon or name to move selected files into a folder in the same pane, or copy them to the opposite pane through the transfer queue. On a selected row, the whole row drags the selection, including the gap after the name and the metadata columns; start a selection box from an unselected row or the space below the rows. Short names have a minimum 64 pixel drag area. Remote selections retain the usual external drag staging behavior.
 
+### Dropping files from other apps
+
+Drag files or folders from Finder, Dolphin or another file manager onto a remote pane to upload them. Dropping on a folder row (which highlights) uploads into that folder; dropping anywhere else in the pane uploads into the pane's current folder. Uploads go through the normal transfer queue, with the usual conflict dialog. On Linux (Wayland) and macOS this copies: the originals stay where they are, because Vela accepts only the Copy action there. Local panes do not accept drops from other apps. Windows does not accept them yet, and X11 sessions are untested.
+
+Vela refuses a drop that includes any file inside its own drag staging folder (`$XDG_CACHE_HOME/vela/staging`, `~/Library/Caches/Vela/staging`), where the temporary copies of remote files prepared for a drag out live. The pane shows no highlight and nothing is uploaded, so dragging a staged copy back in cannot send it to the server. The check covers every dropped item, so a selection that mixes staged copies with other files is refused whole. The check compares real paths, so symlinks and `..` do not get around it.
+
 ## Cut and paste
 
 Ctrl+X (Cmd+X on macOS) in a file list marks the selected items as cut. Their icons fade and their names turn secondary wherever they are visible, including other panes and views of the same server. Paste (Ctrl/Cmd+V) then moves them into the folder a regular paste would use: the selected folder under the cursor, or else the pane's folder. The move uses the same rename, conflict dialog and open-edit check as dragging within a pane, and refreshes the panes that show either folder.

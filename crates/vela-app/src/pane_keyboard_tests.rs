@@ -97,6 +97,54 @@ async fn a_scroll_without_movement_keeps_the_file_menu_open(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+async fn trackpad_press_jitter_keeps_the_file_menu_open(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    for index in 0..100 {
+        fs::write(dir.path().join(format!("{index:03}.txt")), "").unwrap();
+    }
+    let (pane, cx) = open_pane(dir.path(), cx);
+
+    pane.update_in(cx, |pane, window, cx| {
+        pane.open_menu(
+            Some(0),
+            gpui::point(gpui::px(200.), gpui::px(130.)),
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+
+    // Pressing two fingers down on the trackpad moves them slightly, so macOS
+    // sends a few small scroll deltas around the secondary click.
+    let jitter = [
+        (gpui::TouchPhase::Started, 0., 0.),
+        (gpui::TouchPhase::Moved, 2., -3.),
+        (gpui::TouchPhase::Moved, -1., 2.),
+        (gpui::TouchPhase::Ended, 0., 1.),
+    ];
+    for (touch_phase, x, y) in jitter {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(gpui::px(20.), gpui::px(130.)),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(x), gpui::px(y))),
+            touch_phase,
+            ..Default::default()
+        });
+    }
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |pane, _| pane.menu.is_some()));
+
+    // Scrolling on past half a row still dismisses it.
+    cx.simulate_event(gpui::ScrollEvent {
+        position: gpui::point(gpui::px(20.), gpui::px(130.)),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-6.))),
+        touch_phase: gpui::TouchPhase::Moved,
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |pane, _| pane.menu.is_none()));
+}
+
+#[gpui::test]
 async fn enter_commits_inline_rename(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("a.txt"), "contenido").unwrap();

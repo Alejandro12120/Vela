@@ -407,6 +407,8 @@ struct Expansion {
 /// How long after an expansion its rows may still fade in, which covers a slow listing.
 const FADE_WINDOW: std::time::Duration = std::time::Duration::from_millis(1500);
 const ROW_HEIGHT: Pixels = px(25.);
+/// Scroll travel that dismisses the file menu: half a row.
+const MENU_SCROLL_DISMISS: Pixels = px(12.5);
 /// A cut row's icon fades like a file manager's; its name keeps secondary contrast.
 const CUT_ICON_OPACITY: f32 = 0.4;
 
@@ -1723,10 +1725,14 @@ impl Render for Pane {
         .when(self.menu.is_some(), |list| {
             list.on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, window, cx| {
                 // A physical two-finger click on a macOS trackpad also emits
-                // scroll events without movement (MayBegin/Cancelled) as the
-                // fingers land and lift. Only an actual scroll dismisses.
+                // scroll events as the fingers land, press and lift, some with
+                // a few pixels of jitter. Only an actual scroll dismisses.
                 let delta = event.delta.pixel_delta(window.line_height());
-                if delta.x.abs() < px(1.) && delta.y.abs() < px(1.) {
+                let Some(menu) = this.menu.as_mut() else {
+                    return;
+                };
+                menu.scrolled += delta.x.abs() + delta.y.abs();
+                if menu.scrolled < MENU_SCROLL_DISMISS {
                     return;
                 }
                 this.dismiss_menu(cx);

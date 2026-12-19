@@ -220,6 +220,26 @@ pub fn size_shared(entry: &Entry) -> SharedString {
     label.shared()
 }
 
+/// `owner:group` for the Owner column: names when the listing gave them,
+/// otherwise numeric ids, `?` for a missing half and `—` when both are missing.
+pub fn owner_shared(entry: &Entry) -> SharedString {
+    fn part(name: Option<&str>, id: Option<u32>) -> Option<Cow<'_, str>> {
+        name.map(Cow::Borrowed)
+            .or_else(|| id.map(|id| id.to_string().into()))
+    }
+    let owner = part(entry.owner_name.as_deref(), entry.uid);
+    let group = part(entry.group_name.as_deref(), entry.gid);
+    if owner.is_none() && group.is_none() {
+        return EMPTY.into();
+    }
+    format!(
+        "{}:{}",
+        owner.as_deref().unwrap_or("?"),
+        group.as_deref().unwrap_or("?")
+    )
+    .into()
+}
+
 pub fn permissions_shared(entry: &Entry) -> SharedString {
     let Some(mode) = entry.mode else {
         return EMPTY.into();
@@ -280,6 +300,10 @@ mod tests {
             symlink_target_kind: None,
             size: None,
             mode: None,
+            uid: None,
+            gid: None,
+            owner_name: None,
+            group_name: None,
             mtime: None,
         };
         for bytes in [0, 1, 999, 1000, 1050, 999_949, 999_950, 1_000_000, u64::MAX] {
@@ -309,6 +333,10 @@ mod tests {
             size: Some(1_200_000),
             mtime: None,
             mode: Some(0o4644),
+            uid: None,
+            gid: None,
+            owner_name: None,
+            group_name: None,
         };
         assert_eq!(size(&entry), "1.2 MB");
         assert_eq!(permissions(&entry), "-rwSr--r--");

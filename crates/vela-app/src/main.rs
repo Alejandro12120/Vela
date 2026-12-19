@@ -28,6 +28,7 @@ mod pane;
 mod pasteboard_linux;
 #[cfg(target_os = "macos")]
 mod pasteboard_macos;
+mod permissions_dialog;
 mod rename;
 mod sidebar;
 mod staging;

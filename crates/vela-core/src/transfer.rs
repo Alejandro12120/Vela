@@ -1742,6 +1742,10 @@ fn local_entry(path: &Path, info: &std::fs::Metadata) -> Entry {
         size: Some(info.len()),
         mtime: info.modified().ok(),
         mode: crate::platform::mode(info).map(|mode| mode & 0o777),
+        uid: None,
+        gid: None,
+        owner_name: None,
+        group_name: None,
     }
 }
 

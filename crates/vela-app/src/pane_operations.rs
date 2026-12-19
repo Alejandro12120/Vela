@@ -6,7 +6,8 @@ use vela_core::transfer::{Direction, Spec};
 use super::*;
 
 use crate::{
-    context_menu::{Action, Menu, TerminalHere},
+    context_menu::{Action, Menu, PermissionsItem, TerminalHere},
+    permissions_dialog::{PermissionsDialog, Target as PermissionsTarget, shared_id},
     rename::{self, InlineRename},
     transfers_view::{TransferOrigin, Transfers},
 };
@@ -513,6 +514,9 @@ impl Pane {
             Action::Run => self.run_selected(false, window, cx),
             Action::RunInExternalTerminal => self.run_selected(true, window, cx),
             Action::OpenTerminalHere => self.open_terminal_here(&terminal_directory, cx),
+            Action::Permissions => {
+                self.open_permissions(window, cx);
+            }
             Action::Delete => self.delete_selected(cx),
             Action::Copy => self.copy_to_other(window, cx),
             Action::Refresh => self.refresh(window, cx),
@@ -549,6 +553,103 @@ impl Pane {
             Source::Local => TerminalHere::Hidden,
             Source::Remote(_) => TerminalHere::Shown,
         }
+    }
+
+    /// Remote panes offer "Permissions…" for any selected item that is not a
+    /// symbolic link. Chmod is plain SFTP, so every remote session supports it.
+    pub(super) fn permissions_item(&self) -> PermissionsItem {
+        if !matches!(self.source, Source::Remote(_)) || self.operations.is_none() {
+            return PermissionsItem::Hidden;
+        }
+        let changeable = self.tree.rows.iter().any(|row| {
+            self.tree.selected.contains(row.path())
+                && row
+                    .entry()
+                    .is_some_and(|entry| entry.kind != EntryKind::Symlink)
+        });
+        if changeable {
+            PermissionsItem::Enabled
+        } else {
+            PermissionsItem::Disabled
+        }
+    }
+
+    /// Opens the Permissions dialog for the visible selected rows.
+    pub(super) fn open_permissions(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<PermissionsDialog>> {
+        if self.permissions_item() != PermissionsItem::Enabled {
+            return None;
+        }
+        let (Source::Remote(session), Some(operations)) = (&self.source, &self.operations) else {
+            return None;
+        };
+        let mut paths = Vec::new();
+        let mut modes = Vec::new();
+        let mut owners = Vec::new();
+        let mut groups = Vec::new();
+        let mut refresh = BTreeSet::new();
+        let mut has_directory = false;
+        let mut symlinks = 0;
+        let mut name = None;
+        for row in &self.tree.rows {
+            let Some(entry) = row
+                .entry()
+                .filter(|_| self.tree.selected.contains(row.path()))
+            else {
+                continue;
+            };
+            let path = row.path().to_path_buf();
+            if let Some(parent) = path.parent() {
+                refresh.insert(parent.to_owned());
+            }
+            match entry.kind {
+                EntryKind::Symlink => symlinks += 1,
+                kind => {
+                    if kind == EntryKind::Directory {
+                        has_directory = true;
+                        refresh.insert(path.clone());
+                        refresh.extend(
+                            self.tree
+                                .expanded
+                                .iter()
+                                .filter(|expanded| expanded.starts_with(&path))
+                                .map(|expanded| expanded.to_path_buf()),
+                        );
+                    }
+                    match entry.mode {
+                        Some(mode) => modes.push(mode),
+                        // An unknown mode leaves every bit mixed.
+                        None => modes.extend([0, vela_core::permissions::ALL]),
+                    }
+                    owners.push((entry.owner_name.as_deref(), entry.uid));
+                    groups.push((entry.group_name.as_deref(), entry.gid));
+                }
+            }
+            name = Some(entry.name.to_string_lossy().into_owned());
+            paths.push(path);
+        }
+        let subtitle = match paths.len() {
+            1 => name.unwrap_or_default().into(),
+            count => format!("{count} items").into(),
+        };
+        let target = PermissionsTarget {
+            session: session.clone(),
+            paths,
+            modes,
+            subtitle,
+            owner: shared_id(owners),
+            group: shared_id(groups),
+            has_directory,
+            symlinks,
+            refresh,
+        };
+        let pane = cx.entity().downgrade();
+        operations.transfers.clone().update(cx, |transfers, cx| {
+            transfers.open_permissions(target, pane, window, cx)
+        })
     }
 
     fn open_terminal_here(&mut self, directory: &Path, cx: &mut Context<Self>) {
@@ -918,6 +1019,19 @@ impl Pane {
             match action {
                 "delete" => self.delete_selected(cx),
                 "rename" => self.start_selected_rename(window, cx),
+                "permissions" => {
+                    self.open_permissions(window, cx);
+                }
+                "permissions-advanced" => {
+                    if let Some(dialog) = self.open_permissions(window, cx) {
+                        dialog.update(cx, |dialog, cx| dialog.expand_advanced(cx));
+                    }
+                }
+                "permissions-all" => {
+                    self.tree.select_all();
+                    self.check_copy_selection();
+                    self.open_permissions(window, cx);
+                }
                 "menu" => {
                     let origin = self.bounds.get().left();
                     self.open_menu(
@@ -978,6 +1092,10 @@ mod tests {
                         size: None,
                         mtime: None,
                         mode: None,
+                        uid: None,
+                        gid: None,
+                        owner_name: None,
+                        group_name: None,
                     })
                     .collect(),
             )),
@@ -1008,6 +1126,10 @@ mod tests {
                     size: None,
                     mtime: None,
                     mode: None,
+                    uid: None,
+                    gid: None,
+                    owner_name: None,
+                    group_name: None,
                 }],
             )),
         );

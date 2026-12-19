@@ -92,6 +92,20 @@ pub fn mode(metadata: &Metadata) -> Option<u32> {
     }
 }
 
+/// The numeric owner and group, or None where the platform has none.
+pub fn owner(metadata: &Metadata) -> (Option<u32>, Option<u32>) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (Some(metadata.uid()), Some(metadata.gid()))
+    }
+    #[cfg(windows)]
+    {
+        let _ = metadata;
+        (None, None)
+    }
+}
+
 /// Creates `link` pointing at `target`. Windows needs to know whether the
 /// target is a folder, and may refuse without Developer Mode or elevation.
 pub fn symlink(target: &Path, link: &Path) -> io::Result<()> {

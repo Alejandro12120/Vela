@@ -642,3 +642,69 @@ async fn relay_stops_promptly_when_cancelled() {
         .unwrap();
     assert!(stored.lock().unwrap().len() < size as usize);
 }
+
+#[test]
+fn reads_owner_names_from_openssh_longnames() {
+    assert_eq!(
+        longname_owner(
+            b"-rw-r--r--    1 alice    staff         123 Dec 18 10:00 notes.txt",
+            Some(123)
+        ),
+        Some(("alice", "staff"))
+    );
+    assert_eq!(
+        longname_owner(
+            b"drwxr-sr-x    2 deploy2  www-data     4096 Jan  3  2025 my dir",
+            None
+        ),
+        Some(("deploy2", "www-data"))
+    );
+    assert_eq!(
+        longname_owner(
+            b"lrwxrwxrwx    1 user_01 g1 7 Dec 18 10:00 link -> target",
+            Some(7)
+        ),
+        Some(("user_01", "g1"))
+    );
+    // Servers that know no names print the numeric ids.
+    assert_eq!(
+        longname_owner(
+            b"-rw-r--r--    1 1000     1000      5 Dec 18 10:00 a",
+            Some(5)
+        ),
+        None
+    );
+    assert_eq!(
+        longname_owner(
+            b"-rw-r--r--    1 alice    1000      5 Dec 18 10:00 a",
+            Some(5)
+        ),
+        None
+    );
+    for malformed in [
+        &b""[..],
+        b"notes.txt",
+        b"-rw-r--r-- 1 alice",
+        b"-rw-r--r-- x alice staff 5 Dec 18 10:00 a",
+        b"rw-r--r--  1 alice staff 5 Dec 18 10:00 a",
+        b"-rw-r--r-- 1 alice staff five Dec 18 10:00 a",
+        b"-rw-r--r-- 1 al\xffice staff 5 Dec 18 10:00 a",
+        b"12/18/2026  10:00 AM    5 notes.txt",
+    ] {
+        assert_eq!(longname_owner(malformed, Some(5)), None, "{malformed:?}");
+    }
+    // A size that disagrees with the attributes means another layout.
+    assert_eq!(
+        longname_owner(b"-rw-r--r-- 1 alice staff 6 Dec 18 10:00 a", Some(5)),
+        None
+    );
+}
+
+#[test]
+fn listing_names_share_one_allocation() {
+    let mut names = Names::default();
+    let first = names.get("alice");
+    let again = names.get("alice");
+    assert!(Arc::ptr_eq(&first, &again));
+    assert_eq!(&*names.get("staff"), "staff");
+}

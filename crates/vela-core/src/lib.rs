@@ -22,6 +22,7 @@ mod error;
 pub mod kex;
 pub mod local;
 pub mod path;
+pub mod permissions;
 pub mod platform;
 mod session;
 #[cfg(feature = "desktop")]

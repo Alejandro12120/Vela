@@ -440,11 +440,48 @@ pub(super) fn external_drop_target(
     root: &Path,
     folder: Option<&Path>,
 ) -> Option<PathBuf> {
-    (remote && absolute_paths(paths)).then(|| folder.unwrap_or(root).to_owned())
+    drop_target(remote, paths, root, folder, staging::root().ok().as_deref())
+}
+
+fn drop_target(
+    remote: bool,
+    paths: &[PathBuf],
+    root: &Path,
+    folder: Option<&Path>,
+    staging_root: Option<&Path>,
+) -> Option<PathBuf> {
+    (remote && accepted_paths(paths, staging_root)).then(|| folder.unwrap_or(root).to_owned())
 }
 
 pub(super) fn valid_external_paths(paths: &ExternalPaths) -> bool {
-    absolute_paths(paths.paths())
+    accepted_paths(paths.paths(), staging::root().ok().as_deref())
+}
+
+fn accepted_paths(paths: &[PathBuf], staging_root: Option<&Path>) -> bool {
+    absolute_paths(paths) && outside_staging(paths, staging_root)
+}
+
+/// Vela's own drag-out copies live in the staging root and reach other apps
+/// as plain file paths. Uploading them back would send copies of remote
+/// files to the server, so a drop holding any of them is refused. Without a
+/// known staging root nothing is refused.
+fn outside_staging(paths: &[PathBuf], staging_root: Option<&Path>) -> bool {
+    let Some(root) = staging_root else {
+        return true;
+    };
+    let canonical_root = root.canonicalize().ok();
+    !paths.iter().any(|path| {
+        match path.canonicalize() {
+            Ok(path) => path.starts_with(canonical_root.as_deref().unwrap_or(root)),
+            // A path that is already gone can only be compared as written.
+            Err(_) => {
+                path.starts_with(root)
+                    || canonical_root
+                        .as_deref()
+                        .is_some_and(|r| path.starts_with(r))
+            }
+        }
+    })
 }
 
 fn absolute_paths(paths: &[PathBuf]) -> bool {
@@ -1344,5 +1381,120 @@ mod tests {
             external_drop_target(true, &[PathBuf::from("relative")], root, None),
             None
         );
+    }
+
+    #[test]
+    fn staged_copies_are_refused_as_external_drops() {
+        let temp = tempfile::tempdir().unwrap();
+        let staging_root = temp.path().join("staging");
+        let outside = temp.path().join("outside");
+        std::fs::create_dir_all(staging_root.join("handoff-1")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let staged = staging_root.join("handoff-1/report.txt");
+        let other = outside.join("notes.txt");
+        std::fs::write(&staged, "staged").unwrap();
+        std::fs::write(&other, "other").unwrap();
+        let root = Path::new("/remote");
+        let target = |paths: &[PathBuf], staging: Option<&Path>| {
+            drop_target(true, paths, root, None, staging)
+        };
+
+        assert_eq!(
+            target(std::slice::from_ref(&staged), Some(&staging_root)),
+            None
+        );
+        assert_eq!(
+            target(&[staging_root.join("handoff-1")], Some(&staging_root)),
+            None
+        );
+        assert_eq!(
+            target(&[other.clone(), staged.clone()], Some(&staging_root)),
+            None
+        );
+        assert_eq!(
+            target(&[staged.clone(), other.clone()], Some(&staging_root)),
+            None
+        );
+        assert_eq!(
+            target(std::slice::from_ref(&other), Some(&staging_root)),
+            Some(root.into())
+        );
+        // A prefix that is not a path component is outside.
+        let sibling = temp.path().join("staging-old");
+        std::fs::create_dir_all(&sibling).unwrap();
+        let sibling_file = sibling.join("a");
+        std::fs::write(&sibling_file, "a").unwrap();
+        assert_eq!(
+            target(&[sibling_file], Some(&staging_root)),
+            Some(root.into())
+        );
+        // An unknown staging root never blocks a drop.
+        assert_eq!(
+            target(std::slice::from_ref(&staged), None),
+            Some(root.into())
+        );
+        // The folder row decides the destination only for accepted drops.
+        assert_eq!(
+            drop_target(
+                true,
+                &[other],
+                root,
+                Some(Path::new("/remote/folder")),
+                Some(&staging_root)
+            ),
+            Some("/remote/folder".into())
+        );
+    }
+
+    #[test]
+    fn staged_copies_are_found_through_dots_and_missing_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let staging_root = temp.path().join("staging");
+        std::fs::create_dir_all(staging_root.join("handoff-1")).unwrap();
+        std::fs::create_dir_all(temp.path().join("outside")).unwrap();
+        let staged = staging_root.join("handoff-1/a.txt");
+        std::fs::write(&staged, "a").unwrap();
+
+        let dotted = temp.path().join("outside/../staging/handoff-1/a.txt");
+        assert!(!outside_staging(&[dotted], Some(&staging_root)));
+        // Leaving staging through `..` is outside, whatever the text says.
+        let leaving = staging_root.join("handoff-1/../../outside");
+        assert!(outside_staging(&[leaving], Some(&staging_root)));
+        // A staged copy that was already cleaned up is still refused.
+        let gone = staging_root.join("handoff-1/gone.txt");
+        assert!(!outside_staging(&[gone], Some(&staging_root)));
+        // A missing staging root cannot contain existing files.
+        let missing_root = temp.path().join("never-created");
+        assert!(outside_staging(&[staged], Some(&missing_root)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_staging_paths_are_refused() {
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("real-staging");
+        std::fs::create_dir_all(real.join("handoff-1")).unwrap();
+        let staged = real.join("handoff-1/a.txt");
+        std::fs::write(&staged, "a").unwrap();
+        let linked_root = temp.path().join("linked-staging");
+        std::os::unix::fs::symlink(&real, &linked_root).unwrap();
+        let outside = temp.path().join("outside.txt");
+        std::fs::write(&outside, "o").unwrap();
+        let link_to_staged = temp.path().join("link-to-staged");
+        std::os::unix::fs::symlink(&staged, &link_to_staged).unwrap();
+
+        // Root configured through a symlink, drop through the real path.
+        assert!(!outside_staging(
+            std::slice::from_ref(&staged),
+            Some(&linked_root)
+        ));
+        // Root real, drop through the symlinked path.
+        assert!(!outside_staging(
+            &[linked_root.join("handoff-1/a.txt")],
+            Some(&real)
+        ));
+        // A symlink elsewhere that points into staging.
+        assert!(!outside_staging(&[link_to_staged], Some(&real)));
+        assert!(outside_staging(&[outside], Some(&linked_root)));
     }
 }

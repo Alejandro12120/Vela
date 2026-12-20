@@ -1,0 +1,10 @@
+[package]
+name = "vela-gpui-shim"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+description = "The few GPUI input types vela-app's terminal key/mouse encoders use, without GPUI"
+
+[lib]
+name = "gpui"

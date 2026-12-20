@@ -1,0 +1,5 @@
+# Rune at the pinned rev requires Rust 1.99.1 (its own rust-toolchain.toml);
+# the main workspace stays on 1.98.1.
+[toolchain]
+channel = "1.99.1"
+components = ["clippy", "rustfmt"]

@@ -134,16 +134,78 @@ separate workspace like the spike's is not needed.
     error states are real and read `vela-core`'s updater.
   - `VELA_DEV_WINDOW_FLOAT` is read but has no effect: Rune has no floating
     window kind, and on Hyprland GPUI does not float from it either.
-  - The header's compact layout uses estimated label widths (characters ×
-    size × 0.56) where GPUI measures the text.
+  - The header's compact layout measures its labels with `rune::text::advance`
+    in the UI font at medium weight, as GPUI's `header_text_width` (F2; F1
+    estimated them).
   - Rune draws `focus_border` for keyboard focus only, so text fields track
     their focus in state to keep GPUI's accent border after a click or when
     a dialog focuses its first field.
   - The GPUI sidebar, form, connection-state and focus tests run on Rune's
     headless runtime in `crates/vela-rune/src/{sidebar,form,details,security,server_icons}.rs`
     and `src/tests.rs`.
-- [ ] **F2: terminal.** Tabs, IME, the live palette on appearance change,
+- [x] **F2: terminal.** Tabs, IME, the live palette on appearance change,
   bold and italic families, the external terminal.
+  - [x] The surface (`crates/vela-rune/src/terminal/surface.rs`): a
+    `rune::grid` of shaped rows, reused while their content hash is
+    unchanged (GPUI's shape cache), with GPUI's colours, dim, inverse,
+    selection, bold/italic/strikethrough, underline styles and colours,
+    wide and combining characters pinned to their cells, separate
+    installed bold and italic families, block, beam, underline and hollow
+    cursors, scrollback, wheel and mouse reporting, and GPUI's 6 px inset.
+    The cell is GPUI's: the advance of `M` and the face's ascent plus its
+    signed descent (AppKit ascent + descent + leading on macOS), rounded up
+    to device pixels. The loopback fixture gives 152 × 67 in both apps at
+    1100 px.
+  - [x] Tabs exactly as GPUI: the 30 px strip of 180 px tabs scrolling
+    sideways, the + and close buttons (middle click closes too), the
+    header's 26 px + with one tab, failed dots, titles, and the keyboard:
+    Ctrl+Shift+T/W, Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PageDown/PageUp on Linux
+    and Windows; Cmd+T/W, Cmd+Shift+]/[ on macOS. A clean exit closes its
+    tab; the last one returns to Files. Cmd/Ctrl+1, +2, +S and +, still
+    reach the workspace from a terminal.
+  - [x] Input through `vela-terminal`: Rune key events become its
+    `Keystroke`s, Alt is Meta, Option-as-Alt follows the import, IME
+    preedit shows at the caret and only the UTF-8 commit reaches the PTY;
+    Ctrl+Shift+C/V/A (Cmd on macOS), Copy on Select, the font-size chords
+    including the Spanish-layout encodings, applied to every terminal and
+    saved after 500 ms.
+  - [x] SSH tabs start on their first layout, once the window shows them,
+    with the measured size. Passwords come from the session's askpass
+    cache as before (vela-core).
+  - [x] The live palette: the view notices a changed theme or glass and
+    `poll` hands it to every running PTY. Theme or imported colours, and
+    Reload, go through `Workspace::read_terminal_config` (Settings → Terminal
+    lands in F4).
+  - [x] "Open in …" launches the external terminal (copied from vela-app),
+    with its launch error shown in the terminal.
+  - [x] `VELA_DEV_VIEW=terminal`, `VELA_DEV_TERMINAL_TABS`,
+    `VELA_DEV_TERMINAL_INPUT`, `VELA_DEV_TERMINAL_CONF`/`VELA_DEV_KITTY_CONF`,
+    `VELA_DEV_TERMINAL_FONT_SIZE`, `VELA_DEV_TERMINAL_ROOT`,
+    `VELA_DEV_EDITOR=none` and the `Terminal: font size`, `Terminal: config …`,
+    `Terminal grid` and `[keys]` log lines.
+  - [x] Tests: GPUI's view, element, lifecycle, font-size, copy-on-select,
+    input and tab tests in `terminal/{surface_tests,tests,input,mod,tabs}.rs`
+    and `external_terminal.rs`, including the PTY-to-grid-and-resize test
+    through the surface, plus workspace tests on a real SFTP session over a
+    socket pair (`test_support.rs`).
+
+  F2 notes:
+
+  - Rune has no appearance-change hook, so the view compares the drawn
+    theme's terminal colours with the last ones and wakes `poll`.
+  - `[keys]` lines come from a window key-capture hook that only logs: the
+    Rune key and modifiers, GPUI's action name (or `none`) and the contexts
+    GPUI would have (`Workspace`, plus `Terminal` when one has focus).
+  - The session body cross-fades over `motion::FAST` as GPUI: the new view
+    fades in over the old one, then the old one goes.
+  - Measured against GPUI `vela` (release, 1100 × 700, loopback fixture,
+    one run each, the same remote zsh where `cat` is `bat`):
+
+    | | GPUI | Rune |
+    | --- | --- | --- |
+    | RSS, terminal idle | 150 MB | 159 MB |
+    | `cat` of 50 MB base64: time, RSS after | 2.33 s, 188 MB | 2.52 s, 182 MB |
+    | `seq 1 3000000`: time, peak RSS | 1.21 s, 211 MB | 1.40 s, 182 MB |
 - [ ] **F3: files.** Panes, tree, virtual list, columns and sort, marquee,
   keyboard, rename, context menu and internal drag. Cut and paste, the path
   bar with completion, transfers and conflicts, drop targets. External
@@ -208,4 +270,13 @@ Each phase lists here what still differs from GPUI and why.
     name the key exchange.
   - The server form's Name field is about 53 px narrower, to make room for the
     icon trigger (change a).
-  - The connected Files and Terminal areas are empty until F3 and F2.
+  - The connected Files area is empty until F3.
+- **F2 captures** (`/var/tmp/vela-rune-f2-captures/`, light and dark, 736
+  and 1100 px, one tab and two tabs, the same typed session):
+  - The grid, glyph positions, colours, decorations, cursor and tab strip
+    match. GPUI's Linux text uses subpixel (coloured) antialiasing, Rune's
+    greyscale.
+  - The terminal starts about 1 px higher: Rune's header is 1 px shorter
+    after device-pixel rounding at 1.25×.
+  - At 736 px the key exchange indicator still shows the lock alone (F1, the
+    wider switch of change c); the labels are now measured.

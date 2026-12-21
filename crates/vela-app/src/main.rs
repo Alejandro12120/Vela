@@ -68,6 +68,7 @@ fn main() {
     }
     // A previous update may have left the replaced vela.exe beside this one.
     vela_core::updater::remove_previous_binary();
+    terminal::install_hooks();
 
     let started_at = Instant::now();
     let trace_startup = std::env::var("VELA_TRACE_STARTUP")

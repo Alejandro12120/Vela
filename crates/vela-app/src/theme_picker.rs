@@ -102,8 +102,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let colors = cx
-            .try_global::<ImportedConfig>()
+        let colors = crate::terminal::imported_config(cx)
             .filter(|config| config.has_palette())
             .map_or_else(Palette::default, |config| config.palette)
             .as_theme();

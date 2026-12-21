@@ -6,7 +6,7 @@ use alacritty_terminal::{
     tty::{self, Options, Shell},
 };
 
-use super::{Grid, Listener};
+use crate::engine::{Grid, Listener};
 
 pub struct Process {
     sender: EventLoopSender,
@@ -95,7 +95,7 @@ impl Drop for Process {
     }
 }
 
-pub(super) fn input(sender: &Option<EventLoopSender>, bytes: String) {
+pub fn input(sender: &Option<EventLoopSender>, bytes: String) {
     if let Some(sender) = sender {
         let _ = sender.send(Msg::Input(bytes.into_bytes().into()));
     }

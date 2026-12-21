@@ -29,7 +29,7 @@ use super::{
     element::{Frame, Geometry, ShapeCache, Surface},
     font_size,
     imported::{ImportedConfig, OptionAsAlt},
-    keys, mouse,
+    input, keys, mouse,
 };
 
 actions!(
@@ -147,8 +147,7 @@ impl TerminalView {
             cx.notify();
         })
         .detach();
-        let config = cx
-            .try_global::<ImportedConfig>()
+        let config = crate::terminal::imported_config(cx)
             .cloned()
             .unwrap_or_default();
         let mut view = Self {
@@ -327,7 +326,7 @@ impl TerminalView {
         self.selecting = false;
         self.mouse_press = None;
         self.last_report = None;
-        if let Some(config) = cx.try_global::<ImportedConfig>()
+        if let Some(config) = crate::terminal::imported_config(cx)
             && *config != self.config
         {
             self.reload(config.clone(), window, cx);
@@ -568,9 +567,10 @@ impl TerminalView {
             return;
         }
         let mode = self.mode();
-        if let Some(bytes) = keys::keypad(mode).or_else(|| {
+        let native_key = input::native_key().map(|(code, _)| code);
+        if let Some(bytes) = keys::keypad(mode, native_key).or_else(|| {
             keys::to_esc_str(
-                &event.keystroke,
+                &input::keystroke(&event.keystroke),
                 mode,
                 option_as_alt(self.settings.option_as_alt, &event.keystroke),
             )
@@ -602,9 +602,13 @@ impl TerminalView {
             && mode.intersects(TermMode::MOUSE_MODE)
             && point.line.0 >= 0
         {
-            if let Some(report) =
-                mouse::mouse_button_report(point, event.button, event.modifiers, true, mode)
-            {
+            if let Some(report) = mouse::mouse_button_report(
+                point,
+                input::button(event.button),
+                input::modifiers(event.modifiers),
+                true,
+                mode,
+            ) {
                 self.mouse_press = Some(event.button);
                 terminal.send(report);
             }
@@ -645,8 +649,8 @@ impl TerminalView {
             self.last_report = Some(point);
             if let Some(report) = mouse::mouse_moved_report(
                 point,
-                event.pressed_button,
-                event.modifiers,
+                event.pressed_button.map(input::button),
+                input::modifiers(event.modifiers),
                 *grid.mode(),
             ) {
                 terminal.send(report);
@@ -676,9 +680,13 @@ impl TerminalView {
         };
         let grid = terminal.grid.lock();
         let (point, _) = geometry.cell(event.position, grid.grid().display_offset());
-        if let Some(report) =
-            mouse::mouse_button_report(point, event.button, event.modifiers, false, *grid.mode())
-        {
+        if let Some(report) = mouse::mouse_button_report(
+            point,
+            input::button(event.button),
+            input::modifiers(event.modifiers),
+            false,
+            *grid.mode(),
+        ) {
             terminal.send(report);
         }
     }
@@ -702,7 +710,9 @@ impl TerminalView {
             && grid.grid().display_offset() == 0
         {
             let (point, _) = geometry.cell(event.position, 0);
-            if let Some(reports) = mouse::scroll_report(point, lines, event.modifiers, mode) {
+            if let Some(reports) =
+                mouse::scroll_report(point, lines, input::modifiers(event.modifiers), mode)
+            {
                 terminal.send(reports.flatten().collect::<Vec<_>>());
             }
         } else if !terminal.ended()
@@ -769,7 +779,7 @@ pub(crate) fn warm_font_names(cx: &mut App) {
         let fonts = load.await;
         cx.update(|cx| {
             cx.set_global(fonts);
-            if let Some(config) = cx.try_global::<ImportedConfig>().cloned() {
+            if let Some(config) = crate::terminal::imported_config(cx).cloned() {
                 cache_resolved_family(&config, cx);
             }
             cx.refresh_windows();
@@ -1017,8 +1027,8 @@ fn option_as_alt(option: OptionAsAlt, key: &Keystroke) -> bool {
     match option {
         OptionAsAlt::No => false,
         OptionAsAlt::Both => true,
-        OptionAsAlt::Left => keys::native_key().is_some_and(|(_, flags)| flags & 0x20 != 0),
-        OptionAsAlt::Right => keys::native_key().is_some_and(|(_, flags)| flags & 0x40 != 0),
+        OptionAsAlt::Left => input::native_key().is_some_and(|(_, flags)| flags & 0x20 != 0),
+        OptionAsAlt::Right => input::native_key().is_some_and(|(_, flags)| flags & 0x40 != 0),
     }
 }
 

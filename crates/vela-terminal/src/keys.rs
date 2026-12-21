@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 /// The mappings defined in this file where created from reading the alacritty source
-use gpui::Keystroke;
+use crate::input::Keystroke;
 
 use alacritty_terminal::term::TermMode as Modes;
 
@@ -46,7 +46,7 @@ impl TerminalModifiers {
     }
 }
 
-pub(crate) fn to_esc_str(
+pub fn to_esc_str(
     keystroke: &Keystroke,
     mode: Modes,
     option_as_meta: bool,
@@ -221,39 +221,14 @@ fn modifier_code(keystroke: &Keystroke) -> u32 {
     modifier_code + 1
 }
 
-/// GPUI's Keystroke erases the numeric keypad and left/right modifier bits.
-/// The current AppKit event still contains both while dispatching a key down.
-#[cfg(target_os = "macos")]
-pub(super) fn native_key() -> Option<(u16, usize)> {
-    use objc2::{class, msg_send, runtime::AnyObject};
-
-    // SAFETY: Called on the GPUI main thread while dispatching input.
-    // The returned event is borrowed from NSApplication for this call only.
-    unsafe {
-        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
-        let event: *mut AnyObject = msg_send![app, currentEvent];
-        if event.is_null() {
-            return None;
-        }
-        let kind: usize = msg_send![event, type];
-        if kind != 10 {
-            // NSEventTypeKeyDown
-            return None;
-        }
-        Some((msg_send![event, keyCode], msg_send![event, modifierFlags]))
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(super) fn native_key() -> Option<(u16, usize)> {
-    None
-}
-
-pub(super) fn keypad(mode: Modes) -> Option<Cow<'static, str>> {
+/// Application keypad sequences. Toolkit keystrokes erase the numeric keypad,
+/// so the caller passes the platform key code of the current key-down
+/// (AppKit's `keyCode` on macOS; `None` elsewhere).
+pub fn keypad(mode: Modes, native_key: Option<u16>) -> Option<Cow<'static, str>> {
     if !mode.contains(Modes::APP_KEYPAD) {
         return None;
     }
-    let (key, _) = native_key()?;
+    let key = native_key?;
     let code = match key {
         65 => 'n', // Decimal
         67 => 'j', // Multiply
@@ -279,7 +254,7 @@ pub(super) fn keypad(mode: Modes) -> Option<Cow<'static, str>> {
 
 #[cfg(test)]
 mod test {
-    use gpui::Modifiers;
+    use crate::input::{Modifiers, OperatingSystem};
 
     use super::*;
 
@@ -356,18 +331,15 @@ mod test {
                 to_esc_str(
                     &Keystroke::parse_with_os(
                         &format!("ctrl-shift-{}", lower),
-                        gpui::OperatingSystem::Mac
+                        OperatingSystem::Mac
                     )
                     .unwrap(),
                     mode,
                     false
                 ),
                 to_esc_str(
-                    &Keystroke::parse_with_os(
-                        &format!("ctrl-{}", upper),
-                        gpui::OperatingSystem::Mac
-                    )
-                    .unwrap(),
+                    &Keystroke::parse_with_os(&format!("ctrl-{}", upper), OperatingSystem::Mac)
+                        .unwrap(),
                     mode,
                     false
                 ),
@@ -384,11 +356,8 @@ mod test {
         for character in ascii_printable {
             assert_eq!(
                 to_esc_str(
-                    &Keystroke::parse_with_os(
-                        &format!("alt-{}", character),
-                        gpui::OperatingSystem::Mac
-                    )
-                    .unwrap(),
+                    &Keystroke::parse_with_os(&format!("alt-{}", character), OperatingSystem::Mac)
+                        .unwrap(),
                     Modes::empty(),
                     true
                 )
@@ -406,7 +375,7 @@ mod test {
         for key in gpui_keys {
             assert_ne!(
                 to_esc_str(
-                    &Keystroke::parse_with_os(&format!("alt-{}", key), gpui::OperatingSystem::Mac)
+                    &Keystroke::parse_with_os(&format!("alt-{}", key), OperatingSystem::Mac)
                         .unwrap(),
                     Modes::empty(),
                     true
@@ -426,7 +395,7 @@ mod test {
                 to_esc_str(
                     &Keystroke::parse_with_os(
                         &format!("ctrl-alt-{}", character),
-                        gpui::OperatingSystem::Mac
+                        OperatingSystem::Mac
                     )
                     .unwrap(),
                     Modes::empty(),

@@ -333,8 +333,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let palette = cx
-            .try_global::<ImportedConfig>()
+        let palette = crate::terminal::imported_config(cx)
             .filter(|config| config.has_palette())
             .map(|config| config.palette);
         let Some(editor) = self.settings_page.editor.as_mut() else {
@@ -432,9 +431,7 @@ impl Workspace {
         let name_error = editor.name_error(cx.global::<Appearance>(), cx);
         let valid = name_error.is_none() && !self.settings_page.busy;
         let filter = search_key(editor.filter.read(cx).value().trim());
-        let config = cx
-            .try_global::<ImportedConfig>()
-            .filter(|config| config.has_palette());
+        let config = crate::terminal::imported_config(cx).filter(|config| config.has_palette());
         let palette = config.map_or_else(Palette::default, |config| config.palette);
         let defaults = palette.with_theme(editor.colors().terminal).as_theme();
         let mut group = "";

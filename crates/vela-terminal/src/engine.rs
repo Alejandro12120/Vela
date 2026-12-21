@@ -24,32 +24,32 @@ use alacritty_terminal::{
     vte::ansi::CursorStyle,
 };
 
-use super::{
+use crate::{
     colors::{Palette, to_rgb},
     imported::ImportedConfig,
     pty::{self, Process},
 };
 
-pub(super) type Grid = Arc<FairMutex<Term<Listener>>>;
+pub type Grid = Arc<FairMutex<Term<Listener>>>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct GridSize {
-    pub(super) cols: u16,
-    pub(super) rows: u16,
-    pub(super) cell_width: u16,
-    pub(super) cell_height: u16,
+pub struct GridSize {
+    pub cols: u16,
+    pub rows: u16,
+    pub cell_width: u16,
+    pub cell_height: u16,
 }
 
 impl GridSize {
-    #[cfg(test)]
-    pub(super) const INITIAL: Self = Self {
+    /// 80×24 at 7×14 px cells: the size before the first layout.
+    pub const INITIAL: Self = Self {
         cols: 80,
         rows: 24,
         cell_width: 7,
         cell_height: 14,
     };
 
-    pub(super) fn window(self) -> WindowSize {
+    pub fn window(self) -> WindowSize {
         WindowSize {
             num_cols: self.cols,
             num_lines: self.rows,
@@ -72,7 +72,7 @@ impl Dimensions for GridSize {
 }
 
 #[derive(Default)]
-pub(super) struct RedrawState {
+pub struct RedrawState {
     visible: bool,
     dirty: bool,
     scheduled: bool,
@@ -82,10 +82,10 @@ pub(super) struct RedrawState {
 /// The PTY thread can emit many Wakeups per frame. Only the first dirty wakeup
 /// while visible wakes the UI task, which drains the flag on the next frame.
 #[derive(Default)]
-pub(super) struct Redraw(Mutex<RedrawState>);
+pub struct Redraw(Mutex<RedrawState>);
 
 impl Redraw {
-    pub(super) fn change(&self, change: impl FnOnce(&mut RedrawState)) {
+    pub fn change(&self, change: impl FnOnce(&mut RedrawState)) {
         let waiter = {
             let mut state = self.0.lock().unwrap();
             change(&mut state);
@@ -100,14 +100,14 @@ impl Redraw {
         }
     }
 
-    pub(super) fn visible(&self, visible: bool) {
+    pub fn visible(&self, visible: bool) {
         self.change(|state| {
             state.dirty |= visible && !state.visible;
             state.visible = visible;
         });
     }
 
-    pub(super) async fn wait(&self) {
+    pub async fn wait(&self) {
         poll_fn(|cx| {
             let mut state = self.0.lock().unwrap();
             if state.visible && state.dirty && !state.scheduled {
@@ -121,7 +121,7 @@ impl Redraw {
         .await
     }
 
-    pub(super) fn drain(&self) -> bool {
+    pub fn drain(&self) -> bool {
         let mut state = self.0.lock().unwrap();
         state.scheduled = false;
         let dirty = std::mem::take(&mut state.dirty);
@@ -129,32 +129,32 @@ impl Redraw {
     }
 }
 
-pub(super) struct PtyReplies {
-    pub(super) sender: Option<EventLoopSender>,
-    pub(super) palette: Palette,
-    pub(super) size: WindowSize,
+pub struct PtyReplies {
+    pub sender: Option<EventLoopSender>,
+    pub palette: Palette,
+    pub size: WindowSize,
 }
 
 #[derive(Clone)]
-pub(super) struct Listener {
-    pub(super) redraw: Arc<Redraw>,
-    pub(super) io: Arc<Mutex<PtyReplies>>,
-    pub(super) ended: Arc<AtomicBool>,
-    pub(super) mouse: Arc<MouseSnapshot>,
-    pub(super) title: Arc<Mutex<Option<String>>>,
-    pub(super) clean_exit: Arc<AtomicBool>,
-    pub(super) lifecycle: Arc<Redraw>,
+pub struct Listener {
+    pub redraw: Arc<Redraw>,
+    pub io: Arc<Mutex<PtyReplies>>,
+    pub ended: Arc<AtomicBool>,
+    pub mouse: Arc<MouseSnapshot>,
+    pub title: Arc<Mutex<Option<String>>>,
+    pub clean_exit: Arc<AtomicBool>,
+    pub lifecycle: Arc<Redraw>,
 }
 
 #[derive(Default)]
-pub(super) struct MouseSnapshot {
-    pub(super) reporting: AtomicBool,
-    pub(super) display_offset: AtomicUsize,
-    pub(super) dirty: AtomicBool,
+pub struct MouseSnapshot {
+    pub reporting: AtomicBool,
+    pub display_offset: AtomicUsize,
+    pub dirty: AtomicBool,
 }
 
 impl Listener {
-    pub(super) fn finish(&self) {
+    pub fn finish(&self) {
         self.ended.store(true, Ordering::Release);
         self.lifecycle.change(|state| state.dirty = true);
         self.io.lock().unwrap().sender = None;
@@ -194,17 +194,18 @@ impl EventListener for Listener {
     }
 }
 
-pub(super) struct Terminal {
-    pub(super) grid: Grid,
-    pub(super) listener: Listener,
-    pub(super) process: Option<Process>,
-    pub(super) size: GridSize,
-    #[cfg(test)]
-    pub(super) sink: Option<Arc<Mutex<Vec<u8>>>>,
+pub struct Terminal {
+    pub grid: Grid,
+    pub listener: Listener,
+    pub process: Option<Process>,
+    pub size: GridSize,
+    /// When set, bytes sent to the PTY are also copied here, so tests can
+    /// read what the encoders produced.
+    pub sink: Option<Arc<Mutex<Vec<u8>>>>,
 }
 
 impl Terminal {
-    pub(super) fn new(settings: &ImportedConfig, size: GridSize) -> Self {
+    pub fn new(settings: &ImportedConfig, size: GridSize) -> Self {
         let listener = Listener {
             redraw: Arc::default(),
             io: Arc::new(Mutex::new(PtyReplies {
@@ -232,13 +233,11 @@ impl Terminal {
             listener,
             process: None,
             size,
-            #[cfg(test)]
             sink: None,
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn spawn(
+    pub fn spawn(
         program: &str,
         args: Vec<OsString>,
         settings: &ImportedConfig,
@@ -247,7 +246,7 @@ impl Terminal {
         Self::spawn_with_env(program, args, Vec::new(), settings, size)
     }
 
-    pub(super) fn spawn_command(
+    pub fn spawn_command(
         command: vela_core::TerminalCommand,
         settings: &ImportedConfig,
         size: GridSize,
@@ -260,7 +259,7 @@ impl Terminal {
         Self::spawn_with_env(&program, command.args, command.env, settings, size)
     }
 
-    pub(super) fn spawn_with_env(
+    pub fn spawn_with_env(
         program: &str,
         args: Vec<OsString>,
         env: Vec<(String, String)>,
@@ -279,7 +278,7 @@ impl Terminal {
         Ok(terminal)
     }
 
-    pub(super) fn config(settings: &ImportedConfig) -> Config {
+    pub fn config(settings: &ImportedConfig) -> Config {
         Config {
             scrolling_history: settings.history,
             default_cursor_style: CursorStyle {
@@ -290,19 +289,19 @@ impl Terminal {
         }
     }
 
-    pub(super) fn reconfigure(&self, settings: &ImportedConfig) {
+    pub fn reconfigure(&self, settings: &ImportedConfig) {
         self.grid.lock().set_options(Self::config(settings));
     }
 
-    pub(super) fn set_palette(&self, palette: Palette) {
+    pub fn set_palette(&self, palette: Palette) {
         self.listener.io.lock().unwrap().palette = palette;
     }
 
-    pub(super) fn ended(&self) -> bool {
+    pub fn ended(&self) -> bool {
         self.listener.ended.load(Ordering::Acquire)
     }
 
-    pub(super) fn refresh_mouse(&self, grid: &Term<Listener>) {
+    pub fn refresh_mouse(&self, grid: &Term<Listener>) {
         self.listener.mouse.reporting.store(
             grid.mode().intersects(TermMode::MOUSE_MODE),
             Ordering::Relaxed,
@@ -314,7 +313,7 @@ impl Terminal {
         self.listener.mouse.dirty.store(false, Ordering::Release);
     }
 
-    pub(super) fn mouse_idle_offset(&self) -> Option<usize> {
+    pub fn mouse_idle_offset(&self) -> Option<usize> {
         let mouse = &self.listener.mouse;
         if mouse.dirty.load(Ordering::Acquire) || mouse.reporting.load(Ordering::Relaxed) {
             return None;
@@ -322,12 +321,11 @@ impl Terminal {
         Some(mouse.display_offset.load(Ordering::Relaxed))
     }
 
-    pub(super) fn send(&self, bytes: impl Into<Vec<u8>>) {
+    pub fn send(&self, bytes: impl Into<Vec<u8>>) {
         self.send_bytes(Cow::Owned(bytes.into()));
     }
 
-    pub(super) fn send_bytes(&self, bytes: Cow<'static, [u8]>) {
-        #[cfg(test)]
+    pub fn send_bytes(&self, bytes: Cow<'static, [u8]>) {
         if let Some(sink) = &self.sink {
             sink.lock().unwrap().extend_from_slice(&bytes);
             return;
@@ -337,7 +335,7 @@ impl Terminal {
         }
     }
 
-    pub(super) fn input(&self, bytes: impl Into<Vec<u8>>) {
+    pub fn input(&self, bytes: impl Into<Vec<u8>>) {
         {
             let mut grid = self.grid.lock();
             grid.selection = None;
@@ -346,7 +344,7 @@ impl Terminal {
         self.send(bytes);
     }
 
-    pub(super) fn paste(&self, text: &str) {
+    pub fn paste(&self, text: &str) {
         let text = text.replace('\x1b', "");
         if self.grid.lock().mode().contains(TermMode::BRACKETED_PASTE) {
             self.input(format!("\x1b[200~{text}\x1b[201~"));
@@ -355,7 +353,7 @@ impl Terminal {
         }
     }
 
-    pub(super) fn resize(&mut self, size: GridSize) {
+    pub fn resize(&mut self, size: GridSize) {
         if size == self.size {
             return;
         }

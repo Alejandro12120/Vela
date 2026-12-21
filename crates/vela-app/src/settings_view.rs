@@ -682,7 +682,7 @@ impl Workspace {
                     }
                 }
                 crate::terminal::view::cache_resolved_family(&settings, cx);
-                cx.set_global(settings);
+                cx.set_global(crate::terminal::ImportedGlobal(settings));
                 cx.notify();
             });
         })
@@ -1973,7 +1973,7 @@ impl Workspace {
     fn terminal_section(&self, theme: Theme, window: &Window, cx: &Context<Self>) -> Div {
         static DEFAULT: std::sync::LazyLock<ImportedConfig> =
             std::sync::LazyLock::new(ImportedConfig::default);
-        let imported = cx.try_global::<ImportedConfig>().unwrap_or(&DEFAULT);
+        let imported = crate::terminal::imported_config(cx).unwrap_or(&DEFAULT);
         let has_palette = imported.has_palette();
         let source = self.settings.terminal_colors;
         let palette = terminal_palette(source, has_palette, imported.palette, theme.terminal);

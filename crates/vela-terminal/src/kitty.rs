@@ -6,7 +6,7 @@ use std::{
 
 use alacritty_terminal::vte::ansi::CursorShape;
 
-use super::imported::{ImportedConfig, OptionAsAlt};
+use crate::imported::{ImportedConfig, OptionAsAlt};
 
 impl ImportedConfig {
     pub(super) fn load_kitty() -> Self {
@@ -121,7 +121,7 @@ fn family(value: &str) -> Option<String> {
     };
     match value {
         "" | "auto" => None,
-        "monospace" => Some(crate::theme::monospace().into()),
+        "monospace" => Some(crate::hooks::monospace().into()),
         _ => Some(value.into()),
     }
 }
@@ -288,7 +288,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = ImportedConfig::read_kitty(&dir.path().join("kitty.conf"));
         assert!(settings.path.is_none());
-        assert_eq!(settings.family, crate::theme::monospace());
+        assert_eq!(settings.family, crate::hooks::monospace());
         assert_eq!(settings.size, 11.);
         assert_eq!(settings.history, 5000);
         assert_eq!(settings.palette.foreground, 0xdddddd);

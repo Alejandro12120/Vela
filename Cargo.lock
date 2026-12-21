@@ -6190,6 +6190,7 @@ dependencies = [
  "unicode-segmentation",
  "vela-core",
  "vela-mcp",
+ "vela-terminal",
  "winresource",
  "wl-clipboard-rs",
 ]
@@ -6237,6 +6238,17 @@ dependencies = [
  "toml_edit 0.25.19+spec-1.1.0",
  "vela-core",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "vela-terminal"
+version = "0.2.1"
+dependencies = [
+ "alacritty_terminal",
+ "libc",
+ "tempfile",
+ "toml 1.2.1+spec-1.1.0",
+ "vela-core",
 ]
 
 [[package]]

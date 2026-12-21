@@ -9,7 +9,7 @@ use std::{
 use alacritty_terminal::vte::ansi::CursorShape;
 use vela_core::settings::TerminalConfigSource;
 
-use super::colors::Palette;
+use crate::colors::Palette;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OptionAsAlt {
@@ -43,7 +43,7 @@ impl Default for ImportedConfig {
         Self {
             path: None,
             source: None,
-            family: crate::theme::monospace().into(),
+            family: crate::hooks::monospace().into(),
             variants: Default::default(),
             size: 11.,
             palette: Palette::default(),
@@ -61,11 +61,11 @@ impl ImportedConfig {
     }
 
     pub fn resolved_family(&self, names: &[String]) -> &str {
-        let fallback = crate::theme::monospace();
-        if crate::theme::family_key_eq(&self.family, fallback)
+        let fallback = crate::hooks::monospace();
+        if crate::hooks::family_eq(&self.family, fallback)
             || names
                 .iter()
-                .any(|name| crate::theme::family_key_eq(name, &self.family))
+                .any(|name| crate::hooks::family_eq(name, &self.family))
         {
             &self.family
         } else {
@@ -76,7 +76,7 @@ impl ImportedConfig {
     pub fn resolve_family(&mut self, names: &[String]) {
         let family = self.resolved_family(names);
         if family != self.family {
-            crate::dev::log(format!(
+            crate::hooks::log(format!(
                 "Terminal: font {} isn't installed. Using {family}.",
                 self.family
             ));
@@ -95,13 +95,11 @@ pub const SOURCES: &[(TerminalConfigSource, &str)] = &[
     (TerminalConfigSource::None, "None"),
 ];
 
-impl gpui::Global for ImportedConfig {}
-
 pub fn load(
     source: TerminalConfigSource,
     external: Option<TerminalConfigSource>,
 ) -> ImportedConfig {
-    let override_file = crate::dev::terminal_conf().and_then(|(id, path)| {
+    let override_file = crate::hooks::conf_override().and_then(|(id, path)| {
         let source = match id.as_str() {
             "kitty" => TerminalConfigSource::Kitty,
             "ghostty" => TerminalConfigSource::Ghostty,
@@ -357,7 +355,7 @@ fn size(config: &mut ImportedConfig, value: f32) {
 fn family(config: &mut ImportedConfig, value: &str) {
     if !value.is_empty() {
         config.family = if value.eq_ignore_ascii_case("monospace") {
-            crate::theme::monospace().into()
+            crate::hooks::monospace().into()
         } else {
             value.into()
         };

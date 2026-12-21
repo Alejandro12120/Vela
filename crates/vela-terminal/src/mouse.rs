@@ -4,7 +4,7 @@ use std::iter::repeat_n;
 
 /// Most of the code, and specifically the constants, in this are copied from Alacritty,
 /// with modifications for our circumstances
-use gpui::{Modifiers, MouseButton};
+use crate::input::{Modifiers, MouseButton};
 
 use alacritty_terminal::{index::Point, term::TermMode as Modes};
 
@@ -42,20 +42,20 @@ enum MouseButtonCode {
 impl MouseButtonCode {
     fn from_move_button(e: Option<MouseButton>) -> Self {
         match e {
-            Some(gpui::MouseButton::Left) => MouseButtonCode::LeftMove,
-            Some(gpui::MouseButton::Middle) => MouseButtonCode::MiddleMove,
-            Some(gpui::MouseButton::Right) => MouseButtonCode::RightMove,
-            Some(gpui::MouseButton::Navigate(_)) => MouseButtonCode::Other,
+            Some(MouseButton::Left) => MouseButtonCode::LeftMove,
+            Some(MouseButton::Middle) => MouseButtonCode::MiddleMove,
+            Some(MouseButton::Right) => MouseButtonCode::RightMove,
+            Some(MouseButton::Navigate(_)) => MouseButtonCode::Other,
             None => MouseButtonCode::NoneMove,
         }
     }
 
     fn from_button(e: MouseButton) -> Self {
         match e {
-            gpui::MouseButton::Left => MouseButtonCode::LeftButton,
-            gpui::MouseButton::Middle => MouseButtonCode::MiddleButton,
-            gpui::MouseButton::Right => MouseButtonCode::RightButton,
-            gpui::MouseButton::Navigate(_) => MouseButtonCode::Other,
+            MouseButton::Left => MouseButtonCode::LeftButton,
+            MouseButton::Middle => MouseButtonCode::MiddleButton,
+            MouseButton::Right => MouseButtonCode::RightButton,
+            MouseButton::Navigate(_) => MouseButtonCode::Other,
         }
     }
 
@@ -64,7 +64,7 @@ impl MouseButtonCode {
     }
 }
 
-pub(crate) fn scroll_report(
+pub fn scroll_report(
     point: Point,
     lines: i32,
     modifiers: Modifiers,
@@ -79,9 +79,9 @@ pub(crate) fn scroll_report(
         .map(|report| repeat_n(report, lines.unsigned_abs() as usize))
 }
 
-pub(crate) fn mouse_button_report(
+pub fn mouse_button_report(
     point: Point,
-    button: gpui::MouseButton,
+    button: MouseButton,
     modifiers: Modifiers,
     pressed: bool,
     mode: Modes,
@@ -100,7 +100,7 @@ pub(crate) fn mouse_button_report(
     }
 }
 
-pub(crate) fn mouse_moved_report(
+pub fn mouse_moved_report(
     point: Point,
     button: Option<MouseButton>,
     modifiers: Modifiers,

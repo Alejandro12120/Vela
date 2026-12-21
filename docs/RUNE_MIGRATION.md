@@ -29,11 +29,45 @@ Its code is reused here, but the `spikes/` directory is not part of this branch.
     `raised` with a 1 px `control_border`. That border measures 3.15–3.91:1
     against the track across all built-in themes: Vela light 3.25:1, Vela
     dark 3.15:1. The headless test `selected_session_pill_contrasts_with_its_track`
-    enforces at least 3:1. Only this switch changes; every other segmented
-    control keeps GPUI's look.
+    enforces at least 3:1. Change e later brings the other buttons and
+    segmented controls to this look.
   - **d. File-list icons stay exactly as in GPUI** (F3): the same Lucide
     icons in one colour, as GPUI draws them, with no blue folders like the
     spike.
+
+  - **e. Filled pill buttons** (R1, user request 2026-12-21): every other
+    button follows the Files/Terminal switch. No button draws a coloured or
+    accent border in any state. Bordered GPUI buttons (Secondary, the
+    sidebar's settings and update squares, the header's Edits, Disconnect
+    and "Open in …", dialog Cancel, the Files source picker and the form's
+    icon trigger) are pills filled with the text colour at 6 % at rest, 10 %
+    on hover and 16 % pressed, over a transparent 1 px border so sizes stay
+    GPUI's. Selected or open buttons (Settings while open, Edits with its
+    popover, the open icon picker, the chosen icon cell) are raised like the
+    selected switch pill: the `raised` fill, a 1 px `control_border` edge
+    and the same soft shadow. Primary keeps its accent fill and the
+    destructive confirmations their danger fill or label. Borderless GPUI
+    controls (toolbar and tab icons, pin buttons, disclosures, text actions)
+    stay unfilled at rest with the same neutral hover and press tints. The
+    segmented controls (the form's SSH Key | Password) take the switch's
+    look: a borderless `hover` track and a raised selected segment.
+    A server row no longer draws an accent outline while its menu is open or
+    while it is dragged. The dragged card keeps its raised fill and shadow.
+    Disabled buttons keep GPUI's dimming. Text fields, checkboxes, radio
+    dots, switches, list and menu rows and terminal tabs are unchanged.
+    Keyboard focus draws a 2 px accent ring 1 px outside the pill, after
+    Tab only (`El::focus_ring`, CSS `:focus-visible` with an outline
+    offset). It stays visible on neutral, raised, primary and danger fills,
+    and the gap keeps it from reading as a border colour. The switch's
+    pills use the same ring. The headless test
+    `pill_buttons_contrast_in_every_state` checks every built-in theme on
+    the panel, sidebar and background surfaces. Labels stay at least
+    10.03:1 on the neutral fills. The raised pill's edge stays at least
+    3.31:1 on the surface and 3.15:1 on the segmented track. The focus ring
+    stays at least 4.95:1. In Vela light the edge measures 3.45:1 on the
+    panel and 3.31:1 on the sidebar, and the ring 5.17:1. Vela dark gives
+    3.65:1, 3.49:1 and 6.70:1. Primary labels keep 4.5:1. The themes' own
+    primary hover, unchanged from GPUI, goes down to 4.30:1 (Amber light).
 
   Anything the spike added that GPUI does not have is out: no "This
   Computer" sidebar card, no "This Computer / Local shell · 142×64" header,
@@ -291,6 +325,12 @@ separate workspace like the spike's is not needed.
 
     Both apps stop on the same row after the same wheel run (GPUI 3267, Rune
     3241: GPUI's rows are 24.8 pt, below).
+- [x] **R1: filled pill buttons (change e).** The shared styles live in
+  `components/button.rs` (`pill`, `raised`, `ghost`, `focus` and
+  `ButtonStyle`). The segmented control and the switch use them, and so do
+  the sidebar, header, form, dialog, Files, transfer and Permissions
+  buttons. The F1 states are recaptured in
+  `/var/tmp/vela-rune-r1-captures/` against F1's GPUI images.
 - [ ] **F4: settings modal.** Nav and search; Appearance (theme picker,
   editor, colour pickers, glass); Interface, Agent, Editor and Terminal;
   Statistics; Updates.
@@ -326,10 +366,10 @@ does) and re-check native drags on Hyprland with the virtual pointer.
 
 Each phase lists here what still differs from GPUI and why.
 
-- **Focus borders** (F0): buttons and segmented controls draw their accent
-  focus border for keyboard focus only (`El::focus_border`, CSS
-  `:focus-visible`). GPUI also draws it after a click. The Heyrico skill asks
-  for focus-visible. Text fields keep GPUI's border on any focus (F1), as
+- **Focus indicators** (F0, change e): buttons and segmented controls show
+  keyboard focus only (CSS `:focus-visible`), as the accent ring of change
+  e. GPUI also draws its accent border after a click. The Heyrico skill
+  asks for focus-visible. Text fields keep GPUI's border on any focus (F1), as
   browsers do for `:focus-visible` on inputs.
 - **Tooltips** (F0): Rune's `El::help` tooltips use GPUI's surface: raised,
   1 px border, 6 px radius, 8×4 px padding, 12 px text. Their delay and fade

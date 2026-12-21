@@ -740,8 +740,6 @@ fn scroll_body(dialog: &PermissionsDialog, server: &str, body: El, t: &Theme) ->
     let [offset, overflow, height] = dialog.scroll;
     if overflow > 0. && height > 0. {
         let offset = offset.clamp(0., overflow);
-        let thumb = (height * (height / (height + overflow))).clamp(20f32.min(height), height);
-        let top = (height - thumb) * (offset / overflow);
         let clear = Theme::fade(t.raised, 0.);
         let fade = 12f32.min(height / 2.);
         // The fades go first so the bar draws over them, as GPUI leaves the
@@ -768,14 +766,7 @@ fn scroll_body(dialog: &PermissionsDialog, server: &str, body: El, t: &Theme) ->
                     .gradient(clear, t.raised),
             );
         }
-        indicator = indicator.child(
-            el().absolute_frac(1., 0.)
-                .ml(-4.)
-                .w(4.)
-                .h_full()
-                .fill(t.selection)
-                .child(el().absolute(0., top).w(4.).h(thumb).fill(t.secondary_text)),
-        );
+        indicator = indicator.children(modal::scroll_bar(dialog.scroll, t));
         region = region.child(indicator);
     }
     region

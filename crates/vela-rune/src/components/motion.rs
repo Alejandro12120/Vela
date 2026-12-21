@@ -2,7 +2,7 @@
 //! short transitions that never delay input. Rune renders the end state
 //! under Reduce Motion.
 
-use rune::{El, LoopSpec, Spring, Transition};
+use rune::{Curve, Easing, El, LoopSpec, Spring, Transition};
 
 /// Colour and opacity, in seconds.
 pub const FAST: f32 = 0.12;
@@ -22,6 +22,27 @@ pub fn spring() -> Spring {
 /// Fades the element in from `rise` px below its place, as GPUI's `appear`.
 pub fn appear(el: El, rise: f32) -> El {
     el.transition(Transition::offset(0., rise).combined(Transition::opacity()))
+}
+
+/// GPUI's `ease_out_quint`.
+const OUT_QUINT: Easing = Easing::cubic(0.22, 1., 0.36, 1.);
+
+/// Fades the element in from `rise` px below its place over `enter` seconds
+/// and out towards `fall` px below it over `exit` seconds.
+pub fn rise(el: El, rise: f32, enter: f32, fall: f32, exit: f32) -> El {
+    let from = |y| Transition::offset(0., y).combined(Transition::opacity());
+    el.transition(Transition::asymmetric(from(rise), from(fall)))
+        .transition_motion(
+            Curve::tween(enter, OUT_QUINT),
+            Curve::tween(exit, OUT_QUINT),
+        )
+}
+
+/// Fades the element in from `rise` px below its place; it goes at once.
+pub fn enter(el: El, rise: f32, secs: f32) -> El {
+    let from = Transition::offset(0., rise).combined(Transition::opacity());
+    el.transition(Transition::asymmetric(from, Transition::none()))
+        .transition_motion(Curve::tween(secs, OUT_QUINT), Curve::tween(secs, OUT_QUINT))
 }
 
 /// Fades the element in and out without moving it.

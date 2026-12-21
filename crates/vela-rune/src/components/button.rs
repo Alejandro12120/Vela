@@ -156,6 +156,39 @@ pub fn icon_text_button(
         )
 }
 
+/// A 24 px button with 12 px text for dense settings rows.
+pub fn small_button(key: impl Into<String>, label: &str, variant: Variant, t: &Theme) -> El {
+    shell(key, variant, t)
+        .h(24.)
+        .px(9.)
+        .label(label)
+        .child(small_text(label, variant, t))
+}
+
+/// [`small_button`] with a leading 16 px icon.
+pub fn small_icon_text_button(
+    key: impl Into<String>,
+    name: IconName,
+    label: &str,
+    variant: Variant,
+    t: &Theme,
+) -> El {
+    shell(key, variant, t)
+        .h(24.)
+        .px(9.)
+        .gap(6.)
+        .label(label)
+        .child(icon(name).color(text_color(variant, t)))
+        .child(small_text(label, variant, t))
+}
+
+fn small_text(label: &str, variant: Variant, t: &Theme) -> El {
+    text(label)
+        .font(type_::META_MEDIUM)
+        .color(text_color(variant, t))
+        .a11y_hidden()
+}
+
 /// A borderless 28 px icon control for dialog headers: the 16 px icon is
 /// secondary text that turns primary on hover.
 pub fn ghost_icon_button(key: impl Into<String>, label: &str, name: IconName, t: &Theme) -> El {

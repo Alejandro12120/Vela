@@ -79,3 +79,22 @@ pub fn overlay<S: 'static>(
 pub fn footer() -> El {
     row().gap(8.).justify_end().items_center()
 }
+
+/// GPUI's scroll indicator: a 4 px bar at the right edge while the content
+/// overflows. `scroll` is the offset, the overflow and the viewport height.
+pub fn scroll_bar(scroll: [f32; 3], t: &Theme) -> Option<El> {
+    let [offset, overflow, height] = scroll;
+    if overflow <= 0. || height <= 0. {
+        return None;
+    }
+    let thumb = (height * (height / (height + overflow))).clamp(20f32.min(height), height);
+    let top = (height - thumb) * (offset.clamp(0., overflow) / overflow);
+    Some(
+        el().pin(None, Some(0.), Some(0.), Some(0.))
+            .w(4.)
+            .inert()
+            .a11y_hidden()
+            .fill(t.selection)
+            .child(el().absolute(0., top).w(4.).h(thumb).fill(t.secondary_text)),
+    )
+}

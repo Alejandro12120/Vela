@@ -63,7 +63,8 @@ pub fn slider(key: impl Into<String>, label: &str, value: u8, enabled: bool, t: 
     if enabled {
         body.focusable(true).focus_ring(1., 0., t.accent)
     } else {
-        body.opacity(0.55).disabled(true)
+        // Settings dims the whole row.
+        body.disabled(true)
     }
 }
 

@@ -37,17 +37,57 @@ fn pane_with_sink() -> (TermPane, Sink) {
     (pane, sink)
 }
 
-/// A program that keeps the PTY open.
+/// A program that keeps the PTY open: `cat` on Unix, an idle `cmd.exe`
+/// on Windows.
 fn idle_shell() -> (String, Vec<std::ffi::OsString>) {
-    ("/bin/cat".into(), Vec::new())
+    #[cfg(unix)]
+    {
+        ("/bin/cat".into(), Vec::new())
+    }
+    #[cfg(windows)]
+    {
+        let cmd = vela_core::platform::system_tool("cmd.exe");
+        (
+            cmd.to_string_lossy().into_owned(),
+            vec!["/D".into(), "/Q".into(), "/K".into()],
+        )
+    }
 }
 
 /// Prints `hola` and stays open for a moment.
 fn hola_shell() -> (String, Vec<std::ffi::OsString>) {
-    (
-        "/bin/sh".into(),
-        vec!["-c".into(), "printf 'hola\\n'; sleep 0.5".into()],
-    )
+    #[cfg(unix)]
+    {
+        (
+            "/bin/sh".into(),
+            vec!["-c".into(), "printf 'hola\\n'; sleep 0.5".into()],
+        )
+    }
+    #[cfg(windows)]
+    {
+        let cmd = vela_core::platform::system_tool("cmd.exe");
+        (
+            cmd.to_string_lossy().into_owned(),
+            vec![
+                "/D".into(),
+                "/C".into(),
+                "echo hola& ping -n 2 127.0.0.1 >NUL".into(),
+            ],
+        )
+    }
+}
+
+fn exit_status(code: u32) -> std::process::ExitStatus {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        std::process::ExitStatus::from_raw((code as i32) << 8)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::ExitStatusExt;
+        std::process::ExitStatus::from_raw(code)
+    }
 }
 
 fn bosque() -> TerminalColors {
@@ -130,10 +170,9 @@ fn running_files_starts_idle_uses_prompt_and_allocates_for_alternate_screen() {
 
 #[test]
 fn hidden_clean_exit_closes_but_failure_and_spawn_error_stay() {
-    use std::os::unix::process::ExitStatusExt;
     let mut pane = pane();
     let mut exits = 0;
-    for (status, closes) in [(0, true), (256, false)] {
+    for (status, closes) in [(0, true), (1, false)] {
         pane.stop();
         let child = Terminal::new(&pane.settings, GridSize::INITIAL);
         pane.attach(child);
@@ -142,9 +181,7 @@ fn hidden_clean_exit_closes_but_failure_and_spawn_error_stay() {
         {
             let listener = &pane.terminal.as_ref().unwrap().listener;
             listener.send_event(TermEvent::Title("background task".into()));
-            listener.send_event(TermEvent::ChildExit(std::process::ExitStatus::from_raw(
-                status,
-            )));
+            listener.send_event(TermEvent::ChildExit(exit_status(status)));
             listener.finish();
         }
         let (_, lifecycle) = pane.poll();

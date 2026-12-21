@@ -1528,6 +1528,6 @@ pub fn terminal_here_command(directory: &Path) -> Result<String, String> {
     vela_core::terminal_here_command(&directory).map_err(|error| error.to_string())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "pane_tests.rs"]
 mod tests;

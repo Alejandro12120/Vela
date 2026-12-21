@@ -141,7 +141,6 @@ pub fn cleanup(root: &Path, paths: &[PathBuf]) -> io::Result<()> {
     cleanup_matching(root, paths, |_| true)
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn cleanup_before(
     root: &Path,
     paths: &[PathBuf],

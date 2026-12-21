@@ -625,7 +625,10 @@ kind = "password"
 
         save(dir.path(), servers.clone()).unwrap();
         let text = fs::read_to_string(dir.path().join("servers.toml")).unwrap();
-        assert!(!text.contains("icon"), "no icon key until one is chosen:\n{text}");
+        assert!(
+            !text.contains("icon"),
+            "no icon key until one is chosen:\n{text}"
+        );
 
         let mut chosen = servers;
         chosen[0].icon = Some("database".into());

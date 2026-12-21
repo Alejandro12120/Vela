@@ -216,8 +216,7 @@ separate workspace like the spike's is not needed.
   - The row menu has no "MCP Access…" item yet. GPUI only shows it when MCP
     is enabled (off by default), and the MCP sheet comes in F5.
   - The Edits popover shows its empty state until remote edits arrive in
-    F3. The Settings gear and update install log a placeholder until F4.
-    The update button and its checking, available, confirm, installing and
+    F3, and the Settings gear and update install until F4. The update button and its checking, available, confirm, installing and
     error states are real and read `vela-core`'s updater.
   - `VELA_DEV_WINDOW_FLOAT` is read but has no effect: Rune has no floating
     window kind, and on Hyprland GPUI does not float from it either.
@@ -261,8 +260,8 @@ separate workspace like the spike's is not needed.
     cache as before (vela-core).
   - [x] The live palette: the view notices a changed theme or glass and
     `poll` hands it to every running PTY. Theme or imported colours, and
-    Reload, go through `Workspace::read_terminal_config` (Settings → Terminal
-    lands in F4).
+    Reload, go through `Workspace::read_terminal_config`, called from
+    Settings → Terminal (F4).
   - [x] "Open in …" launches the external terminal (copied from vela-app),
     with its launch error shown in the terminal.
   - [x] `VELA_DEV_VIEW=terminal`, `VELA_DEV_TERMINAL_TABS`,
@@ -379,8 +378,7 @@ separate workspace like the spike's is not needed.
   - A wheel outside the file menu closes it and scrolls the list, as GPUI
     (`modal_wheel_outside`). Rune measures the real offset change where
     GPUI summed event deltas.
-  - "Clear edit copies?" opens only with `VELA_DEV_EMPTY_CONFIRM` until
-    Settings → Editor lands in F4. Quit cleanup of edit copies and staging
+  - "Clear edit copies?" opens from Settings → Editor (F4). Quit cleanup of edit copies and staging
     runs from the window's close hook.
   - Tree rows carry no `aria-selected`, and the `[keys]` trace has no
     `FileList` actions yet.
@@ -411,9 +409,56 @@ separate workspace like the spike's is not needed.
   between panes, a move into a folder, idle memory, and the F1 captures of
   the empty list and the failed sign-in (light and dark, 736 and 1100 px),
   which match the earlier ones.
-- [ ] **F4: settings modal.** Nav and search; Appearance (theme picker,
-  editor, colour pickers, glass); Interface, Agent, Editor and Terminal;
-  Statistics; Updates.
+- [x] **F4: settings modal.**
+  - [x] The modal: opening and closing motion, Reduce Motion, the remembered
+    section, focus on the search field, Esc by layers (dropdown, colour
+    picker, theme editor, search text, modal), the backdrop, Cmd/Ctrl+`,` and
+    the sidebar gear; the nav with search and "No matching settings".
+  - [x] Appearance (colour scheme, theme cards and orbs, create, edit, export
+    and delete user themes, the theme editor with contrast warnings, the
+    terminal group and the colour picker) and Interface (glass).
+  - [x] SSH Agent, Editor (with "Clear edit copies?") and Terminal, applied
+    live to open panes and terminals and saved in the same `settings.toml`
+    format through `vela-core`.
+  - [x] Statistics on `vela_core::usage`, and Updates with the real check,
+    confirmation, download, replacement and restart.
+  - [x] `VELA_DEV_SETTINGS` and the other Settings variables with GPUI's
+    values, and the GPUI tests of these modules on Rune's headless harness.
+
+  F4 notes:
+
+  - The code is in `crates/vela-rune/src/settings/`: `mod.rs` (state, modal
+    and keys), `nav.rs`, `pages.rs`, `glass.rs`, `menu.rs`, `field.rs`,
+    `theme_editor.rs`, `color_picker.rs` and `statistics.rs`.
+  - The MCP page is in the nav and says its settings are not here yet. Its
+    contents, and search results that point into them, are F5.
+  - A hidden terminal can't hold the keyboard behind a Rune modal, so with
+    `VELA_DEV_SETTINGS` and `VELA_DEV_VIEW=terminal` Esc closes Settings. In
+    GPUI it reaches the terminal.
+  - A press outside an open dropdown or colour picker only closes it. GPUI
+    also passes it to the control below.
+  - Dropdowns always rise 4 px into place. In GPUI the direction depends on
+    the side they open on.
+  - Focus accents show for the keyboard only, except in text fields.
+  - Rune rounds what GPUI's rectangular clipping leaves square: the colour
+    scheme miniatures and the ends of the hue bar. The alpha checkerboard has
+    4 px squares in logical pixels, not device pixels.
+  - Return presses the focused button window-wide (`Cx::press_on_return`), as
+    in GPUI. F1–F3 only reacted to Space, and their dialogs confirmed on
+    Return even with Cancel focused; both are fixed.
+  - The text caret is the accent colour everywhere, as in GPUI.
+  - In a narrow window GPUI breaks the "Socket" label letter by letter beside
+    the open socket field. Rune keeps the label and narrows the field.
+  - The remaining offsets are GPUI's rounding: it truncates sizes to device
+    pixels, so at scale 1.25 its rows are up to 1 px shorter than Rune's and
+    the lower rows of a page drift by a few pixels. A description can also
+    fit one more word per line in Rune.
+  - The updater was run end to end with the `VELA_DEV_UPDATE_*` overrides
+    against a loopback server and a scratch copy of the binary: the archive
+    was verified, the copy replaced (checked by hash) and restarted. A
+    tampered archive showed the checksum error and left the copy alone.
+  - 30 states, light and dark, 736 and 1100 px, both apps side by side, are
+    in `/var/tmp/vela-rune-f4-captures/final/`.
 - [ ] **F5: MCP UI.**
 - [ ] **F6: switch-over.** `vela-rune` becomes `crates/vela-app` and the
   `vela` binary. Delete GPUI, then update packaging and docs and take the
@@ -462,6 +507,17 @@ notes predate it.
 
 After the bump to Rune `0951b59a` (P), the same measurement gives 71.9 / 66.4
 MiB in Files and 72.3 / 66.2 MiB in Terminal.
+
+F4 gives 74.3 / 68.7 MiB in Files (one run), and 64.3 / 58.7 MiB with no
+connection. Opening and closing Settings 30 times keeps RSS within 0.3 MiB of
+the first time, and 11 visits to Statistics leave no sampler thread, file or
+CPU use behind (17 threads and 45 files before, 16 and 45 after; 0–1 ticks in
+3 s).
+
+These figures need a warm `XDG_CACHE_HOME`. A first launch with an empty cache
+builds Rune's font index and Mesa's shader cache and stays at about 159 MiB PSS
+until it restarts (GPUI: 114 MiB cold, 107 MiB warm). Measure with a cache that
+an earlier run has filled.
 
 ## `drag_out` in the second pane (spike limitation 1)
 

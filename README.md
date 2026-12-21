@@ -141,7 +141,7 @@ Hover over the operation in an MCP approval to read the full paths or command. T
 
 ## Build from source
 
-Building from source requires Rust `1.98.1`, pinned in [`rust-toolchain.toml`](rust-toolchain.toml).
+Building from source requires Rust `1.99.1`, pinned in [`rust-toolchain.toml`](rust-toolchain.toml).
 
 <details>
 <summary>Show Linux packages and build commands</summary>

@@ -722,15 +722,20 @@ pub fn strip(queue: &Transfers, server: &str, width: f32, t: &Theme) -> El {
         );
     }
     if !queue.rows.is_empty() {
+        // GPUI springs a `max_h` between 0 and HISTORY_HEIGHT over content
+        // that is always shorter, so the region takes the history's own
+        // height. A closed history is inert and hidden, as GPUI renders
+        // nothing then; it stays mounted so closing still animates.
+        let mut content = history(queue, server, t);
+        if !queue.expanded {
+            content = content.inert().a11y_hidden();
+        }
         strip = strip.child(
             el().key("transfer-history-region")
                 .w_full()
-                .clip_rounded(0.)
-                .animated_height(
-                    if queue.expanded { HISTORY_HEIGHT } else { 0. },
-                    motion::spring(),
-                )
-                .children(queue.expanded.then(|| history(queue, server, t))),
+                .max_h(HISTORY_HEIGHT)
+                .animated_height_auto(queue.expanded, motion::spring())
+                .child(content),
         );
     }
     if let Some((_, notice)) = queue
@@ -799,6 +804,7 @@ fn history(queue: &Transfers, server: &str, t: &Theme) -> El {
     let clear = server.to_owned();
     let mut list = col()
         .key("transfer-history")
+        .w_full()
         .max_h(170.)
         .px(8.)
         .scroll(rune::ScrollSpec::default());
@@ -815,8 +821,8 @@ fn history(queue: &Transfers, server: &str, t: &Theme) -> El {
             list = list.child(line);
         }
     }
-    col().child(list).child(
-        row().justify_end().padding(8.).child(
+    col().w_full().child(list).child(
+        row().w_full().justify_end().padding(8.).child(
             button("clear-jobs", "Clear", Variant::Secondary, t)
                 .h(25.)
                 .on_press(move |s: &mut App| {
@@ -854,6 +860,7 @@ fn history_heading(item: &Row, has_bottom_pad: bool, t: &Theme) -> El {
     let bytes = metadata::format_size(item.totals.bytes);
     let mut heading = col()
         .key(format!("transfer-job/{}", item.id))
+        .w_full()
         .border_sides([1., 0., 0., 0.], t.border)
         .pt(4.);
     if has_bottom_pad {
@@ -861,6 +868,7 @@ fn history_heading(item: &Row, has_bottom_pad: bool, t: &Theme) -> El {
     }
     heading.child(
         row()
+            .w_full()
             .justify_between()
             .gap(8.)
             .child(

@@ -185,6 +185,9 @@ pub struct PermissionsDialog {
     octal_focused: bool,
     running: Option<Running>,
     pane: u64,
+    /// Where the body is scrolled, for its indicator: offset, range and
+    /// viewport height.
+    scroll: [f32; 3],
 }
 
 const MONO_BODY: rune::TextStyle = rune::TextStyle::new(13., 400.).lh(type_::LINE).mono();
@@ -209,6 +212,7 @@ impl PermissionsDialog {
             octal_focused: true,
             running: None,
             pane,
+            scroll: [0.; 3],
         }
     }
 
@@ -704,11 +708,7 @@ pub fn view(dialog: &PermissionsDialog, server: &str, t: &Theme) -> El {
         "permissions-dialog",
         "Permissions",
         None,
-        col()
-            .key("permissions-scroll")
-            .min_h(0.)
-            .scroll(rune::ScrollSpec::default())
-            .child(body),
+        scroll_body(dialog, server, body, t),
         footer(dialog, server, t),
         t,
         true,
@@ -721,6 +721,68 @@ pub fn view(dialog: &PermissionsDialog, server: &str, t: &Theme) -> El {
         }
         false
     })
+}
+
+/// GPUI's scrolling dialog body: a 12 px gutter on the right for a 4 px
+/// indicator, which shows while the body overflows, with 12 px fades over the
+/// edges that hide content, and 16 px under the last section.
+fn scroll_body(dialog: &PermissionsDialog, server: &str, body: El, t: &Theme) -> El {
+    let server = server.to_owned();
+    let scroller = col()
+        .key("permissions-scroll")
+        .shrink()
+        .min_h(0.)
+        .pr(12.)
+        .scroll(rune::ScrollSpec::default())
+        .on_scroll_offset_state(move |s: &mut App, pos: rune::ScrollPos, _: &mut Tx| {
+            if let Some(dialog) = dialog_mut(s, &server) {
+                dialog.scroll = [pos.offset[1], pos.max[1], pos.viewport[1]];
+            }
+        })
+        .child(col().w_full().pb(16.).child(body));
+    let mut region = col().w_full().shrink().min_h(0.).child(scroller);
+    let [offset, overflow, height] = dialog.scroll;
+    if overflow > 0. && height > 0. {
+        let offset = offset.clamp(0., overflow);
+        let thumb = (height * (height / (height + overflow))).clamp(20f32.min(height), height);
+        let top = (height - thumb) * (offset / overflow);
+        let clear = Theme::fade(t.raised, 0.);
+        let fade = 12f32.min(height / 2.);
+        // The fades go first so the bar draws over them, as GPUI leaves the
+        // bar out of its fades.
+        let mut indicator = el()
+            .absolute(0., 0.)
+            .w_full()
+            .h_full()
+            .inert()
+            .a11y_hidden();
+        if offset > 0. {
+            indicator = indicator.child(
+                el().absolute(0., 0.)
+                    .w_full()
+                    .h(fade)
+                    .gradient(t.raised, clear),
+            );
+        }
+        if offset < overflow {
+            indicator = indicator.child(
+                el().absolute(0., height - fade)
+                    .w_full()
+                    .h(fade)
+                    .gradient(clear, t.raised),
+            );
+        }
+        indicator = indicator.child(
+            el().absolute_frac(1., 0.)
+                .ml(-4.)
+                .w(4.)
+                .h_full()
+                .fill(t.selection)
+                .child(el().absolute(0., top).w(4.).h(thumb).fill(t.secondary_text)),
+        );
+        region = region.child(indicator);
+    }
+    region
 }
 
 /// A 16 px box: an accent fill with a check or a dash, or an empty outline.

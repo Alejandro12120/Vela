@@ -139,6 +139,8 @@ pub struct Pane {
     pub active: bool,
     pub list_focused: bool,
     pub width: f32,
+    /// The pane's left edge in window points.
+    pub left_x: f32,
     pub list_height: f32,
     pub scroll_y: f32,
     revision: u64,
@@ -166,6 +168,9 @@ pub struct Pane {
     /// An external file drag over the pane: Some(None) for its folder,
     /// Some(Some(folder)) for a folder row.
     pub external_hover: Option<Option<Arc<Path>>>,
+    /// Which of the pane's own drop zones (`toolbar`, `header`, `list`) an
+    /// external drag is over, while `external_hover` is `Some(None)`.
+    pub external_zone: &'static str,
     /// The path field's width, for its suggestions.
     pub path_width: f32,
     pub out: Vec<PaneOut>,
@@ -213,6 +218,7 @@ impl Pane {
             active: false,
             list_focused: false,
             width: 0.,
+            left_x: 0.,
             list_height: 0.,
             scroll_y: 0.,
             revision: 0,
@@ -235,6 +241,7 @@ impl Pane {
             finder_shared,
             other_remote: None,
             external_hover: None,
+            external_zone: "",
             path_width: 0.,
             out: Vec::new(),
             inbox,
@@ -369,9 +376,14 @@ impl Pane {
                             pane.input = TextEdit::new(text.as_str());
                             let end = pane.input.text.len();
                             pane.input.set_selection(end, end);
-                            pane.input.focused = true;
-                            tx.focus(pane.path_key(), false);
-                            pane.path_edited(true);
+                            // Both panes take the text. GPUI's remote pane
+                            // lists last after autoconnect and keeps focus.
+                            let remote = matches!(pane.source, Source::Remote(_));
+                            if remote || dev::autoconnect().is_none() {
+                                pane.input.focused = true;
+                                tx.focus(pane.path_key(), false);
+                                pane.path_edited(true);
+                            }
                         }
                     }
                 }
@@ -1371,7 +1383,7 @@ impl Pane {
                     self.out.push(PaneOut::Permissions);
                 }
             }
-            "menu" => self.open_menu(Some(index), 54., 125., tx),
+            "menu" => self.open_menu(Some(index), self.left_x + 54., 125., tx),
             _ => {}
         }
     }

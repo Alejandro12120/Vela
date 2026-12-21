@@ -54,7 +54,15 @@ pub fn overlay<S: 'static>(
                         .truncate(),
                 ),
         )
-        .child(col().key(format!("{key}/body")).min_h(0.).child(body))
+        // The body gives way first when the window is short, so a scrolling
+        // body keeps the title and footer in view (GPUI's `min_h_0` scroller).
+        .child(
+            col()
+                .key(format!("{key}/body"))
+                .shrink()
+                .min_h(0.)
+                .child(body),
+        )
         .child(footer);
     el().key(format!("{key}/backdrop"))
         .absolute(0., 0.)

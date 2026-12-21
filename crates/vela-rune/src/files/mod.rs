@@ -224,7 +224,7 @@ impl Files {
         if let Some(dialog) = self.transfers.permissions.as_mut() {
             changed |= dialog.tick(tx);
         }
-        self.dev_tick(tx);
+        changed |= self.dev_tick(tx);
         for pane in self.panes_mut() {
             if let Some(left) = pane.spring_tick(tx) {
                 tx.wake_after(left);

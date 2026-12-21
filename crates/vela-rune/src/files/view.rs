@@ -4,7 +4,7 @@
 
 use std::{path::PathBuf, rc::Rc, sync::Arc, time::SystemTime};
 
-use rune::{Cursor, El, Phase, Tx, col, el, row, text};
+use rune::{Color, Cursor, El, Phase, Tx, col, el, row, text};
 use vela_core::{
     EntryKind,
     settings::{ColumnWidths, FileSort, SortColumn},
@@ -21,7 +21,10 @@ use super::{
 };
 use crate::{
     App,
-    components::{dropdown, motion, text_input},
+    components::{
+        button::{self, Variant},
+        dropdown, motion, text_input,
+    },
     icons::{IconName, icon, sized},
     keys::shortcut,
     theme::{Theme, type_},
@@ -274,7 +277,57 @@ fn toolbar(pane: &Pane, t: &Theme) -> El {
     if t.glassy {
         bar = bar.fill(t.chrome(t.panel));
     }
-    external_drop_zone(pane, bar, None, t)
+    external_drop_zone(pane, bar, None, "toolbar", t)
+}
+
+/// The path bar's directory suggestions. Rune stacks anchored overlays in
+/// tree order, so the pane adds them after its list, as it does the menu.
+fn suggestions(pane: &Pane, t: &Theme) -> Option<El> {
+    if pane.completion_names.is_empty() {
+        return None;
+    }
+    let id = pane.id;
+    let height = dropdown::menu_height(pane.completion_names.len().min(8), 0);
+    let panel = dropdown::panel(format!("{}/suggestions", pane.key()), t)
+        .min_w(0.)
+        .max_h(height)
+        .scroll(rune::ScrollSpec::default())
+        .children(
+            pane.completion_names
+                .iter()
+                .enumerate()
+                .map(|(index, name)| {
+                    let mut item = dropdown::item(
+                        format!("{}/suggestion/{index}", pane.key()),
+                        name,
+                        false,
+                        t,
+                    )
+                    .focusable(false)
+                    .press_on_down()
+                    .on_press(move |s: &mut App, tx: &mut Tx| {
+                        with_pane(s, id, tx, |pane, tx| {
+                            pane.completion_highlight = Some(index);
+                            pane.accept_completion(false, tx);
+                        });
+                    });
+                    if pane.completion_highlight == Some(index) {
+                        item = item.fill(t.selection);
+                    }
+                    item
+                }),
+        );
+    Some(
+        panel
+            .w(pane.path_width)
+            .anchored(
+                pane.path_key(),
+                rune::Side::Bottom,
+                rune::Align::Start,
+                dropdown::GAP,
+            )
+            .anchored_flip(false),
+    )
 }
 
 fn path_bar(pane: &Pane, t: &Theme) -> El {
@@ -302,8 +355,46 @@ fn path_bar(pane: &Pane, t: &Theme) -> El {
     .on_focus_change(move |s: &mut App, focused, tx: &mut Tx| {
         with_pane(s, id, tx, |pane, _| pane.path_focus(focused));
     });
-    let mut bar = el()
-        .key(format!("{}/path-bar", pane.key()))
+    // GPUI's field keeps its caret, at the end of the path, in view after
+    // blur, so a long path shows its tail. Rune rests a blurred field at its
+    // start, so the blurred field hides its text and an end-aligned copy under
+    // it shows the tail. The field stays on top and takes every click, and
+    // the tree keeps one shape so focusing the field doesn't remount it.
+    let focused = pane.input.focused;
+    let shown = |color: Color| if focused { color } else { Color::TRANSPARENT };
+    // The 8 px padding plus the 1 px border, clipped inside as GPUI clips the
+    // text to the field's content box.
+    let tail = el()
+        .absolute(0., 0.)
+        .w_full()
+        .h_full()
+        .px(9.)
+        .inert()
+        .child(
+            row()
+                .w_full()
+                .h_full()
+                .items_center()
+                .justify_end()
+                .clip_x()
+                .child(
+                    el().min_w_frac(1.).child(
+                        text(pane.input.text.clone())
+                            .font(type_::BODY)
+                            .color(if focused { Color::TRANSPARENT } else { t.text })
+                            .nowrap()
+                            .a11y_hidden(),
+                    ),
+                ),
+        );
+    let field = el()
+        .w_full()
+        .h(30.)
+        .radius(6.)
+        .fill(t.panel)
+        .child(tail)
+        .child(field.fill(Color::TRANSPARENT).color(shown(t.text)));
+    el().key(format!("{}/path-bar", pane.key()))
         .grow(1.)
         .shrink()
         .min_w(0.)
@@ -312,52 +403,7 @@ fn path_bar(pane: &Pane, t: &Theme) -> El {
                 pane.path_width = rect[2];
             }
         })
-        .child(field);
-    if !pane.completion_names.is_empty() {
-        let height = dropdown::menu_height(pane.completion_names.len().min(8), 0);
-        let scope = format!("{}/suggestions", pane.key());
-        let panel = dropdown::panel(scope.clone(), t)
-            .min_w(0.)
-            .max_h(height)
-            .scroll(rune::ScrollSpec::default())
-            .children(
-                pane.completion_names
-                    .iter()
-                    .enumerate()
-                    .map(|(index, name)| {
-                        let mut item = dropdown::item(
-                            format!("{}/suggestion/{index}", pane.key()),
-                            name,
-                            false,
-                            t,
-                        )
-                        .focusable(false)
-                        .press_on_down()
-                        .on_press(move |s: &mut App, tx: &mut Tx| {
-                            with_pane(s, id, tx, |pane, tx| {
-                                pane.completion_highlight = Some(index);
-                                pane.accept_completion(false, tx);
-                            });
-                        });
-                        if pane.completion_highlight == Some(index) {
-                            item = item.fill(t.selection);
-                        }
-                        item
-                    }),
-            );
-        bar = bar.child(
-            panel
-                .w(pane.path_width)
-                .anchored(
-                    pane.path_key(),
-                    rune::Side::Bottom,
-                    rune::Align::Start,
-                    dropdown::GAP,
-                )
-                .anchored_flip(false),
-        );
-    }
-    bar
+        .child(field)
 }
 
 /// Takes files dragged in from another app: remote panes upload them into
@@ -366,13 +412,21 @@ fn external_drop_zone(
     pane: &Pane,
     element: El,
     folder: Option<Arc<std::path::Path>>,
-    _t: &Theme,
+    zone: &'static str,
+    t: &Theme,
 ) -> El {
     if !super::finder::EXTERNAL_DROP || pane.source.side() != Side::Remote {
         return element;
     }
     let id = pane.id;
     let hover_folder = folder.clone();
+    // GPUI's `drag_over`: the zone under the drag takes a selection tint,
+    // a folder row in full and the pane's own zones at 35 %. Folder rows
+    // tint themselves.
+    let mut element = element;
+    if folder.is_none() && pane.external_hover == Some(None) && pane.external_zone == zone {
+        element = element.fill(t.text_selection.alpha(t.text_selection.a * 0.35));
+    }
     element
         .accepts_files(super::finder::valid_external_path)
         .on_drop_hover(move |s: &mut App, over: bool, tx: &mut Tx| {
@@ -386,8 +440,17 @@ fn external_drop_zone(
                 tx.set_drop_operation(Some(rune::DragOperation::Copy));
             }
             with_pane(s, id, tx, |pane, _| {
-                pane.external_hover = (over && super::finder::valid_external_paths(&paths))
-                    .then(|| hover_folder.clone());
+                let valid = over && super::finder::valid_external_paths(&paths);
+                if valid {
+                    pane.external_hover = Some(hover_folder.clone());
+                    pane.external_zone = zone;
+                } else if pane.external_zone == zone
+                    && pane.external_hover.as_ref() == Some(&hover_folder)
+                {
+                    // Only the zone that holds the hover clears it, whatever
+                    // order the leave and the next enter arrive in.
+                    pane.external_hover = None;
+                }
             });
         })
         .on_drop_files(move |s: &mut App, paths: &[PathBuf], tx: &mut Tx| {
@@ -535,7 +598,7 @@ fn header(pane: &Pane, columns: Columns, sort: FileSort, layout: &FileLayout, t:
             header = header.child(cell(column, label));
         }
     }
-    external_drop_zone(pane, header, None, t)
+    external_drop_zone(pane, header, None, "header", t)
 }
 
 struct RowStyle {
@@ -913,7 +976,7 @@ fn row_view(pane: &Pane, index: usize, style: &RowStyle) -> El {
             && *path != *expansion.folder
     });
     if expandable {
-        element = external_drop_zone(pane, element, Some(path.clone()), t);
+        element = external_drop_zone(pane, element, Some(path.clone()), "row", t);
     }
     // Border slices must remain opaque while a spring-loaded branch appears.
     if fading && decoration_free(pane, index) {
@@ -1031,25 +1094,20 @@ fn footer(pane: &Pane, picker: Option<&Picker>, t: &Theme) -> El {
 /// a menu of Local and the other saved servers above it.
 fn picker_view(pane: &Pane, picker: &Picker, t: &Theme) -> El {
     let id = pane.id;
-    let trigger = row()
-        .key("left-source")
-        .role("button")
+    // GPUI's Secondary button with the footer's 12 px text, medium.
+    let trigger = button::shell("left-source", Variant::Secondary, t)
         .label(format!("Left pane source: {}", picker.label))
-        .focusable(true)
         .help(picker.label.as_str())
         .h(22.)
         .min_w(0.)
         .px(4.)
         .gap(4.)
-        .items_center()
-        .radius(6.)
-        .fill(t.hover)
-        .hover_fill(t.selection)
-        .focus_border(t.accent)
-        .no_focus_ring()
+        // GPUI builds it with `button(.., "", ..)`: the empty label still
+        // takes one gap before the name.
+        .child(el())
         .child(
             text(picker.label.as_str())
-                .font(type_::META)
+                .font(type_::META_MEDIUM)
                 .color(t.text)
                 .shrink()
                 .min_w(0.)
@@ -1255,8 +1313,7 @@ fn list(pane: &Pane, columns: Columns, t: &Theme) -> El {
     let root_drop = pane
         .drop_target
         .as_ref()
-        .is_some_and(|drop| drop.target == DropKind::Root)
-        || pane.external_hover.as_ref().is_some_and(Option::is_none);
+        .is_some_and(|drop| drop.target == DropKind::Root);
     if root_drop {
         list = list.child(
             el().pin(Some(2.), Some(2.), Some(2.), Some(2.))
@@ -1266,7 +1323,7 @@ fn list(pane: &Pane, columns: Columns, t: &Theme) -> El {
                 .inert(),
         );
     }
-    external_drop_zone(pane, list, None, t)
+    external_drop_zone(pane, list, None, "list", t)
 }
 
 /// One pane: toolbar, path error, column headers, the list and the footer.
@@ -1288,6 +1345,7 @@ pub fn pane_view(
         .clip_rounded(0.)
         .on_layout(move |s: &mut App, rect: [f32; 4]| {
             if let Some(pane) = s.ws.file_pane_mut(id) {
+                pane.left_x = rect[0];
                 pane.width = rect[2];
             }
         })
@@ -1329,7 +1387,8 @@ pub fn pane_view(
             layout,
             t,
         ))
-        .child(list(pane, columns, t));
+        .child(list(pane, columns, t))
+        .children(suggestions(pane, t));
     if let Some(menu) = &pane.menu {
         view = view.child(super::menu::view(pane, menu, external, t));
     }

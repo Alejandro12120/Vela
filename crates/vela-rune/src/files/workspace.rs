@@ -591,11 +591,17 @@ impl Workspace {
 }
 
 impl Files {
-    /// Runs the `VELA_DEV_*` file actions when their time comes.
-    pub fn dev_tick(&mut self, tx: &mut Tx) {
+    /// Runs the `VELA_DEV_*` file actions when their time comes. Returns
+    /// whether the view changed.
+    pub fn dev_tick(&mut self, tx: &mut Tx) -> bool {
         if !cfg!(feature = "dev") || self.dev_done {
-            return;
+            return false;
         }
+        let before = (
+            self.dev_steps.copy,
+            self.dev_steps.transfer,
+            self.remote.external_hover.is_some(),
+        );
         let elapsed = self.created.elapsed();
         let mut pending = false;
         let half = Duration::from_millis(500);
@@ -648,12 +654,19 @@ impl Files {
             } else if elapsed < end {
                 pending = true;
                 self.remote.external_hover = Some(None);
+                self.remote.external_zone = "list";
                 tx.wake_after(end - elapsed);
             } else if self.remote.external_hover == Some(None) {
                 self.remote.external_hover = None;
             }
         }
         self.dev_done = !pending;
+        before
+            != (
+                self.dev_steps.copy,
+                self.dev_steps.transfer,
+                self.remote.external_hover.is_some(),
+            )
     }
 
     /// A move inside one pane through the session's queue.

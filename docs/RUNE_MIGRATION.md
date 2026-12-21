@@ -288,19 +288,40 @@ separate workspace like the spike's is not needed.
     byte-identical), pasting a file clipboard set the way Dolphin sets it
     (uploaded content identical), "Ready to drag" after the first remote
     drag, and editing the path field.
-  - **Deferred: drag-out to Dolphin.** Rune hands a drag off to the OS when
-    it leaves the window, but on Wayland it handles the leave only on the
-    next frame, and no frame runs while the pointer is outside, so the
-    hand-off never happens and the drag ends cancelled. App-side timers and
-    inbox jobs stall the same way. This needs a Rune fix; copy and paste to
-    Dolphin covers the case meanwhile. GPUI's messages for a drag that
-    leaves the window ("Files over 2 GB can't be dragged…") do not show for
-    the same reason. Local Linux drag-out stays disabled, as in GPUI.
-  - **Deferred: drops from Dolphin on Hyprland.** Vela asks for Copy only,
-    as GPUI did. Hyprland never sends the updated action after Vela's
-    `set_actions(Copy, Copy)`, so Rune still sees Dolphin's initial Move
-    and refuses the drop as undeliverable. GPUI accepts the same drag.
-    Accepting Move would let Dolphin delete the originals, so it stays out.
+  - **Remote drag-out works on Wayland** (`files/native_drag.rs`). The first
+    version combined `drag_payload` with `drag_out`, expecting Rune to hand
+    the payload drag over when it left the window. On Wayland that cannot
+    happen: Rune runs every payload drag as a native drag with a private
+    type, which uses up the button press and stops the pointer events the
+    hand-off waits for, and Hyprland's keyboard leave then cancels it. The
+    spike's rows used `drag_out` alone, so they worked. (An earlier note here
+    blamed missing frames; that was wrong.) On Linux a selection that is
+    already staged now starts as the file drag itself, and the panes
+    recognise their own staged copies coming back over them, so moving within
+    a pane, copying to the other, spring-loading, edge scrolling, the chip
+    and the highlights behave as in a payload drag. Unstaged selections still
+    use the payload drag, which stages them: as in GPUI, wait for "Ready to
+    drag" and repeat. The "Preparing…" and 2 GB messages show when such a
+    drag leaves the window.
+  - The Linux drag offers Copy only, where GPUI offered Copy and Move, so
+    Dolphin's menu has no "Move Here". Local drag-out on Linux stays
+    disabled, as in GPUI.
+  - Verified on Hyprland with Dolphin and the virtual pointer: a file, a
+    folder, and four items at once (names with spaces, `#` and `ñ`, a 3 MB
+    binary and a folder) copied byte-identical, with the originals and the
+    staged copies intact. A staged row also copied to the local pane, and
+    left the window, came back and moved into a folder that sprang open.
+    X11 and other compositors are unverified; macOS and Windows keep the
+    previous path, also unverified natively.
+  - **Blocked: drops from Dolphin on Hyprland.** Hyprland 0.57.2 ignores
+    `wl_data_offer.set_actions` and reports Move before the drag enters. Rune
+    only delivers a drop whose reported action was asked for, so Vela's
+    Copy-only target is refused; GPUI never reads the action. No app-side
+    fix exists short of accepting Move, which stays out. A minimal repro, a
+    small Rune patch and the issue text are in
+    [docs/upstream](upstream/rune-hyprland-copy-drop.md); the dependency is
+    unchanged and nothing was sent. Copy in Dolphin and paste in Vela covers
+    the case meanwhile.
   - A wheel outside the file menu closes it and scrolls the list, as GPUI
     (`modal_wheel_outside`). Rune measures the real offset change where
     GPUI summed event deltas.
@@ -399,8 +420,8 @@ Conclusion: **the spike code caused it, not Rune.** The spike's remote
 `drag_item` returns `None` on the first drag of a selection, while it starts
 staging, and for folder rows. The left pane never staged, so local drags
 always worked. Those gestures look exactly like the reported misses. No
-upstream issue is needed. F3 has to show the "Ready to drag" state (as GPUI
-does) and re-check native drags on Hyprland with the virtual pointer.
+upstream issue is needed. F3 shows the "Ready to drag" state, as GPUI does;
+see its notes for the drags checked on Hyprland.
 
 ## Visual differences that remain
 

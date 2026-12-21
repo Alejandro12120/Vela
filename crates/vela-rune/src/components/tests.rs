@@ -78,7 +78,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
             &t,
         ))
         .child(
-            field("name", "Name", &s.name, "Name", false, &t)
+            field("name", "Name", &s.name, "Name", false, false, &t)
                 .w(200.)
                 .on_edit(|s: &mut State| &mut s.name),
         )

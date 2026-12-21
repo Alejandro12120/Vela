@@ -447,6 +447,9 @@ impl TermPane {
                 )
             }),
         };
+        for family in self.fonts.families {
+            crate::fonts::register_terminal(family);
+        }
         self.imported_size = settings.size;
         settings.size = font_size;
         if let Some(terminal) = &self.terminal {

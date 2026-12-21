@@ -8,6 +8,7 @@ pub mod dev;
 pub mod dialogs;
 pub mod external_terminal;
 pub mod files;
+pub mod fonts;
 pub mod form;
 pub mod icons;
 pub mod keys;
@@ -244,6 +245,7 @@ pub fn spec() -> AppSpec<App> {
 pub fn run() {
     let started = Instant::now();
     let trace = dev::trace_startup();
+    let fonts = std::thread::spawn(fonts::register_ui);
     let app = App::load();
     let transparent = app.appearance.transparent(false);
     let mut traced = false;
@@ -271,6 +273,7 @@ pub fn run() {
     if transparent {
         window = window.window_backdrop(WindowBackdrop::Blur);
     }
+    let _ = fonts.join();
     window.run();
 }
 

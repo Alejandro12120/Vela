@@ -4,8 +4,9 @@
 //! through NSPasteboard); Rune's `ClipboardOffer` carries the same forms
 //! (`text/uri-list`, `x-special/gnome-copied-files`,
 //! `application/x-kde-cutselection`, text and Vela's marker) and its
-//! `on_lost` notice replaces the change count. A remote drag hands off to an
-//! OS drag through `El::drag_out` once it leaves the window.
+//! `on_lost` notice replaces the change count. A remote drag leaves the window
+//! through `El::drag_out`: from the start on Linux, once its files are staged
+//! (`native_drag`), and by Rune's hand-off at the window's edge elsewhere.
 
 use std::{
     cell::RefCell,
@@ -18,7 +19,7 @@ use std::{
     },
 };
 
-use rune::{ClipboardOffer, DragItem, Tx};
+use rune::{ClipboardOffer, DragImage, DragItem, Tx};
 use vela_core::{
     Session,
     transfer::{Cancel, Direction, Event, ItemResult, Spec, Status},
@@ -26,6 +27,7 @@ use vela_core::{
 
 use super::{
     Files, metadata,
+    native_drag::NATIVE_DRAG,
     pane::{MoveFiles, Pane, PaneOut},
     source::{Side, Source},
     staging,
@@ -453,11 +455,6 @@ pub fn valid_external_paths(paths: &[PathBuf]) -> bool {
     accepted_paths(paths, staging::root().ok().as_deref())
 }
 
-/// One dropped path, as Rune's `accepts_files` asks.
-pub fn valid_external_path(path: &Path) -> bool {
-    valid_external_paths(&[path.to_owned()])
-}
-
 fn accepted_paths(paths: &[PathBuf], staging_root: Option<&Path>) -> bool {
     absolute_paths(paths) && outside_staging(paths, staging_root)
 }
@@ -708,27 +705,7 @@ impl Pane {
             }
             ready.urls.clone()
         } else {
-            let too_large = self.finder.too_large.as_ref() == Some(paths);
-            let pending = self
-                .finder
-                .drag
-                .as_ref()
-                .is_some_and(|(request, pending)| !request.cancelled() && pending == paths);
-            dev::log(format_args!(
-                "remote drag out: no payload (too_large={too_large}, preparing={pending})"
-            ));
-            let message = match drag_blocker(too_large, pending) {
-                Some(DragBlocker::TooLarge) => {
-                    Some(FinderOut::Error(size_limit_message(Handoff::Drag)))
-                }
-                Some(DragBlocker::Preparing) => Some(FinderOut::Notice(
-                    "Preparing… try dragging again when ready".into(),
-                )),
-                None => None,
-            };
-            if let Some(message) = message {
-                self.push_files(move |files, tx| files.transfers.finder(message, tx));
-            }
+            self.drag_left_window(paths);
             return None;
         };
         dev::log(format_args!(
@@ -739,12 +716,87 @@ impl Pane {
         let item = entries
             .into_iter()
             .fold(DragItem::new(), |item, (path, _)| item.file(path));
-        Some(if self.source.side() == Side::Remote {
+        Some(if NATIVE_DRAG {
+            // A copy only, though these are staged copies: Hyprland answers
+            // an offer that allows Move with Move. No picture, as the panes
+            // draw the chip.
+            let item = item.within_app();
+            match DragImage::rgba(1, 1, &[0; 4]) {
+                Some(image) => item.image(image.size(1., 1.)),
+                None => item,
+            }
+        } else if self.source.side() == Side::Remote {
             // GPUI offered Copy | Move: a move only empties the staging copy.
             item.allow_move()
         } else {
             item
         })
+    }
+
+    /// Whether a drag of `paths` starts as a native drag of staged copies. A
+    /// row keeps the kind of drag it started with until that drag ends.
+    pub fn drags_natively(&self, paths: &Arc<[PathBuf]>) -> bool {
+        if !NATIVE_DRAG || self.source.side() != Side::Remote {
+            return false;
+        }
+        if self.dragging {
+            return self.native_drag;
+        }
+        self.finder
+            .ready
+            .get(paths)
+            .is_some_and(|ready| ready.urls.iter().all(|(path, _)| path.exists()))
+    }
+
+    pub fn staged_paths(&self, paths: &Arc<[PathBuf]>) -> Vec<PathBuf> {
+        self.finder.ready.get(paths).map_or_else(Vec::new, |ready| {
+            ready.urls.iter().map(|(path, _)| path.clone()).collect()
+        })
+    }
+
+    /// Says why a drag of `paths` left the window without files, if it could
+    /// have carried them.
+    pub fn drag_left_window(&self, paths: &Arc<[PathBuf]>) {
+        if !EXTERNAL_DRAG || self.source.side() != Side::Remote {
+            return;
+        }
+        let too_large = self.finder.too_large.as_ref() == Some(paths);
+        let pending = self
+            .finder
+            .drag
+            .as_ref()
+            .is_some_and(|(request, pending)| !request.cancelled() && pending == paths);
+        dev::log(format_args!(
+            "remote drag out: no payload (too_large={too_large}, preparing={pending})"
+        ));
+        let message = match drag_blocker(too_large, pending) {
+            Some(DragBlocker::TooLarge) => FinderOut::Error(size_limit_message(Handoff::Drag)),
+            Some(DragBlocker::Preparing) => {
+                FinderOut::Notice("Preparing… try dragging again when ready".into())
+            }
+            None => return,
+        };
+        self.push_files(move |files, tx| files.transfers.finder(message, tx));
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub fn stage_for_test(&mut self, source: &Path, copy: &Path, directory: staging::Directory) {
+        self.finder.ready.insert(
+            Arc::from([source.to_path_buf()]),
+            Staged {
+                directory: Arc::new(directory),
+                urls: vec![(copy.to_owned(), false)],
+                sources: vec![source.to_owned()],
+            },
+        );
+    }
+
+    /// A drag of `source` that is still staging, or over the limit.
+    #[cfg(all(test, target_os = "linux"))]
+    pub fn block_drag_for_test(&mut self, source: &Path, too_large: bool) {
+        let paths: Arc<[PathBuf]> = Arc::from([source.to_path_buf()]);
+        self.finder.too_large = too_large.then(|| paths.clone());
+        self.finder.drag = (!too_large).then(|| (Arc::new(Request::default()), paths));
     }
 
     /// Queues `work` for the files view on the next poll.

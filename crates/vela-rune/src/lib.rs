@@ -267,6 +267,13 @@ pub fn run() {
                 );
             }
         });
+    if files::native_drag::NATIVE_DRAG {
+        window = window.on_focus(|s: &mut App, focused, _: &mut Tx| {
+            if !focused {
+                s.ws.files_blurred();
+            }
+        });
+    }
     if cfg!(target_os = "linux") {
         window = window.wheel_line(WHEEL_NOTCH);
     }

@@ -15,6 +15,7 @@ use super::{
     drop_target::{DropTarget, Target as DropKind},
     layout::{self, FileLayout, Target},
     metadata::CalendarDay,
+    native_drag::NATIVE_DRAG,
     pane::{CUT_ICON_OPACITY, FADE_WINDOW, Pane, ROW_HEIGHT},
     source::Side,
     tree::{Navigation, RowState, Selection},
@@ -408,6 +409,8 @@ fn path_bar(pane: &Pane, t: &Theme) -> El {
 
 /// Takes files dragged in from another app: remote panes upload them into
 /// `folder` (the pane's folder when None), refusing Vela's own staged copies.
+/// The list also takes the staged files being dragged out of this window
+/// (`native_drag`), as it takes the payload drag.
 fn external_drop_zone(
     pane: &Pane,
     element: El,
@@ -415,7 +418,9 @@ fn external_drop_zone(
     zone: &'static str,
     t: &Theme,
 ) -> El {
-    if !super::finder::EXTERNAL_DROP || pane.source.side() != Side::Remote {
+    let external = super::finder::EXTERNAL_DROP && pane.source.side() == Side::Remote;
+    let own = NATIVE_DRAG && zone == "list";
+    if !external && !own {
         return element;
     }
     let id = pane.id;
@@ -427,10 +432,35 @@ fn external_drop_zone(
     if folder.is_none() && pane.external_hover == Some(None) && pane.external_zone == zone {
         element = element.fill(t.text_selection.alpha(t.text_selection.a * 0.35));
     }
+    if own {
+        element =
+            element.on_drop_move(move |s: &mut App, point: rune::PointerEvent, tx: &mut Tx| {
+                with_files(s, id, tx, |files, tx| {
+                    files.native_hover(id, Some(point.y), tx)
+                });
+            });
+    }
     element
-        .accepts_files(super::finder::valid_external_path)
+        .accepts_drag(move |s: &App, paths: &[PathBuf]| {
+            if s.ws.is_own_drag(id, paths) {
+                own
+            } else {
+                external && super::finder::valid_external_paths(paths)
+            }
+        })
         .on_drop_hover(move |s: &mut App, over: bool, tx: &mut Tx| {
             let paths = tx.drag_paths().map(<[PathBuf]>::to_vec).unwrap_or_default();
+            if own {
+                let y = tx.drop_point().filter(|_| over).map(|point| point.y);
+                let mut ours = false;
+                with_files(s, id, tx, |files, tx| {
+                    ours = files.dragging_natively();
+                    files.native_hover(id, y, tx);
+                });
+                if ours {
+                    return;
+                }
+            }
             crate::dev::log(format_args!(
                 "Finder drop: hover {over}, {} paths",
                 paths.len()
@@ -440,7 +470,7 @@ fn external_drop_zone(
                 tx.set_drop_operation(Some(rune::DragOperation::Copy));
             }
             with_pane(s, id, tx, |pane, _| {
-                let valid = over && super::finder::valid_external_paths(&paths);
+                let valid = over && external && super::finder::valid_external_paths(&paths);
                 if valid {
                     pane.external_hover = Some(hover_folder.clone());
                     pane.external_zone = zone;
@@ -454,6 +484,11 @@ fn external_drop_zone(
             });
         })
         .on_drop_files(move |s: &mut App, paths: &[PathBuf], tx: &mut Tx| {
+            if s.ws.is_own_drag(id, paths) {
+                let y = tx.drop_point().map(|point| point.y);
+                with_files(s, id, tx, |files, tx| files.native_drop(id, y, tx));
+                return;
+            }
             crate::dev::log(format_args!("Finder drop: {} paths", paths.len()));
             let folder = folder.clone();
             with_pane(s, id, tx, |pane, _| {
@@ -675,7 +710,7 @@ fn file_drag(pane: &Pane, path: &Arc<std::path::Path>, name: &str) -> (FileDrag,
 
 /// GPUI's `DragChip`: the item's icon and name, or the item count, on a
 /// raised 26 px chip with an accent border, 8 px from the pointer.
-fn drag_chip(label: &str, name: IconName, t: &Theme) -> El {
+pub fn drag_chip(label: &str, name: IconName, t: &Theme) -> El {
     el().pl(8.).pt(8.).child(
         row()
             .items_center()
@@ -712,12 +747,32 @@ fn drag_source(
     let theme = *t;
     let paths = drag.paths.clone();
     let out_paths = drag.paths.clone();
-    element
+    let out = move |s: &App| {
+        s.ws.file_pane(id)
+            .and_then(|pane| pane.drag_out_item(&out_paths))
+    };
+    if pane.drags_natively(&paths) {
+        return element
+            .drag_out(out)
+            .on_drag_start(move |s: &mut App, tx: &mut Tx| {
+                let (drag, label) = (drag.clone(), label.clone());
+                with_files(s, id, tx, |files, _| {
+                    files.begin_native_drag(drag, label, name);
+                });
+            })
+            .on_drag_end(move |s: &mut App, outcome, tx: &mut Tx| {
+                crate::dev::log(format_args!("File drag: ended {outcome:?}"));
+                with_files(s, id, tx, |files, _| files.end_native_drag());
+            });
+    }
+    let end_paths = paths.clone();
+    let element = element
         .drag_payload(drag)
         .drag_preview(move |_: &App| drag_chip(&label, name, &theme))
         .on_payload_drag_start(move |s: &mut App, _, tx: &mut Tx| {
             let paths = paths.clone();
             with_files(s, id, tx, |files, _| {
+                files.payload_drag = Some((id, paths.clone()));
                 for pane in files.panes_mut() {
                     pane.dragging = true;
                 }
@@ -729,17 +784,21 @@ fn drag_source(
         .on_payload_drag_end(move |s: &mut App, outcome, tx: &mut Tx| {
             crate::dev::log(format_args!("File drag: ended {outcome:?}"));
             with_files(s, id, tx, |files, _| {
-                for pane in files.panes_mut() {
-                    pane.dragging = false;
-                    pane.drop_target = None;
-                    pane.spring = None;
+                files.end_drag();
+                files.payload_drag = None;
+                if NATIVE_DRAG
+                    && matches!(outcome, rune::PayloadDragOutcome::ReleasedOutside { .. })
+                    && let Some(pane) = files.pane(id)
+                {
+                    pane.drag_left_window(&end_paths);
                 }
             });
-        })
-        .drag_out(move |s: &App| {
-            s.ws.file_pane(id)
-                .and_then(|pane| pane.drag_out_item(&out_paths))
-        })
+        });
+    if NATIVE_DRAG {
+        element
+    } else {
+        element.drag_out(out)
+    }
 }
 
 fn row_view(pane: &Pane, index: usize, style: &RowStyle) -> El {
@@ -1267,19 +1326,8 @@ fn list(pane: &Pane, columns: Columns, t: &Theme) -> El {
                 let Some(drag) = hover.downcast_ref::<FileDrag>().cloned() else {
                     return;
                 };
-                with_files(s, id, tx, |files, tx| {
-                    let accepted = drag.pane == id || files.other(id) == Some(drag.pane);
-                    if let Some(pane) = files.pane_mut(id) {
-                        let y = hover
-                            .point()
-                            .filter(|_| accepted)
-                            .map(|point| point.y + pane.scroll_y);
-                        pane.drag_hover(y, &drag.paths, drag.pane == id);
-                        if let Some(left) = pane.spring_tick(tx) {
-                            tx.wake_after(left);
-                        }
-                    }
-                });
+                let y = hover.point().map(|point| point.y);
+                with_files(s, id, tx, |files, tx| files.drag_over(id, y, &drag, tx));
             },
         )
         .on_payload_drop_as::<App, FileDrag>(
@@ -1395,6 +1443,29 @@ pub fn pane_view(
     view.child(footer(pane, picker, t))
 }
 
+/// Follows a native drag of staged files over the panes.
+fn native_drag_over(panes: El, id: u64) -> El {
+    panes
+        .on_drop_hover_within(move |s: &mut App, over: bool, tx: &mut Tx| {
+            let point = tx.drop_point().filter(|_| over).map(|p| (p.x, p.y));
+            if let Some(files) = s.ws.files_for_pane(id) {
+                files.native_moved(point);
+            }
+        })
+        .on_drop_move_within(move |s: &mut App, point: rune::PointerEvent, _: &mut Tx| {
+            if let Some(files) = s.ws.files_for_pane(id) {
+                files.native_moved(Some((point.x, point.y)));
+            }
+        })
+        .on_hover_change(move |s: &mut App, over: bool, _: &mut Tx| {
+            // The window hears the pointer only once a native drag is over.
+            // Its end is reported to the dragged row, which may have gone.
+            if over && let Some(files) = s.ws.files_for_pane(id) {
+                files.end_native_drag();
+            }
+        })
+}
+
 /// The Files view of a connection: both panes with the split between them,
 /// then the transfer strip.
 pub fn view(
@@ -1449,6 +1520,11 @@ pub fn view(
             )
             .absolute(files.width * ratio - 4., 0.),
         );
+    let panes = if NATIVE_DRAG {
+        native_drag_over(panes, remote).children(files.native_chip(t))
+    } else {
+        panes
+    };
     let _ = server;
     col().key("session-files").w_full().h_full().child(panes)
 }

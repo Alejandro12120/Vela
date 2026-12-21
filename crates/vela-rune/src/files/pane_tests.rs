@@ -1275,3 +1275,216 @@ fn benchmark_perf_suite() {
     }
     report("scroll_frames_10000_x200", start);
 }
+
+/// A remote pane with `sub/` and `report.txt`, an empty local pane, and the
+/// staged copy a finished drag of `report.txt` left behind.
+#[cfg(target_os = "linux")]
+struct StagedDrag {
+    fixture: Fixture,
+    local: tempfile::TempDir,
+    remote: tempfile::TempDir,
+    staging: tempfile::TempDir,
+}
+
+#[cfg(target_os = "linux")]
+impl StagedDrag {
+    fn open() -> Option<Self> {
+        let (local, remote) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        fs::create_dir(remote.path().join("sub")).unwrap();
+        fs::write(remote.path().join("report.txt"), "report").unwrap();
+        let mut fixture = open(local.path(), remote.path())?;
+        fixture.rt.set_os_drag(true);
+        Some(Self {
+            fixture,
+            local,
+            remote,
+            staging: tempfile::tempdir().unwrap(),
+        })
+    }
+
+    fn stage(&mut self) -> PathBuf {
+        let directory = crate::files::staging::create(self.staging.path()).unwrap();
+        let copy = directory.path().join("report.txt");
+        fs::write(&copy, "report").unwrap();
+        let (source, staged) = (self.remote.path().join("report.txt"), copy.clone());
+        update(&mut self.fixture.rt, false, move |pane, _| {
+            pane.stage_for_test(&source, &staged, directory);
+        });
+        copy
+    }
+
+    fn row(&self, name: &str) -> (f32, f32) {
+        let pane = right(&self.fixture.rt);
+        let key = pane.row_key(&self.remote.path().join(name));
+        self.fixture.rt.find(&format!("{key}/name")).unwrap()
+    }
+
+    /// Presses the report and pulls it past the drag threshold.
+    fn pull(&mut self) {
+        let (x, y) = self.row("report.txt");
+        let rt = &mut self.fixture.rt;
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        frames(rt, 1);
+        rt.pointer_move(x + 10., y + 10.);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn staged_remote_files_start_as_a_copy_only_file_drag() {
+    let Some(mut t) = StagedDrag::open() else {
+        return;
+    };
+    // Not staged yet: the drag stays inside the window.
+    t.pull();
+    assert!(t.fixture.rt.take_drag_out().is_none());
+    frames(&mut t.fixture.rt, 1);
+    assert!(right(&t.fixture.rt).dragging);
+    assert!(files_of(&t.fixture.rt.state).payload_drag.is_some());
+    t.fixture.rt.cancel_pointer();
+    frames(&mut t.fixture.rt, 2);
+    assert!(!right(&t.fixture.rt).dragging);
+    assert!(files_of(&t.fixture.rt.state).payload_drag.is_none());
+
+    let copy = t.stage();
+    t.pull();
+    let start = t.fixture.rt.take_drag_out().expect("a native drag");
+    assert_eq!(start.item.paths(), std::slice::from_ref(&copy));
+    assert!(start.item.offers(rune::DragOperation::Copy));
+    assert!(!start.item.offers(rune::DragOperation::Move));
+    assert!(!start.item.offers(rune::DragOperation::Link));
+    assert!(start.item.drops_within_app());
+    frames(&mut t.fixture.rt, 1);
+    assert!(files_of(&t.fixture.rt.state).dragging_natively());
+
+    // Dropped in another app.
+    t.fixture
+        .rt
+        .finish_drag_out(start.path, rune::DragOutcome::Copied);
+    frames(&mut t.fixture.rt, 2);
+    assert!(!files_of(&t.fixture.rt.state).dragging_natively());
+    assert!(!right(&t.fixture.rt).dragging && !right(&t.fixture.rt).native_drag);
+    assert_eq!(names(t.remote.path()), ["report.txt", "sub"]);
+    assert_eq!(fs::read_to_string(copy).unwrap(), "report");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_native_drag_dropped_inside_moves_or_copies_like_an_internal_one() {
+    let Some(mut t) = StagedDrag::open() else {
+        return;
+    };
+    let copy = t.stage();
+    let folder = t.row("sub");
+    let start = |t: &mut StagedDrag| {
+        t.pull();
+        let start = t.fixture.rt.take_drag_out().expect("a native drag");
+        frames(&mut t.fixture.rt, 1);
+        start.path
+    };
+
+    // Into the other pane: a copy through the transfer queue.
+    let path = start(&mut t);
+    let rt = &mut t.fixture.rt;
+    let list = rt.find(&left(rt).list_key()).unwrap();
+    rt.drag_files(vec![copy.clone()], Some(list));
+    frames(rt, 2);
+    assert!(left(rt).drop_target.is_some());
+    assert!(left(rt).external_hover.is_none());
+    assert!(rt.find("native-drag-chip").is_some());
+    rt.drop_files(vec![copy.clone()], Some(list));
+    rt.finish_drag_out(path, rune::DragOutcome::Copied);
+    frames(rt, 2);
+    assert!(rt.find("native-drag-chip").is_none());
+    let copied = t.local.path().join("report.txt");
+    wait(rt, |_| copied.exists());
+    assert_eq!(fs::read_to_string(&copied).unwrap(), "report");
+    wait(rt, |app| files_of(app).remote.location.is_none());
+
+    // Out of the window and back, onto a folder of its own pane: a move of
+    // the remote file, and the staged copy is not uploaded.
+    let path = start(&mut t);
+    let rt = &mut t.fixture.rt;
+    rt.drag_files(vec![copy.clone()], Some(list));
+    frames(rt, 1);
+    rt.drag_files_leave();
+    frames(rt, 1);
+    assert!(left(rt).drop_target.is_none());
+    rt.drag_files(vec![copy.clone()], Some(folder));
+    frames(rt, 2);
+    let target = right(rt).drop_target.as_ref().expect("a folder target");
+    assert_eq!(target.folder, t.remote.path().join("sub"));
+    assert!(right(rt).spring.is_some());
+    // Rune can report the end of the drag before its drop.
+    rt.finish_drag_out(path, rune::DragOutcome::Copied);
+    frames(rt, 2);
+    assert!(right(rt).drop_target.is_none() && !right(rt).dragging);
+    rt.drop_files(vec![copy.clone()], Some(folder));
+    let moved = t.remote.path().join("sub/report.txt");
+    let source = t.remote.path().join("report.txt");
+    // Without an exclusive rename the move links, then unlinks.
+    wait(rt, |_| moved.exists() && !source.exists());
+    assert_eq!(names(t.remote.path()), ["sub"]);
+    assert_eq!(names(&t.remote.path().join("sub")), ["report.txt"]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn staged_files_count_as_our_drag_only_while_it_lasts() {
+    let Some(mut t) = StagedDrag::open() else {
+        return;
+    };
+    let copy = t.stage();
+    let own = |t: &StagedDrag, paths: &[PathBuf]| files_of(&t.fixture.rt.state).is_own_drag(paths);
+    assert!(!own(&t, std::slice::from_ref(&copy)));
+    t.pull();
+    assert!(t.fixture.rt.take_drag_out().is_some());
+    frames(&mut t.fixture.rt, 1);
+    assert!(own(&t, std::slice::from_ref(&copy)));
+    assert!(!own(&t, &[copy.clone(), "/etc/hosts".into()]));
+    assert!(!own(&t, &[]));
+    // The end of the drag never reached its row: the pointer coming back does.
+    let (x, y) = t.row("sub");
+    t.fixture.rt.pointer_move(x, y);
+    frames(&mut t.fixture.rt, 2);
+    assert!(!files_of(&t.fixture.rt.state).dragging_natively());
+    assert!(!right(&t.fixture.rt).dragging);
+    // Its drop may still be on its way, but not for long.
+    assert!(own(&t, std::slice::from_ref(&copy)));
+    std::thread::sleep(Duration::from_millis(1050));
+    assert!(!own(&t, &[copy]));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_drag_leaving_the_window_unstaged_says_why() {
+    let Some(mut t) = StagedDrag::open() else {
+        return;
+    };
+    let source = t.remote.path().join("report.txt");
+    for (too_large, message) in [(false, "Preparing"), (true, "Files over 2")] {
+        let source = source.clone();
+        t.pull();
+        frames(&mut t.fixture.rt, 1);
+        update(&mut t.fixture.rt, false, move |pane, _| {
+            pane.block_drag_for_test(&source, too_large);
+        });
+        t.fixture.rt.update(|s: &mut App, _| s.ws.files_blurred());
+        t.fixture.rt.window_focus(false);
+        frames(&mut t.fixture.rt, 3);
+        let transfers = &files_of(&t.fixture.rt.state).transfers;
+        let shown = if too_large {
+            transfers.error.as_deref()
+        } else {
+            transfers.notice()
+        };
+        assert!(
+            shown.is_some_and(|text| text.contains(message)),
+            "{shown:?}"
+        );
+        assert!(!right(&t.fixture.rt).dragging);
+        t.fixture.rt.window_focus(true);
+        frames(&mut t.fixture.rt, 1);
+    }
+}

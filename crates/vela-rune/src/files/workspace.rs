@@ -67,6 +67,26 @@ impl Workspace {
             })
     }
 
+    pub fn is_own_drag(&self, id: u64, paths: &[PathBuf]) -> bool {
+        self.connections.values().any(|connection| {
+            matches!(connection, Connection::Connected { files, .. }
+                if files.pane(id).is_some() && files.is_own_drag(paths))
+        })
+    }
+
+    /// The window lost the focus. With focus following the pointer, that is
+    /// how a payload drag hears that it left the window, before Rune cancels it.
+    pub fn files_blurred(&mut self) {
+        for connection in self.connections.values() {
+            if let Connection::Connected { files, .. } = connection
+                && let Some((id, paths)) = &files.payload_drag
+                && let Some(pane) = files.pane(*id)
+            {
+                pane.drag_left_window(paths);
+            }
+        }
+    }
+
     pub fn file_pane_mut(&mut self, id: u64) -> Option<&mut Pane> {
         self.files_for_pane(id)?.pane_mut(id)
     }

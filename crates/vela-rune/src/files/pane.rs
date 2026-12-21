@@ -152,6 +152,8 @@ pub struct Pane {
     pub spring: Option<(Arc<Path>, Instant)>,
     pub dev_file_drag: Option<(PathBuf, PathBuf)>,
     pub dragging: bool,
+    /// That drag is a native one of staged files (`files::native_drag`).
+    pub native_drag: bool,
     pub rename: Option<InlineRename>,
     pub menu: Option<Menu>,
     branch_generation: u64,
@@ -230,6 +232,7 @@ impl Pane {
             spring: None,
             dev_file_drag,
             dragging: false,
+            native_drag: false,
             rename: None,
             menu: None,
             branch_generation: 0,

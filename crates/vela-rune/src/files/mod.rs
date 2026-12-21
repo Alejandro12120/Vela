@@ -10,6 +10,7 @@ pub mod marquee;
 pub mod menu;
 pub mod metadata;
 pub mod move_paths;
+pub mod native_drag;
 pub mod pane;
 pub mod path_completion;
 pub mod permissions;
@@ -59,6 +60,10 @@ pub struct Files {
     pub initial_remote_path: PathBuf,
     pub inbox: Inbox<Job>,
     pub finder: finder::SharedFinder,
+    /// The drag of staged files that can leave the window.
+    pub native_drag: Option<native_drag::NativeDrag>,
+    /// The pane and paths of the drag that stays inside the window.
+    pub payload_drag: Option<(u64, Arc<[PathBuf]>)>,
     /// The Files view's width, for the split handle.
     pub width: f32,
     pub created: std::time::Instant,
@@ -114,6 +119,8 @@ impl Files {
             initial_remote_path: remote_path,
             inbox,
             finder,
+            native_drag: None,
+            payload_drag: None,
             width: 0.,
             created: std::time::Instant::now(),
             dev_steps: DevSteps::default(),
@@ -225,6 +232,10 @@ impl Files {
             changed |= dialog.tick(tx);
         }
         changed |= self.dev_tick(tx);
+        if self.native_drag_frame(tx) {
+            tx.wake_after(Duration::from_millis(16));
+            changed = true;
+        }
         for pane in self.panes_mut() {
             if let Some(left) = pane.spring_tick(tx) {
                 tx.wake_after(left);

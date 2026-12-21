@@ -158,6 +158,7 @@ impl Environment {
             },
             initial_remote_path: None,
             pinned: false,
+            icon: None,
         };
         let password = Server {
             id: "pw".into(),
@@ -746,6 +747,7 @@ async fn next_stdio_call_uses_updated_policy_and_disabled_switch() {
             auth: Auth::Password,
             initial_remote_path: None,
             pinned: false,
+            icon: None,
         }],
     )
     .unwrap();

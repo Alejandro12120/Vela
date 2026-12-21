@@ -29,6 +29,11 @@ pub struct Server {
     /// Pinned servers come first. Old files called this `favorite`.
     #[serde(default, alias = "favorite")]
     pub pinned: bool,
+    /// The Lucide icon id shown beside the name in the sidebar, such as
+    /// `"database"`. `None` shows the default server icon; older files have
+    /// none, and saving keeps it out of the file until one is chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 impl Server {
@@ -514,6 +519,7 @@ mod tests {
             auth,
             initial_remote_path: None,
             pinned: false,
+            icon: None,
         }
     }
 
@@ -597,6 +603,39 @@ mod tests {
     }
 
     #[test]
+    fn files_without_an_icon_load_and_the_icon_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("servers.toml"),
+            r#"[[servers]]
+id = "old"
+name = "Old"
+host = "old.example"
+port = 22
+user = "ana"
+
+[servers.auth]
+kind = "password"
+"#,
+        )
+        .unwrap();
+        let servers = load(dir.path()).unwrap();
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].icon, None);
+
+        save(dir.path(), servers.clone()).unwrap();
+        let text = fs::read_to_string(dir.path().join("servers.toml")).unwrap();
+        assert!(!text.contains("icon"), "no icon key until one is chosen:\n{text}");
+
+        let mut chosen = servers;
+        chosen[0].icon = Some("database".into());
+        save(dir.path(), chosen.clone()).unwrap();
+        let text = fs::read_to_string(dir.path().join("servers.toml")).unwrap();
+        assert!(text.contains(r#"icon = "database""#), "{text}");
+        assert_eq!(load(dir.path()).unwrap(), chosen);
+    }
+
+    #[test]
     fn missing_config_is_empty() {
         let dir = tempfile::tempdir().unwrap();
         assert!(load(&dir.path().join("missing")).unwrap().is_empty());
@@ -636,6 +675,7 @@ mod tests {
             id: id.into(),
             name: name.into(),
             pinned,
+            icon: None,
             ..server(Auth::Password)
         }
     }

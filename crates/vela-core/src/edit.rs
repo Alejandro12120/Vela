@@ -1074,6 +1074,7 @@ mod tests {
                 auth: crate::Auth::Password,
                 initial_remote_path: None,
                 pinned: false,
+                icon: None,
             },
             Path::new("/remote").join(file),
         );

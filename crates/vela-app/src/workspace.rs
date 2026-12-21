@@ -3174,6 +3174,7 @@ mod tests {
             },
             initial_remote_path: None,
             pinned: false,
+            icon: None,
         };
         let spec = spec_with_socket(&server, Some(Path::new("/tmp/global.sock")), None);
         assert_eq!(
@@ -3652,6 +3653,7 @@ mod tests {
             },
             initial_remote_path: None,
             pinned: false,
+            icon: None,
         };
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.persist(Some((new, Some(key.clone()))), None, window, cx);
@@ -3708,6 +3710,7 @@ mod tests {
             },
             initial_remote_path: Some("/srv/ñ".into()),
             pinned: true,
+            icon: Some("database".into()),
         };
         config::save(dir.path(), vec![original.clone()]).unwrap();
         dev::TEST_CONFIG.with(|config| *config.borrow_mut() = Some(dir.path().to_path_buf()));
@@ -3750,6 +3753,7 @@ mod tests {
         assert_eq!(copy.name, "Servidor principal duplicate");
         assert_eq!(copy.auth, original.auth);
         assert_eq!(copy.initial_remote_path, original.initial_remote_path);
+        assert_eq!(copy.icon.as_deref(), Some("database"));
 
         // Deleting either server keeps the shared key file for the other one.
         workspace.update_in(cx, |workspace, window, cx| {

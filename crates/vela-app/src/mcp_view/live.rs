@@ -1865,6 +1865,7 @@ mod tests {
                 auth: Auth::Password,
                 initial_remote_path: None,
                 pinned: false,
+                icon: None,
             }],
         )
         .unwrap();

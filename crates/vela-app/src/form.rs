@@ -103,6 +103,9 @@ pub struct Form {
     blur: Option<Subscription>,
     advanced: bool,
     preselect: Option<String>,
+    /// The sidebar icon chosen in the Rune app. This form has no picker, so it
+    /// keeps the icon through edits and duplicates.
+    icon: Option<String>,
 }
 
 impl Form {
@@ -223,6 +226,7 @@ impl Form {
             blur: None,
             advanced,
             preselect: None,
+            icon: server.and_then(|server| server.icon.clone()),
         }
     }
 
@@ -247,6 +251,10 @@ impl Form {
             self.agent,
             &self.identity,
         )
+        .map(|mut submission| {
+            submission.server.icon = self.icon.clone();
+            submission
+        })
     }
 
     fn socket(&self, cx: &App) -> String {
@@ -1031,6 +1039,7 @@ fn validate(
             },
             initial_remote_path: optional_path(path),
             pinned: false,
+            icon: None,
         },
         key: key.and_then(Result::ok),
     })

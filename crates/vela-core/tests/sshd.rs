@@ -2078,6 +2078,7 @@ async fn remote_edit_watches_saves_and_preserves_the_remote_inode() {
             auth: spec.auth.clone(),
             initial_remote_path: None,
             pinned: false,
+            icon: None,
         },
         remote.clone(),
     );

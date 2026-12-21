@@ -149,6 +149,7 @@ async fn stdio_ipc_approval_progress_rollback_rules_and_kill_switch() {
         auth: spec.auth,
         initial_remote_path: None,
         pinned: false,
+        icon: None,
     };
     let edit_target = Target::new(&server, edited_file.clone());
     let copies = fixture.path("edit-copies");

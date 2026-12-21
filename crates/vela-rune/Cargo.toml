@@ -11,9 +11,12 @@ name = "vela-rune"
 path = "src/main.rs"
 
 [dependencies]
-# Rune `dev` at 2026-12-20 (9b6e86b, "perf(svg): share InheritedStyle ..."). Bump only
-# deliberately and record the new rev in docs/RUNE_MIGRATION.md.
-rune = { git = "https://github.com/anomalyco/rune", rev = "9b6e86b718f157ed6804d9178cb83da6e552cedc" }
+# This `rev` is the only home of the Rune pin (the dev-dependency below must
+# match). It is built with docs/upstream/*.patch applied: run
+# `python3 scripts/rune-source.py` before the first build and after pulling a
+# bump. Move it with `scripts/rune-source.py --bump` and follow "Bumping Rune"
+# in docs/RUNE_MIGRATION.md.
+rune = { git = "https://github.com/anomalyco/rune", rev = "0951b59a20b3854b6524756eb75f7ff0229d651c" }
 vela-core = { path = "../vela-core" }
 vela-terminal = { path = "../vela-terminal" }
 # The terminal grid and launching, at the versions vela-app pins.
@@ -26,7 +29,7 @@ tempfile = "=3.27.0"
 [dev-dependencies]
 # The same Rune checkout, with the headless runtime's test accessors
 # (`Runtime::focused_key`).
-rune-runtime = { git = "https://github.com/anomalyco/rune", rev = "9b6e86b718f157ed6804d9178cb83da6e552cedc", features = ["test-helpers"] }
+rune-runtime = { git = "https://github.com/anomalyco/rune", rev = "0951b59a20b3854b6524756eb75f7ff0229d651c", features = ["test-helpers"] }
 vela-core = { path = "../vela-core", features = ["dev"] }
 # Drives the socket-pair SFTP session of the tests, as in vela-app.
 tokio = { version = "=1.54.1", features = ["rt", "net"] }

@@ -2,21 +2,16 @@
 
 Draft issue for `anomalyco/rune`, with a patch in
 [rune-hyprland-copy-drop.patch](rune-hyprland-copy-drop.patch). Neither has
-been sent. Vela still uses the unpatched revision
-(`9b6e86b718f157ed6804d9178cb83da6e552cedc`), so files dragged from Dolphin
-onto a remote pane are refused on Hyprland until Rune or Hyprland changes.
+been sent. Vela builds Rune with the patch applied by
+`scripts/rune-source.py`; see
+[Bumping Rune](../RUNE_MIGRATION.md#bumping-rune), which also says when to
+delete it. Every `*.patch` in this directory is applied.
 
-To try the patch, apply it to a checkout of that revision and build with:
+`0951b59a20b3854b6524756eb75f7ff0229d651c` (2026-12-22) still needs it. The
+patch was written against `9b6e86b718f157ed6804d9178cb83da6e552cedc` and
+applies to both unchanged. Vela needs no change of its own.
 
-```sh
-cargo build -p vela-rune --features dev --config \
-  "patch.'https://github.com/anomalyco/rune'.rune.path='<rune>/crates/rune'"
-```
-
-Do that from a copy of this repository: it rewrites `Cargo.lock`. Vela needs
-no change of its own.
-
-Checked that way on Hyprland 0.57.2 with Dolphin 26.08.3: a file dropped on
+Checked first on Hyprland 0.57.2 with Dolphin 26.08.3: a file dropped on
 the remote pane and on a folder row uploaded byte-identical, and the original
 stayed. The repro below gets the drop with the patch and nothing without it.
 The patch's test fails without the change and passes with it. Rune's other

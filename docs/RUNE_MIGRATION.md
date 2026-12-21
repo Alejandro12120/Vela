@@ -85,14 +85,67 @@ Its code is reused here, but the `spikes/` directory is not part of this branch.
 - **Tests move with their screens.** Each phase ports the GPUI tests of its
   modules to Rune's headless runtime with equivalent coverage, and keeps all
   workspace checks green.
-- **Rune is pinned by an exact git `rev`.** Bump it only deliberately, and
-  record each bump below.
+- **Vela always builds against Rune's latest commit with our patches
+  applied** (user decision, 2026-12-22), pinned by its exact SHA. Move the pin
+  as described under "Rune pin", record each bump there, and check at every
+  bump whether upstream made the patch unnecessary.
 
 ## Rune pin
 
 | Date | Rev | Why |
 |---|---|---|
 | 2026-12-21 | `9b6e86b718f157ed6804d9178cb83da6e552cedc` (`dev`, 2026-12-20) | The spike's rev. Nothing needed a newer one. |
+| 2026-12-22 | `0951b59a20b3854b6524756eb75f7ff0229d651c` (`dev` head) | Latest commit, plus our drop patch. 325 commits; Vela needed no source change. Upstream has not fixed the Hyprland drop: its drop code is unchanged. |
+
+### How the patched source is built
+
+The `rev` in `crates/vela-rune/Cargo.toml` is the only place the SHA is
+written by hand (`Cargo.lock` follows it). `docs/upstream/*.patch` is applied
+on top by one script, needing only Python 3 and Git:
+
+```sh
+python3 scripts/rune-source.py          # prepare; does nothing when up to date
+python3 scripts/rune-source.py --check  # verify only
+```
+
+It fetches exactly that commit into `.rune/` (about 310 MB, gitignored), checks the
+SHA, applies the patches in name order and writes `.cargo/config.toml`
+(gitignored), which makes Cargo read that checkout in place of Rune's
+repository. This is Cargo's source replacement, as used by `cargo vendor`, so
+`Cargo.lock` keeps naming the upstream commit and `--locked` works with or
+without the patches. The checkout's path contains a hash of the patches, so
+editing one rebuilds Rune.
+
+- `crates/vela-rune/build.rs` stops the build with the command to run when
+  the source is missing, unpatched or older than the pin or the patches.
+- The script fails, naming the patch, when it no longer applies, when the
+  commit cannot be fetched, and when `.cargo/config.toml` exists and is not
+  its own. A checkout that was changed by hand is prepared again.
+- `vela-core`, `vela-terminal`, `vela-app` and `vela-mcp` build without it,
+  and so does CI's Android core job.
+- `ci.yml` and `release.yml` run it on Linux, macOS and Windows before their
+  cache step. They keep the checkout outside the workspace (`--dir`), so
+  rust-cache stores Rune like any other dependency.
+- The root `Cargo.toml` excludes `.rune`: otherwise Cargo resolves the
+  checkout's `workspace = true` keys against Vela's manifest.
+
+### Bumping Rune
+
+1. `python3 scripts/rune-source.py --bump` moves the pin to the head of `dev`
+   (or `--bump <SHA>`), prepares it and updates `Cargo.lock`. If a patch no
+   longer applies, first look at what upstream changed there.
+2. **Test the drop without the patch, every time.** Prepare with
+   `python3 scripts/rune-source.py --unpatched`, build `vela-rune` with `dev`
+   and, on Hyprland, drop a file from Dolphin onto a remote pane (or run the
+   repro in [docs/upstream](upstream/rune-hyprland-copy-drop.md)). If it
+   uploads, upstream or Hyprland works: delete the patch and its document.
+   Otherwise run the script again without options. Never commit or release
+   the unpatched state; its build prints a warning.
+3. Run the workspace checks. On Hyprland, check drops from Dolphin (pane and
+   folder row), remote drag-out, an internal drag, idle memory in Files and
+   Terminal (see Memory) and a sample of the captures.
+4. Add a row to the table above. If the new head breaks Vela unreasonably, pin
+   the newest commit that works and say why in that row.
 
 Rune requires Rust 1.99.1. The workspace, `rust-toolchain.toml` and every CI
 toolchain pin move to 1.99.1 in F0.
@@ -313,15 +366,16 @@ separate workspace like the spike's is not needed.
     left the window, came back and moved into a folder that sprang open.
     X11 and other compositors are unverified; macOS and Windows keep the
     previous path, also unverified natively.
-  - **Blocked: drops from Dolphin on Hyprland.** Hyprland 0.57.2 ignores
-    `wl_data_offer.set_actions` and reports Move before the drag enters. Rune
-    only delivers a drop whose reported action was asked for, so Vela's
-    Copy-only target is refused; GPUI never reads the action. No app-side
-    fix exists short of accepting Move, which stays out. A minimal repro, a
-    small Rune patch and the issue text are in
-    [docs/upstream](upstream/rune-hyprland-copy-drop.md); the dependency is
-    unchanged and nothing was sent. Copy in Dolphin and paste in Vela covers
-    the case meanwhile.
+  - **Drops from Dolphin on Hyprland need our Rune patch** (P, applied since
+    2026-12-22). Hyprland 0.57.2 ignores `wl_data_offer.set_actions` and
+    reports Move before the drag enters. Rune only delivers a drop whose
+    reported action was asked for, so it refuses Vela's Copy-only target;
+    GPUI never reads the action. Accepting Move is out. The repro, the patch
+    and the issue text are in
+    [docs/upstream](upstream/rune-hyprland-copy-drop.md); nothing was sent.
+    With the patch, a 3 MB binary dropped on the pane and a file with a
+    space, `ñ` and `#` dropped on a folder row uploaded byte-identical, and
+    the originals stayed.
   - A wheel outside the file menu closes it and scrolls the list, as GPUI
     (`modal_wheel_outside`). Rune measures the real offset change where
     GPUI summed event deltas.
@@ -352,6 +406,11 @@ separate workspace like the spike's is not needed.
   the sidebar, header, form, dialog, Files, transfer and Permissions
   buttons. The F1 states are recaptured in
   `/var/tmp/vela-rune-r1-captures/` against F1's GPUI images.
+- [x] **P: the latest Rune with our patch.** See "Rune pin". Checked again
+  after the bump: drops from Dolphin, remote drag-out to Dolphin, a copy
+  between panes, a move into a folder, idle memory, and the F1 captures of
+  the empty list and the failed sign-in (light and dark, 736 and 1100 px),
+  which match the earlier ones.
 - [ ] **F4: settings modal.** Nav and search; Appearance (theme picker,
   editor, colour pickers, glass); Interface, Agent, Editor and Terminal;
   Statistics; Updates.
@@ -400,6 +459,9 @@ of RSS above the spike: 5.7 MiB is more resident program code (39.3 against
 and heap that was not attributed further. The Files capture is
 pixel-identical before and after the fix. The RSS tables in the F2 and F3
 notes predate it.
+
+After the bump to Rune `0951b59a` (P), the same measurement gives 71.9 / 66.4
+MiB in Files and 72.3 / 66.2 MiB in Terminal.
 
 ## `drag_out` in the second pane (spike limitation 1)
 

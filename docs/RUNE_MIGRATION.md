@@ -212,6 +212,11 @@ separate workspace like the spike's is not needed.
   drag-out with staging, and the file clipboard, which Rune may provide in
   place of `pasteboard_linux`/`pasteboard_macos`. Edits with the external
   editor, local trash.
+  - [x] The view, its jobs and its `VELA_DEV_*` hooks are ported
+    (`crates/vela-rune/src/files/`) and render against the loopback fixture.
+  - [ ] Still pending: the ported keyboard, cut, perf and permissions tests,
+    Hyprland checks (drag, clipboard, drag-out to Dolphin, inbound drops),
+    measurements, captures and the list of remaining differences.
 - [ ] **F4: settings modal.** Nav and search; Appearance (theme picker,
   editor, colour pickers, glass); Interface, Agent, Editor and Terminal;
   Statistics; Updates.

@@ -1,5 +1,9 @@
-//! Buttons, as GPUI's `components/button.rs`: a 30 px shell with a 6 px
-//! radius and a 1 px border, medium 13 px text.
+//! Buttons: GPUI's 30 px shell with a 6 px radius and medium 13 px text,
+//! drawn as filled pills (user change e). Nothing draws a coloured border:
+//! rest, hover and pressed are neutral tints of the text colour, a selected
+//! button is raised like the Files/Terminal pill, and primary and
+//! destructive actions keep their semantic fills. Keyboard focus draws an
+//! accent ring just outside the pill, after Tab only.
 
 use rune::{Color, El, row, text};
 
@@ -22,14 +26,73 @@ fn text_color(variant: Variant, t: &Theme) -> Color {
     }
 }
 
-/// The shared shell: fill, border, hover, press and keyboard focus colours.
+/// The neutral pill fills at rest, under the pointer and pressed: the text
+/// colour at 6, 10 and 16 %, so they read on every surface, glass included.
+pub fn neutral(t: &Theme) -> (Color, Color, Color) {
+    (
+        Theme::fade(t.text, 0.06),
+        Theme::fade(t.text, 0.10),
+        Theme::fade(t.text, 0.16),
+    )
+}
+
+/// The keyboard focus indicator for buttons: a 2 px accent ring 1 px
+/// outside the pill (CSS `outline: 2px; outline-offset: 1px` on
+/// `:focus-visible`). It never touches the fill, so it reads as focus and
+/// not as a border, on neutral, raised, primary and danger fills alike.
+pub fn focus(el: El, t: &Theme) -> El {
+    el.focus_ring(2., 1., t.accent)
+}
+
+/// The selected or checked state, as the selected Files/Terminal pill: the
+/// raised surface, a 1 px control-border edge and a soft shadow.
+pub fn raised(el: El, t: &Theme) -> El {
+    el.fill(t.raised)
+        .border(1., t.control_border)
+        .shadow(1., 2., Theme::fade(t.overlay, 0.5))
+}
+
+/// A filled pill: neutral at rest, or raised when `selected`. The 1 px
+/// border stays transparent so the size matches GPUI's bordered buttons.
+pub fn pill(el: El, selected: bool, t: &Theme) -> El {
+    let el = focus(el.border(1., Color::TRANSPARENT), t);
+    if selected {
+        raised(el, t)
+    } else {
+        let (rest, hover, press) = neutral(t);
+        el.fill(rest).hover_fill(hover).press_fill(press)
+    }
+}
+
+/// A control with no fill at rest (toolbar icons, disclosures, text
+/// actions), as GPUI drew them: neutral hover and press tints and the focus
+/// ring.
+pub fn ghost(el: El, t: &Theme) -> El {
+    let (_, hover, press) = neutral(t);
+    focus(el.hover_fill(hover).press_fill(press), t)
+}
+
+/// The pill styles as builder methods, for controls built in a chain.
+pub trait ButtonStyle {
+    /// See [`ghost`].
+    fn ghost_button(self, t: &Theme) -> El;
+    /// See [`focus`].
+    fn button_focus(self, t: &Theme) -> El;
+}
+
+impl ButtonStyle for El {
+    fn ghost_button(self, t: &Theme) -> El {
+        ghost(self, t)
+    }
+
+    fn button_focus(self, t: &Theme) -> El {
+        focus(self, t)
+    }
+}
+
+/// The shared shell for every variant.
 pub fn shell(key: impl Into<String>, variant: Variant, t: &Theme) -> El {
-    let (fill, border, hover) = match variant {
-        Variant::Primary => (t.primary, t.primary, t.primary_hover),
-        Variant::Secondary => (t.panel, t.control_border, t.hover),
-        Variant::Selected => (t.selection, t.accent, t.selection),
-    };
-    row()
+    let base = row()
         .key(key.into())
         .role("button")
         .focusable(true)
@@ -37,14 +100,15 @@ pub fn shell(key: impl Into<String>, variant: Variant, t: &Theme) -> El {
         .px(8.)
         .items_center()
         .justify_center()
-        .radius(6.)
-        .border(1., border)
-        .fill(fill)
-        .hover_fill(hover)
-        .press_fill(t.selection)
-        .press_color(t.text)
-        .focus_border(t.accent)
-        .no_focus_ring()
+        .radius(6.);
+    match variant {
+        Variant::Primary => focus(base.border(1., Color::TRANSPARENT), t)
+            .fill(t.primary)
+            .hover_fill(t.primary_hover)
+            .press_fill(t.primary_hover),
+        Variant::Secondary => pill(base, false, t),
+        Variant::Selected => pill(base, true, t),
+    }
 }
 
 pub fn button(key: impl Into<String>, label: &str, variant: Variant, t: &Theme) -> El {
@@ -93,42 +157,38 @@ pub fn icon_text_button(
 }
 
 /// A borderless 28 px icon control for dialog headers: the 16 px icon is
-/// secondary text that turns primary on hover; keyboard focus draws the
-/// accent border.
+/// secondary text that turns primary on hover.
 pub fn ghost_icon_button(key: impl Into<String>, label: &str, name: IconName, t: &Theme) -> El {
-    row()
-        .key(key.into())
-        .role("button")
-        .label(label)
-        .focusable(true)
-        .size(28., 28.)
-        .items_center()
-        .justify_center()
-        .radius(6.)
-        .border(1., Color::TRANSPARENT)
-        .hover_group()
-        .hover_fill(t.hover)
-        .press_fill(t.selection)
-        .focus_border(t.accent)
-        .no_focus_ring()
-        .child(sized(name, 16.).color(t.secondary_text).group_color(t.text))
+    ghost(
+        row()
+            .key(key.into())
+            .role("button")
+            .label(label)
+            .focusable(true)
+            .size(28., 28.)
+            .items_center()
+            .justify_center()
+            .radius(6.)
+            .hover_group(),
+        t,
+    )
+    .child(sized(name, 16.).color(t.secondary_text).group_color(t.text))
 }
 
 /// A borderless 18 px control for compact tab strips, with a 12 px icon.
 pub fn tab_icon_button(key: impl Into<String>, label: &str, name: IconName, t: &Theme) -> El {
-    row()
-        .key(key.into())
-        .role("button")
-        .label(label)
-        .focusable(true)
-        .size(18., 18.)
-        .items_center()
-        .justify_center()
-        .radius(4.)
-        .hover_group()
-        .hover_fill(Theme::fade(t.text, 0.10))
-        .press_fill(Theme::fade(t.text, 0.16))
-        .focus_fill(t.selection)
-        .no_focus_ring()
-        .child(sized(name, 12.).color(t.secondary_text).group_color(t.text))
+    ghost(
+        row()
+            .key(key.into())
+            .role("button")
+            .label(label)
+            .focusable(true)
+            .size(18., 18.)
+            .items_center()
+            .justify_center()
+            .radius(4.)
+            .hover_group(),
+        t,
+    )
+    .child(sized(name, 12.).color(t.secondary_text).group_color(t.text))
 }

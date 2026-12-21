@@ -11,7 +11,7 @@ use vela_core::{Error, config::Server};
 use crate::{
     App,
     components::{
-        button::{Variant, icon_button, icon_text_button},
+        button::{self, ButtonStyle, Variant, icon_button, icon_text_button},
         motion,
         session_switch::{SessionView, session_switch},
     },
@@ -121,7 +121,7 @@ fn sidebar_button(ws: &Workspace, t: &Theme) -> El {
     } else {
         "Show Sidebar"
     };
-    row()
+    let toggle = row()
         .key("toggle-sidebar")
         .role("button")
         .label(label)
@@ -134,10 +134,8 @@ fn sidebar_button(ws: &Workspace, t: &Theme) -> El {
         .items_center()
         .justify_center()
         .radius(6.)
-        .border(1., Color::TRANSPARENT)
-        .hover_fill(t.hover)
-        .focus_border(t.accent)
-        .no_focus_ring()
+        .border(1., Color::TRANSPARENT);
+    button::ghost(toggle, t)
         .child(icon(IconName::Sidebar).color(t.text))
         .on_press(|s: &mut App| s.ws.toggle_sidebar())
 }
@@ -279,10 +277,8 @@ fn error_banner(ws: &Workspace, id: &str, error: &Error, t: &Theme) -> El {
                 .px(4.)
                 .py(2.)
                 .radius(4.)
-                .border(1., t.danger_bg)
-                .hover_fill(t.hover)
-                .focus_border(t.accent)
-                .no_focus_ring()
+                .border(1., Color::TRANSPARENT)
+                .ghost_button(t)
                 .child(
                     sized(
                         if show {

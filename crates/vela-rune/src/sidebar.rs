@@ -13,7 +13,7 @@ use vela_core::config::Server;
 use crate::{
     App,
     components::{
-        button::{Variant, button, icon_button},
+        button::{self, Variant, button, icon_button},
         menu::{menu_item, separator},
         motion,
         status_dot::status_dot,
@@ -485,22 +485,11 @@ fn square(key: &'static str, label: &str) -> El {
 }
 
 fn settings_button(ws: &Workspace, t: &Theme) -> El {
-    let (fill, hover) = if ws.settings_open {
-        (t.selection, t.selection)
-    } else {
-        (t.panel, t.hover)
-    };
-    square("settings", "Settings")
-        .focusable(true)
-        .help(format!(
-            "Settings · {}",
-            crate::keys::shortcut("⌘,", "Ctrl+,")
-        ))
-        .fill(fill)
-        .hover_fill(hover)
-        .press_fill(t.selection)
-        .focus_border(t.accent)
-        .no_focus_ring()
+    let settings = square("settings", "Settings").focusable(true).help(format!(
+        "Settings · {}",
+        crate::keys::shortcut("⌘,", "Ctrl+,")
+    ));
+    button::pill(settings, ws.settings_open, t)
         .child(sized(IconName::Settings, 15.).color(t.text))
         .on_press(|s: &mut App| s.ws.open_settings())
 }
@@ -536,29 +525,22 @@ fn update_button(ws: &Workspace, t: &Theme) -> El {
         tooltip.push_str(&detail);
     }
     let base = square("update-button", &label).help(tooltip);
-    let active = |base: El| {
-        base.focusable(true)
-            .fill(t.panel)
-            .hover_fill(t.hover)
-            .press_fill(t.selection)
-            .focus_border(t.accent)
-            .no_focus_ring()
-    };
+    let active = |base: El| button::pill(base.focusable(true), false, t);
+    let busy = |base: El| base.fill(button::neutral(t).0).opacity(0.75);
     match &ws.update_state {
         UpdateState::Idle => active(base)
             .child(sized(IconName::RefreshCw, 15.).color(t.text))
             .on_press(|s: &mut App, tx: &mut Tx| s.ws.check_for_updates(tx)),
-        UpdateState::Checking => base.fill(t.selection).opacity(0.75).child(
+        UpdateState::Checking => busy(base).child(
             motion::spin(sized(IconName::RefreshCw, 15.).color(t.secondary_text))
                 .key("update-check-spin"),
         ),
         UpdateState::Available { .. } => active(base)
             .child(sized(IconName::CircleArrowDown, 15.).color(t.accent))
             .on_press(|s: &mut App, tx: &mut Tx| s.ws.confirm_update(tx)),
-        UpdateState::Installing { .. } => base
-            .fill(t.selection)
-            .opacity(0.75)
-            .child(sized(IconName::CircleArrowDown, 15.).color(t.secondary_text)),
+        UpdateState::Installing { .. } => {
+            busy(base).child(sized(IconName::CircleArrowDown, 15.).color(t.secondary_text))
+        }
     }
 }
 
@@ -696,14 +678,7 @@ fn server_row(server: &Server, y: f32, floating: bool, ws: &Workspace, t: &Theme
         .px(8.)
         .gap(8.)
         .radius(6.)
-        .border(
-            1.,
-            if menu_open || floating {
-                t.accent
-            } else {
-                Color::TRANSPARENT
-            },
-        )
+        .border(1., Color::TRANSPARENT)
         .focus_border(t.accent)
         .no_focus_ring()
         .child(labels(server, connection, t, shown && !floating))
@@ -729,10 +704,8 @@ fn server_row(server: &Server, y: f32, floating: bool, ws: &Workspace, t: &Theme
         .items_center()
         .justify_center()
         .radius(6.)
-        .border(1., Color::TRANSPARENT)
-        .hover_fill(t.hover)
-        .focus_border(t.accent)
-        .no_focus_ring()
+        .border(1., Color::TRANSPARENT);
+    pin_button = button::ghost(pin_button, t)
         .child(
             icon(if server.pinned {
                 IconName::PinOff

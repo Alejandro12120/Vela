@@ -151,7 +151,7 @@ fn tool_button(key: String, label: &str, name: IconName, enabled: bool, t: &Them
         .radius(6.)
         .child(icon(name).color(if enabled { t.text } else { t.control_border }));
     if enabled {
-        button = button.focusable(true).hover_fill(t.hover);
+        button = button::ghost(button.focusable(true), t);
     }
     button
 }

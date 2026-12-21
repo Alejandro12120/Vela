@@ -211,3 +211,95 @@ fn off_switch_thumb_contrasts_with_row_and_track() {
         }
     }
 }
+
+/// `rgb` at `alpha` over the opaque `background`, as one opaque colour.
+fn over(rgb: u32, alpha: f32, background: u32) -> u32 {
+    let [r, g, b, _] = rgb.to_be_bytes();
+    let [br, bg, bb, _] = background.to_be_bytes();
+    let mix =
+        |c: u8, base: u8| (f32::from(c) * alpha + f32::from(base) * (1. - alpha)).round() as u8;
+    u32::from_be_bytes([mix(r, br), mix(g, bg), mix(b, bb), 255])
+}
+
+/// User change (e): filled pills with no coloured borders must stay legible
+/// and recognisable on every surface they sit on, light and dark, in every
+/// built-in theme. Labels keep 4.5:1 on the neutral fills and the raised
+/// pill; the raised pill's control-border edge keeps 3:1 against the
+/// surface and the segmented track, and so does the accent focus ring.
+#[test]
+fn pill_buttons_contrast_in_every_state() {
+    use super::button::neutral;
+    let mut lowest = [f32::MAX; 4];
+    for def in builtin_themes() {
+        for (variant, c) in [("light", def.light), ("dark", def.dark)] {
+            let t = Theme::from_colors(&c, variant == "dark");
+            let (rest, hover, press) = neutral(&t);
+            assert_eq!(
+                (rest, hover, press),
+                (
+                    Theme::fade(t.text, 0.06),
+                    Theme::fade(t.text, 0.10),
+                    Theme::fade(t.text, 0.16)
+                )
+            );
+            for (name, surface) in [
+                ("panel", c.panel),
+                ("sidebar", c.sidebar),
+                ("background", c.background),
+            ] {
+                let at = |alpha| over(c.text, alpha, surface);
+                let rest = at(0.06);
+                let checks = [
+                    ("label on rest", contrast(c.text, rest), 4.5, 0),
+                    ("label on hover", contrast(c.text, at(0.10)), 4.5, 0),
+                    ("label on press", contrast(c.text, at(0.16)), 4.5, 0),
+                    ("label on raised", contrast(c.text, c.raised), 4.5, 0),
+                    (
+                        "edge on surface",
+                        contrast(c.control_border, surface),
+                        3.,
+                        1,
+                    ),
+                    ("edge on track", contrast(c.control_border, c.hover), 3., 2),
+                    ("focus ring on surface", contrast(c.accent, surface), 3., 3),
+                ];
+                for (what, ratio, min, slot) in checks {
+                    if slot > 0 || what == "label on rest" {
+                        lowest[slot] = lowest[slot].min(ratio);
+                    }
+                    assert!(
+                        ratio >= min,
+                        "{} {variant} {name} {what}: {ratio:.2}:1",
+                        def.name
+                    );
+                }
+            }
+            let primary = contrast(c.primary_text, c.primary);
+            assert!(
+                primary >= 4.5,
+                "{} {variant} primary: {primary:.2}:1",
+                def.name
+            );
+            // The hover fill is the theme's own (shared with GPUI and not part
+            // of change e); Amber light measures 4.30:1, so it is only logged.
+            eprintln!(
+                "{} {variant} primary hover: {:.2}:1",
+                def.name,
+                contrast(c.primary_text, c.primary_hover)
+            );
+            if def.name == "Vela" {
+                eprintln!(
+                    "Vela {variant}: edge on panel {:.2}:1, on sidebar {:.2}:1, label on rest {:.2}:1, ring on panel {:.2}:1",
+                    contrast(c.control_border, c.panel),
+                    contrast(c.control_border, c.sidebar),
+                    contrast(c.text, over(c.text, 0.06, c.panel)),
+                    contrast(c.accent, c.panel),
+                );
+            }
+        }
+    }
+    eprintln!(
+        "lowest: label on rest {:.2}:1, edge on surface {:.2}:1, edge on track {:.2}:1, ring {:.2}:1",
+        lowest[0], lowest[1], lowest[2], lowest[3]
+    );
+}

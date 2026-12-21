@@ -17,7 +17,7 @@ use vela_core::{
 use crate::{
     App,
     components::{
-        button::{Variant, icon_button},
+        button::{self, ButtonStyle, Variant, icon_button},
         dropdown, motion,
         radio::radio_dot,
         segmented::segmented,
@@ -633,20 +633,8 @@ fn icon_field(form: &Form, t: &Theme) -> El {
         .gap(4.)
         .items_center()
         .radius(6.)
-        .border(
-            1.,
-            if form.icon_picker {
-                t.accent
-            } else {
-                t.control_border
-            },
-        )
-        .fill(t.panel)
-        .hover_fill(t.hover)
-        .press_fill(t.selection)
-        .focus_border(t.accent)
-        .no_focus_ring()
-        .help("Sidebar Icon")
+        .help("Sidebar Icon");
+    let trigger = button::pill(trigger, form.icon_picker, t)
         .child(server_icons::view(Some(form.icon), 16.).color(t.text))
         .child(sized(IconName::ChevronDown, 12.).color(t.secondary_text))
         .on_press(|s: &mut App, tx: &mut Tx| {
@@ -714,47 +702,43 @@ pub fn icon_picker(form: &Form, t: &Theme) -> Option<El> {
                     .items_center()
                     .justify_center()
                     .radius(6.)
-                    .border(
-                        1.,
-                        if selected {
-                            t.accent
-                        } else {
-                            Color::TRANSPARENT
-                        },
-                    )
-                    .focus_border(t.accent)
-                    .no_focus_ring()
-                    .help(*name)
-                    .child(rune::icon(glyph, 16.).color(if selected {
-                        t.text
-                    } else {
-                        t.secondary_text
-                    }))
-                    .on_press(move |s: &mut App, tx: &mut Tx| {
+                    .border(1., Color::TRANSPARENT)
+                    .help(*name);
+                let cell = if selected {
+                    button::focus(button::raised(cell, t), t)
+                } else {
+                    button::ghost(cell, t)
+                }
+                .child(rune::icon(glyph, 16.).color(if selected {
+                    t.text
+                } else {
+                    t.secondary_text
+                }))
+                .on_press(move |s: &mut App, tx: &mut Tx| {
+                    if let Some(form) = s.ws.editing() {
+                        form.icon = id;
+                        form.icon_picker = false;
+                        tx.focus(ICON_BUTTON, false);
+                    }
+                })
+                .on_key(move |s: &mut App, event, tx: &mut Tx| {
+                    let index = server_icons::ALL
+                        .iter()
+                        .position(|(known, ..)| *known == id)
+                        .unwrap_or(0);
+                    if let Some(next) = step_icon(index, &event.key) {
+                        tx.focus(icon_cell_key(server_icons::ALL[next].0), true);
+                        return true;
+                    }
+                    if matches!(event.key, Key::Escape) {
                         if let Some(form) = s.ws.editing() {
-                            form.icon = id;
                             form.icon_picker = false;
-                            tx.focus(ICON_BUTTON, false);
                         }
-                    })
-                    .on_key(move |s: &mut App, event, tx: &mut Tx| {
-                        let index = server_icons::ALL
-                            .iter()
-                            .position(|(known, ..)| *known == id)
-                            .unwrap_or(0);
-                        if let Some(next) = step_icon(index, &event.key) {
-                            tx.focus(icon_cell_key(server_icons::ALL[next].0), true);
-                            return true;
-                        }
-                        if matches!(event.key, Key::Escape) {
-                            if let Some(form) = s.ws.editing() {
-                                form.icon_picker = false;
-                            }
-                            tx.focus(ICON_BUTTON, true);
-                            return true;
-                        }
-                        false
-                    });
+                        tx.focus(ICON_BUTTON, true);
+                        return true;
+                    }
+                    false
+                });
                 if selected {
                     cell.fill(t.selection)
                 } else {
@@ -832,8 +816,7 @@ fn advanced_options(form: &Form, t: &Theme) -> El {
             .items_center()
             .radius(4.)
             .border(1., Color::TRANSPARENT)
-            .focus_border(t.accent)
-            .no_focus_ring()
+            .button_focus(t)
             .hover_group()
             .child(motion::chevron(
                 sized(IconName::ChevronRight, 14.).color(t.secondary_text),
@@ -1129,9 +1112,7 @@ fn link(key: &'static str, label: &str, t: &Theme) -> El {
         .px(4.)
         .radius(4.)
         .border(1., Color::TRANSPARENT)
-        .hover_fill(t.hover)
-        .focus_border(t.accent)
-        .no_focus_ring()
+        .ghost_button(t)
         .child(
             text(label)
                 .font(type_::META_MEDIUM)

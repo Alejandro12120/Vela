@@ -5,6 +5,7 @@
 use rune::{Color, El, Tx, row, text};
 
 use crate::{
+    components::button,
     icons::{IconName, sized},
     theme::{Theme, type_},
 };
@@ -83,8 +84,6 @@ pub fn session_switch<S: 'static>(
                 .items_center()
                 .radius(6.)
                 .border(1., if on { edge } else { Color::TRANSPARENT })
-                .focus_border(t.accent)
-                .no_focus_ring()
                 .help(format!("{} · {}", view.label(), view.shortcut()))
                 .child(sized(view.icon(), 14.).color(ink))
                 .child(
@@ -94,6 +93,7 @@ pub fn session_switch<S: 'static>(
                         .a11y_hidden(),
                 )
                 .on_press(move |s: &mut S, tx: &mut Tx| switch(s, view, tx));
+            let item = button::focus(item, t);
             if on {
                 item.fill(pill).shadow(1., 2., Theme::fade(t.overlay, 0.5))
             } else {

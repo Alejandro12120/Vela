@@ -1,13 +1,17 @@
-//! GPUI's segmented control (`components/segmented.rs`): a 2 px padded,
-//! 7 px rounded group with 10×4 px segments; the selected one has the
-//! selection fill and a control border. Arrows move the selection and wrap,
-//! skipping disabled segments.
+//! GPUI's segmented control (`components/segmented.rs`): a 2 px padded
+//! group with 10×4 px segments. Arrows move the selection and wrap, skipping
+//! disabled segments. It looks like the Files/Terminal switch (user change
+//! e): a borderless `hover` track, the selected segment raised with a
+//! control-border edge, and the keyboard focus ring around the group.
 
 use std::rc::Rc;
 
 use rune::{Color, El, Key, Tx, row, text};
 
-use crate::theme::{Theme, type_};
+use crate::{
+    components::button,
+    theme::{Theme, type_},
+};
 
 /// `(label, disabled reason)` per segment.
 pub type Options<'a> = &'a [(&'static str, Option<&'static str>)];
@@ -33,10 +37,8 @@ pub fn segmented<S: 'static>(
         .gap(2.)
         .padding(2.)
         .radius(7.)
-        .border(1., t.control_border)
-        .fill(t.panel)
-        .focus_border(t.accent)
-        .no_focus_ring();
+        .fill(t.hover);
+    let group = button::focus(group, t);
     let group = if available {
         group
             .focusable(true)
@@ -68,14 +70,7 @@ pub fn segmented<S: 'static>(
             .px(10.)
             .py(4.)
             .radius(5.)
-            .border(
-                1.,
-                if on {
-                    t.control_border
-                } else {
-                    Color::TRANSPARENT
-                },
-            )
+            .border(1., Color::TRANSPARENT)
             .child(
                 text(*name)
                     .font(type_::BODY_MEDIUM)
@@ -83,11 +78,11 @@ pub fn segmented<S: 'static>(
                     .a11y_hidden(),
             );
         match (on, reason) {
-            (true, _) => item.fill(t.selection),
+            (true, _) => button::raised(item, t),
             (false, Some(reason)) => item.help(*reason).opacity(0.55).disabled(true),
             (false, None) => {
                 let on_select = on_select.clone();
-                item.hover_fill(t.hover)
+                item.hover_fill(Theme::fade(t.text, 0.06))
                     .on_press(move |s: &mut S, tx: &mut Tx| on_select(s, index, tx))
             }
         }

@@ -29,7 +29,7 @@ use super::{
 use crate::{
     App,
     components::{
-        button::{Variant, button, icon_button, icon_text_button},
+        button::{ButtonStyle, Variant, button, icon_button, icon_text_button},
         modal, motion,
     },
     dev,
@@ -666,7 +666,7 @@ pub fn strip(queue: &Transfers, server: &str, width: f32, t: &Theme) -> El {
                         .h(26.)
                         .center()
                         .radius(6.)
-                        .hover_fill(t.hover)
+                        .ghost_button(t)
                         .child(
                             icon(if queue.expanded {
                                 IconName::ChevronDown

@@ -23,7 +23,7 @@ use super::{Files, pane::Pane, source::Source};
 use crate::{
     App,
     components::{
-        button::{Variant, button},
+        button::{ButtonStyle, Variant, button},
         modal,
         radio::radio_dot,
         text_input,
@@ -385,9 +385,7 @@ fn checkbox(
         let server = server.to_owned();
         cell = cell
             .focusable(true)
-            .hover_fill(t.hover)
-            .focus_border(t.accent)
-            .no_focus_ring()
+            .ghost_button(t)
             .on_press(move |s: &mut App| {
                 if let Some(dialog) = dialog_mut(s, &server) {
                     dialog.toggle(bit);
@@ -568,9 +566,7 @@ fn advanced_section(dialog: &PermissionsDialog, server: &str, t: &Theme) -> El {
         .px(4.)
         .ml(-4.)
         .radius(6.)
-        .hover_fill(t.hover)
-        .focus_border(t.accent)
-        .no_focus_ring()
+        .ghost_button(t)
         .child(
             sized(
                 if dialog.advanced {

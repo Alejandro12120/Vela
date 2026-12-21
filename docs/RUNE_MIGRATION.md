@@ -206,17 +206,91 @@ separate workspace like the spike's is not needed.
     | RSS, terminal idle | 150 MB | 159 MB |
     | `cat` of 50 MB base64: time, RSS after | 2.33 s, 188 MB | 2.52 s, 182 MB |
     | `seq 1 3000000`: time, peak RSS | 1.21 s, 211 MB | 1.40 s, 182 MB |
-- [ ] **F3: files.** Panes, tree, virtual list, columns and sort, marquee,
+- [x] **F3: files.** Panes, tree, virtual list, columns and sort, marquee,
   keyboard, rename, context menu and internal drag. Cut and paste, the path
   bar with completion, transfers and conflicts, drop targets. External
   drag-out with staging, and the file clipboard, which Rune may provide in
   place of `pasteboard_linux`/`pasteboard_macos`. Edits with the external
   editor, local trash.
-  - [x] The view, its jobs and its `VELA_DEV_*` hooks are ported
-    (`crates/vela-rune/src/files/`) and render against the loopback fixture.
-  - [ ] Still pending: the ported keyboard, cut, perf and permissions tests,
-    Hyprland checks (drag, clipboard, drag-out to Dolphin, inbound drops),
-    measurements, captures and the list of remaining differences.
+  - [x] The view (`crates/vela-rune/src/files/`): two panes with the
+    draggable split, the source picker, the tree and virtual list, the
+    resizable metadata columns and per-pane header sort (saved under
+    `[files]`), the marquee, GPUI's keyboard model, inline rename and new
+    items, delete and local trash, the context menu, and the path bar with
+    its suggestions and its tail shown while blurred. File icons follow
+    change d.
+  - [x] Internal drag moves within a pane and copies to the other pane
+    through the transfer queue, with GPUI's folder and root targets and
+    spring-loading. Ctrl/Cmd+X, C and V follow GPUI's cut rules.
+  - [x] The file clipboard: Rune's `ClipboardOffer` carries GPUI's forms
+    (`text/uri-list`, `x-special/gnome-copied-files`,
+    `application/x-kde-cutselection`, text and Vela's marker), and its
+    `on_lost` notice replaces the change count that `pasteboard_linux.rs`
+    and `pasteboard_macos.rs` kept. A lost offer only counts once Vela's
+    marker is gone, so clipboard managers that re-serve it (wl-clip-persist)
+    do not drop a cut. Staging keeps GPUI's 2 GB limit and its messages.
+  - [x] The transfer strip, history (content height, GPUI's spring),
+    conflicts, Edits with the external editor and the Permissions dialog
+    (its body scrolls with GPUI's indicator when the window is short).
+  - [x] The `VELA_DEV_*` file variables: `PATH_INPUT`, `LOCAL_ROOT`,
+    `REMOTE_DELAY_MS`, `EXPAND`, `TRANSFER`, `TRANSFER_DELAY_MS`,
+    `TRANSFER_EXPANDED`, `COPY`, `PASTE`, `STAGING_ROOT`, `DROP_HIGHLIGHT`,
+    `MARQUEE`, `FILE_DRAG`, `FILE_STATE`, `EDIT`, `EDIT_VIEW`,
+    `EMPTY_CONFIRM` and the `Finder …`, transfer and edit log lines.
+  - [x] Tests: GPUI's pane tests (menu and scrolling, rename and new items,
+    path completion, sorting, quiet column resize, marquee, clicks and
+    double clicks, cut and paste, Permissions, the large-listing perf
+    check) in `files/pane_tests.rs`, plus the module tests of tree,
+    staging, finder, drop targets, moves, rename, layout, metadata,
+    transfers and edits (96 `files::` tests).
+  - [x] A mouse-wheel notch scrolls GPUI's 54 pt (three 18 pt lines) on
+    Linux, and three rows in the terminal; Rune's default was 120 pt.
+
+  F3 notes:
+
+  - Verified on Hyprland with the loopback fixture and the virtual pointer
+    and keyboard: internal drags in both directions, cut and paste, Copy
+    (the clipboard offers GPUI's six forms and the staged copy is
+    byte-identical), pasting a file clipboard set the way Dolphin sets it
+    (uploaded content identical), "Ready to drag" after the first remote
+    drag, and editing the path field.
+  - **Deferred: drag-out to Dolphin.** Rune hands a drag off to the OS when
+    it leaves the window, but on Wayland it handles the leave only on the
+    next frame, and no frame runs while the pointer is outside, so the
+    hand-off never happens and the drag ends cancelled. App-side timers and
+    inbox jobs stall the same way. This needs a Rune fix; copy and paste to
+    Dolphin covers the case meanwhile. GPUI's messages for a drag that
+    leaves the window ("Files over 2 GB can't be dragged…") do not show for
+    the same reason. Local Linux drag-out stays disabled, as in GPUI.
+  - **Deferred: drops from Dolphin on Hyprland.** Vela asks for Copy only,
+    as GPUI did. Hyprland never sends the updated action after Vela's
+    `set_actions(Copy, Copy)`, so Rune still sees Dolphin's initial Move
+    and refuses the drop as undeliverable. GPUI accepts the same drag.
+    Accepting Move would let Dolphin delete the originals, so it stays out.
+  - A wheel outside the file menu closes it and scrolls the list, as GPUI
+    (`modal_wheel_outside`). Rune measures the real offset change where
+    GPUI summed event deltas.
+  - "Clear edit copies?" opens only with `VELA_DEV_EMPTY_CONFIRM` until
+    Settings → Editor lands in F4. Quit cleanup of edit copies and staging
+    runs from the window's close hook.
+  - Tree rows carry no `aria-selected`, and the `[keys]` trace has no
+    `FileList` actions yet.
+  - The wheel step is set for Linux only; macOS and Windows keep Rune's
+    platform deltas, unverified.
+  - Measured against GPUI `vela` (release, 1100 × 700, dark, a local pane of
+    10 000 files, loopback fixture, two runs each; scrolling is 60 bursts of
+    25 notches down, then back):
+
+    | | GPUI | Rune |
+    | --- | --- | --- |
+    | RSS idle | 140.5 MB | 127.3–127.8 MB |
+    | RSS scrolled down | 140.9 MB | 138.9–139.4 MB |
+    | RSS scrolled back | 140.8–140.9 MB | 140.2–140.8 MB |
+    | RSS 5 s later | 140.8–140.9 MB | 132.2–132.7 MB |
+    | First frame (`VELA_TRACE_STARTUP`) | 104.5–108.3 ms | 106.5–117.8 ms |
+
+    Both apps stop on the same row after the same wheel run (GPUI 3267, Rune
+    3241: GPUI's rows are 24.8 pt, below).
 - [ ] **F4: settings modal.** Nav and search; Appearance (theme picker,
   editor, colour pickers, glass); Interface, Agent, Editor and Terminal;
   Statistics; Updates.
@@ -285,3 +359,18 @@ Each phase lists here what still differs from GPUI and why.
     after device-pixel rounding at 1.25×.
   - At 736 px the key exchange indicator still shows the lock alone (F1, the
     wider switch of change c); the labels are now measured.
+- **F3 captures** (`/var/tmp/vela-rune-f3-captures/`, light and dark, 736
+  and 1100 px; the Files view, menu, Permissions, transfers, path bar,
+  drop highlight, rename, delete, marquee, internal drags, Edits, the empty
+  folder and the conflict):
+  - Rows are 25 pt in Rune; GPUI snaps them to 31 device pixels (24.8 pt at
+    1.25×), so the list drifts by about 5 px at the bottom of a tall window.
+  - The pane header and toolbar sit 1 px higher (the 1 px shorter header of
+    F2).
+  - The file menu does not highlight its first item when it opens (F1).
+  - At 736 px the header shows the key exchange lock alone (F1).
+  - The left source picker is about 3 px narrower, and the disabled Apply
+    text in Permissions is a slightly different tint.
+  - Selected rows in the dark menu can differ by a shade.
+  - GPUI's subpixel antialiasing against Rune's greyscale (F2).
+

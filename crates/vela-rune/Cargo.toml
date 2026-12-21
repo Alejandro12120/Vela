@@ -19,6 +19,8 @@ vela-terminal = { path = "../vela-terminal" }
 # The terminal grid and launching, at the versions vela-app pins.
 alacritty_terminal = { version = "=0.26.0", default-features = false }
 async-process = "=2.5.0"
+# Local times for the Modified column, as vela-app.
+libc = "=0.2.191"
 tempfile = "=3.27.0"
 
 [dev-dependencies]

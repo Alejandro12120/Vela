@@ -316,6 +316,305 @@ pub fn launches_suppressed() -> bool {
     value("VELA_DEV_EDITOR").as_deref() == Some("none")
 }
 
+// F3: Files.
+pub fn left_source() -> Option<String> {
+    value("VELA_DEV_LEFT")
+}
+
+pub fn remote_delay() -> std::time::Duration {
+    value("VELA_DEV_REMOTE_DELAY_MS")
+        .and_then(|value| value.parse().ok())
+        .map_or(std::time::Duration::ZERO, std::time::Duration::from_millis)
+}
+
+pub fn local_root() -> Option<PathBuf> {
+    value("VELA_DEV_LOCAL_ROOT")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
+
+pub fn expanded_paths() -> Vec<PathBuf> {
+    value("VELA_DEV_EXPAND")
+        .into_iter()
+        .flat_map(|value| value.split(',').map(PathBuf::from).collect::<Vec<_>>())
+        .filter(|path| {
+            path.components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+        })
+        .collect()
+}
+
+pub fn transfer() -> Option<vela_core::transfer::Spec> {
+    use vela_core::transfer::{Direction, Spec};
+    let value = value("VELA_DEV_TRANSFER")?;
+    let mut parts = value.splitn(3, ':');
+    let direction = match parts.next()? {
+        "upload" => Direction::Upload,
+        "download" => Direction::Download,
+        _ => return None,
+    };
+    let source = PathBuf::from(parts.next()?);
+    let destination = PathBuf::from(parts.next()?);
+    (source.has_root() && destination.has_root()).then(|| Spec {
+        direction,
+        sources: vec![source],
+        destination,
+    })
+}
+
+pub fn transfer_expanded() -> bool {
+    value("VELA_DEV_TRANSFER_EXPANDED").as_deref() == Some("1")
+}
+
+pub fn file_state() -> Option<String> {
+    value("VELA_DEV_FILE_STATE")
+}
+
+pub fn file_drag(side: crate::files::Side) -> Option<(PathBuf, PathBuf)> {
+    use crate::files::Side;
+    use std::path::Component;
+
+    let value = value("VELA_DEV_FILE_DRAG")?;
+    let mut fields = value.splitn(3, ':');
+    let preview_side = match fields.next()? {
+        "local" => Side::Local,
+        "remote" => Side::Remote,
+        _ => return None,
+    };
+    let source = PathBuf::from(fields.next()?);
+    let hover = PathBuf::from(fields.next()?);
+    (preview_side == side
+        && !source.as_os_str().is_empty()
+        && !hover.as_os_str().is_empty()
+        && source
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+        && (hover == std::path::Path::new(".")
+            || hover
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)))))
+    .then_some((source, hover))
+}
+
+pub fn marquee(side: crate::files::Side) -> Option<(PathBuf, PathBuf)> {
+    use crate::files::Side;
+    use std::path::Component;
+
+    let value = value("VELA_DEV_MARQUEE")?;
+    let mut fields = value.splitn(3, ':');
+    let preview_side = match fields.next()? {
+        "local" => Side::Local,
+        "remote" => Side::Remote,
+        _ => return None,
+    };
+    let source = PathBuf::from(fields.next()?);
+    let hover = PathBuf::from(fields.next()?);
+    (preview_side == side
+        && !source.as_os_str().is_empty()
+        && !hover.as_os_str().is_empty()
+        && source
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+        && (hover == std::path::Path::new(".")
+            || hover
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)))))
+    .then_some((source, hover))
+}
+
+pub fn transfer_delay() -> std::time::Duration {
+    value("VELA_DEV_TRANSFER_DELAY_MS")
+        .and_then(|value| value.parse().ok())
+        .map_or(std::time::Duration::ZERO, std::time::Duration::from_millis)
+}
+
+pub fn copy_paths() -> Vec<PathBuf> {
+    value("VELA_DEV_COPY")
+        .into_iter()
+        .flat_map(|paths| paths.split(',').map(PathBuf::from).collect::<Vec<_>>())
+        .collect()
+}
+
+pub fn paste_remote() -> bool {
+    value("VELA_DEV_PASTE").as_deref() == Some("remote")
+}
+
+pub fn staging_root() -> Option<PathBuf> {
+    value("VELA_DEV_STAGING_ROOT").map(PathBuf::from)
+}
+
+pub fn drop_highlight() -> bool {
+    value("VELA_DEV_DROP_HIGHLIGHT").as_deref() == Some("1")
+}
+
+pub fn edit_path() -> Option<PathBuf> {
+    value("VELA_DEV_EDIT")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
+
+pub fn edit_root() -> io::Result<PathBuf> {
+    if let Some(dir) = config_override() {
+        return Ok(dir.join("edit-cache"));
+    }
+    vela_core::edit::default_root("Vela")
+}
+
+pub fn edit_view() -> Option<String> {
+    value("VELA_DEV_EDIT_VIEW")
+}
+
+pub fn empty_confirm() -> bool {
+    value("VELA_DEV_EMPTY_CONFIRM").as_deref() == Some("1")
+}
+
+pub fn open_file(path: &std::path::Path, editor: Option<&std::path::Path>) -> io::Result<()> {
+    if launches_suppressed() {
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+        let mut command = std::process::Command::new("/usr/bin/open");
+        if vela_core::local::is_text(&real)? {
+            match editor {
+                Some(editor) => command.arg("-a").arg(editor),
+                None => command.arg("-t"),
+            };
+        }
+        run(command.arg(path), "Couldn't open the file")
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = editor;
+        run(
+            std::process::Command::new("xdg-open").arg(path),
+            "Couldn't open the file",
+        )
+    }
+    // Like xdg-open, Windows uses the file's associated application. Text
+    // without an association opens in Notepad instead of the "Open with" list.
+    #[cfg(windows)]
+    {
+        let _ = editor;
+        match windows_shell::open(path) {
+            Err(error)
+                if error.raw_os_error() == Some(windows_shell::NO_ASSOCIATION)
+                    && vela_core::local::is_text(path)? =>
+            {
+                let notepad = vela_core::platform::system_tool("notepad.exe");
+                std::process::Command::new(notepad)
+                    .arg(path)
+                    .spawn()
+                    .map(drop)
+            }
+            result => result,
+        }
+    }
+}
+
+/// Opens `path` with its default application, whatever its type.
+pub fn open_default(path: &std::path::Path) -> io::Result<()> {
+    if launches_suppressed() {
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        run(
+            std::process::Command::new("/usr/bin/open").arg(path),
+            "Couldn't open the file",
+        )
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        run(
+            std::process::Command::new("xdg-open").arg(path),
+            "Couldn't open the file",
+        )
+    }
+    #[cfg(windows)]
+    {
+        windows_shell::open(path)
+    }
+}
+
+#[cfg(windows)]
+pub mod windows_shell {
+    use std::{ffi::c_void, io, os::windows::ffi::OsStrExt, path::Path};
+
+    /// `SE_ERR_NOASSOC`: no application is associated with the file type.
+    pub const NO_ASSOCIATION: i32 = 31;
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            window: *mut c_void,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show: i32,
+        ) -> isize;
+    }
+
+    fn wide(text: &std::ffi::OsStr) -> Vec<u16> {
+        text.encode_wide().chain([0]).collect()
+    }
+
+    /// Opens `path` the way a double click in Explorer would.
+    pub fn open(path: &Path) -> io::Result<()> {
+        const SW_SHOWNORMAL: i32 = 1;
+        let operation = wide("open".as_ref());
+        let file = wide(path.as_os_str());
+        // SAFETY: both strings are NUL-terminated and outlive the call; the
+        // other pointers may be null.
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                operation.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        // Values above 32 mean success; lower ones are error codes.
+        if result > 32 {
+            Ok(())
+        } else {
+            Err(io::Error::from_raw_os_error(result as i32))
+        }
+    }
+
+    /// Opens an Explorer window on the folder with `path` selected. Explorer
+    /// exits with 1 even when it succeeds, so only the launch is checked.
+    pub fn reveal(path: &Path) -> io::Result<()> {
+        use std::os::windows::process::CommandExt;
+        let mut argument = std::ffi::OsString::from("/select,\"");
+        argument.push(path.as_os_str());
+        argument.push("\"");
+        std::process::Command::new("explorer.exe")
+            .raw_arg(argument)
+            .spawn()
+            .map(drop)
+    }
+}
+
+// Reap the child and check Launch Services' exit status on the caller's
+// background executor.
+#[cfg(unix)]
+fn run(command: &mut std::process::Command, failure: &str) -> io::Result<()> {
+    if command.status()?.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(failure.to_owned()))
+    }
+}
+
+pub fn path_input() -> Option<String> {
+    value("VELA_DEV_PATH_INPUT")
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

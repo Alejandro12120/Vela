@@ -61,6 +61,14 @@ impl<E: Send + 'static> Inbox<E> {
         self.wake();
     }
 
+    /// Another inbox that wakes the same `poll`.
+    pub fn sibling<F>(&self) -> Inbox<F> {
+        Inbox {
+            events: Arc::default(),
+            waker: self.waker.clone(),
+        }
+    }
+
     pub fn push(&self, event: E) {
         self.events.lock().unwrap().push(event);
         self.wake();

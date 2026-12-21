@@ -80,6 +80,7 @@ fn fixture() -> Option<(Fixture, Sink)> {
     let sink = Sink::default();
     let tab_sink = sink.clone();
     rt.update(move |s: &mut App, tx| {
+        let files = s.ws.new_files("a", "a", session.clone(), "/".into());
         s.ws.connections.insert(
             "a".into(),
             Connection::Connected {
@@ -88,6 +89,7 @@ fn fixture() -> Option<(Fixture, Sink)> {
                 view: SessionView::Files,
                 path: "/".into(),
                 terminals: Default::default(),
+                files,
             },
         );
         let id = s.ws.add_terminal("a").unwrap();

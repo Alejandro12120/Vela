@@ -5,7 +5,7 @@
 //! Disconnect, then the terminal tabs and the session body. The Files area
 //! stays empty until F3.
 
-use rune::{Align, Color, Cx, El, Side, Tx, col, el, row, text};
+use rune::{Color, Cx, El, Tx, col, el, row, text};
 use vela_core::{Error, config::Server};
 
 use crate::{
@@ -157,32 +157,17 @@ fn edits_button(ws: &Workspace, t: &Theme) -> El {
     )
     .h(26.)
     .px(4.)
+    .children(
+        ws.selected
+            .as_ref()
+            .and_then(|id| crate::files::edits::header_count(ws.edit_header_count(id), t)),
+    )
     .on_press(|s: &mut App| s.ws.edits_popover = !s.ws.edits_popover)
 }
 
-/// The Edits popover. Remote edits arrive in F3, so it shows its empty state.
+/// The Edits popover.
 pub fn edits_popover(ws: &Workspace, t: &Theme) -> Option<El> {
-    if !ws.edits_popover || ws.dialog.is_some() {
-        return None;
-    }
-    Some(motion::appear(
-        col()
-            .key("edit-popover")
-            .anchored("edits", Side::Bottom, Align::End, 4.)
-            .modal_tx(true, |s: &mut App, _: &mut Tx| s.ws.edits_popover = false)
-            .w(380.)
-            .radius(8.)
-            .fill(t.raised)
-            .border(1., t.border)
-            .shadow(4., 16., t.overlay)
-            .child(
-                text("No files being edited")
-                    .font(type_::BODY)
-                    .color(t.secondary_text)
-                    .padding(12.),
-            ),
-        3.,
-    ))
+    crate::files::edits::popover(ws, t)
 }
 
 fn action(id: &str, label: &'static str, t: &Theme) -> El {
@@ -475,6 +460,7 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
         security,
         view,
         terminals,
+        files,
         ..
     }) = ws.connections.get(&server.id)
     else {
@@ -648,7 +634,25 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
     if current == SessionView::Terminal {
         session = session.children(crate::terminal::tabs::strip(&server.id, terminals, t));
     }
-    session = session.child(body(&server.id, current, terminals, t));
+    let files_view = || {
+        crate::files::view::view(
+            files,
+            &server.id,
+            &ws.files_layout,
+            &ws.left_picker(&server.id),
+            ws.terminals_shared.external.selected(),
+            t,
+        )
+    };
+    session = session
+        .child(body(&server.id, current, terminals, files_view, t))
+        .child(crate::files::edits::status(ws, &server.id, t))
+        .child(crate::files::transfers::strip(
+            &files.transfers,
+            &server.id,
+            files.width,
+            t,
+        ));
     if !t.glassy {
         session = session.fill(t.panel);
     }
@@ -671,9 +675,15 @@ fn session_action_button(key: &str, name: IconName, label: &str, icon_only: bool
 
 /// GPUI's `Panes::body`: the Files or Terminal view; for `motion::FAST`
 /// after a switch the new view fades in over the old one.
-fn body(server: &str, current: SessionView, terminals: &Terminals, t: &Theme) -> El {
+fn body(
+    server: &str,
+    current: SessionView,
+    terminals: &Terminals,
+    files_view: impl Fn() -> El,
+    t: &Theme,
+) -> El {
     let files = || {
-        let mut files = el().key("session-files").w_full().h_full();
+        let mut files = files_view();
         if !t.glassy {
             files = files.fill(t.panel);
         }

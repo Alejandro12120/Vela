@@ -7,6 +7,7 @@ pub mod details;
 pub mod dev;
 pub mod dialogs;
 pub mod external_terminal;
+pub mod files;
 pub mod form;
 pub mod icons;
 pub mod keys;
@@ -112,6 +113,14 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         root = root.child(security::card(security, &t));
     }
     root = root.children(details::edits_popover(ws, &t));
+    if let Some(server) = ws.selected_server()
+        && let Some(files) = ws.files(&server.id)
+    {
+        root = root.children(files::transfers::dialog(&files.transfers, &server.id, &t));
+        if let Some(dialog) = &files.transfers.permissions {
+            root = root.child(files::permissions::view(dialog, &server.id, &t));
+        }
+    }
     root = root.children(dialogs::view(ws, &t));
     if let Some(menu) = &ws.row_menu
         && let Some(server) = ws.servers.iter().find(|server| server.id == menu.id)
@@ -128,6 +137,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
 
 fn setup(s: &mut App, waker: Waker) {
     s.ws.inbox.set_waker(waker);
+    files::finder::initialize();
     s.ws.start();
 }
 
@@ -236,6 +246,7 @@ pub fn run() {
         .with_state(app)
         .on_ime(on_ime)
         .on_key_capture(trace_key)
+        .on_close(|s: &mut App, _: &mut Tx| s.ws.files_quit())
         .app_id("vela")
         .transparent(transparent)
         .on_frame_presented(move |_| {

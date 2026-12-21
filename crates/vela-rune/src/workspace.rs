@@ -47,6 +47,7 @@ pub enum Connection {
         view: SessionView,
         path: PathBuf,
         terminals: Terminals,
+        files: Box<crate::files::Files>,
     },
     Disconnecting,
     Error(Error),
@@ -83,6 +84,8 @@ pub enum Dialog {
     Delete(String),
     Prompt(Box<Prompt>),
     Update,
+    Edit(crate::files::edits::EditDialog),
+    EmptyEdits,
 }
 
 pub enum Event {
@@ -170,6 +173,17 @@ pub struct Workspace {
     pub terminals_shared: terminal::Shared,
     /// Text edits with no form to land in, for keystrokes during a close.
     scratch: TextEdit,
+    /// The Files split, column widths and sorting every connection shares.
+    pub files_layout: crate::files::layout::FileLayout,
+    pub files_saved: u64,
+    /// Expanded folders per server, kept across reconnects.
+    pub pane_memory: HashMap<String, crate::files::PaneMemory>,
+    /// The server each connection shows in its left pane.
+    pub left_sources: HashMap<String, String>,
+    /// The connection whose left source menu is open.
+    pub left_menu: Option<String>,
+    pub finder: crate::files::finder::SharedFinder,
+    pub edits: crate::files::edits::Edits,
 }
 
 /// The socket used when a server does not set its own: the global setting
@@ -269,6 +283,9 @@ fn fake_release() -> ReleaseInfo {
 
 impl Workspace {
     pub fn new(client: Option<Client>, settings: Settings) -> Self {
+        let files_settings = settings.files;
+        let inbox: Inbox<Event> = Inbox::default();
+        let edits = crate::files::edits::Edits::new(inbox.sibling());
         let mut terminals_shared = terminal::Shared::new(dev::terminal_font_size());
         terminals_shared.apply_saved(settings.terminal_font_size);
         terminals_shared.copy_on_select = settings.terminal_copy_on_select;
@@ -300,6 +317,16 @@ impl Workspace {
             connect_attempts: 0,
             key_requests: 0,
             inbox: Inbox::default(),
+            files_layout: crate::files::layout::FileLayout {
+                settings: files_settings,
+                ..Default::default()
+            },
+            files_saved: 0,
+            pane_memory: HashMap::new(),
+            left_sources: HashMap::new(),
+            left_menu: None,
+            finder: Default::default(),
+            edits,
             terminals_shared,
             scratch: TextEdit::default(),
         }
@@ -349,6 +376,7 @@ impl Workspace {
             self.apply(event, tx);
         }
         changed |= self.poll_terminals(tx);
+        changed |= self.poll_files(tx);
         // Timers (the cancel delay, the agent unlock hint) only need a redraw.
         changed |= self.pending_timer();
         changed
@@ -390,6 +418,7 @@ impl Workspace {
             Event::Closed { id, session } => {
                 if matches!(self.connections.get(&id), Some(Connection::Connected { session: current, .. }) if current.same_connection(&session))
                 {
+                    self.files_disconnected(&id, &session);
                     self.connections.insert(
                         id,
                         Connection::Error(
@@ -528,6 +557,10 @@ impl Workspace {
             }
         };
         self.selected = servers.first().map(|server| server.id.clone());
+        // Tests never touch the real edit cache.
+        if !cfg!(test) {
+            self.load_edits(&dir, tx);
+        }
         self.dir = Some(dir);
         self.servers = servers;
         self.agent_socket =
@@ -833,18 +866,33 @@ impl Workspace {
                         session: watched,
                     }
                 });
+                let name = self
+                    .servers
+                    .iter()
+                    .find(|server| server.id == id)
+                    .map_or_else(String::new, |server| server.display_name().to_owned());
+                let files = self.new_files(&id, &name, session.clone(), path.clone());
                 Connection::Connected {
                     security: Security::of(&session),
                     session,
                     view: SessionView::Files,
                     path,
                     terminals: Terminals::default(),
+                    files,
                 }
             }
             Err(error) => Connection::Error(error),
         };
         let connected = matches!(state, Connection::Connected { .. });
         self.connections.insert(id.clone(), state);
+        if connected {
+            self.files_connected(&id, tx);
+            if self.selected.as_deref() == Some(id.as_str()) && self.dialog.is_none() {
+                self.focus_session(tx);
+            }
+        } else {
+            self.update_left_dependents(&id, false);
+        }
         if connected && dev::terminal_view() {
             self.open_dev_terminals(&id, tx);
         }
@@ -857,6 +905,7 @@ impl Workspace {
             return;
         };
         cancel.cancel();
+        self.update_left_dependents(id, false);
         let Some(server) = self.servers.iter().find(|server| server.id == id) else {
             return;
         };
@@ -883,6 +932,7 @@ impl Workspace {
             return;
         };
         self.security_hover = false;
+        self.files_disconnected(id, &session);
         let id = id.to_owned();
         self.inbox.spawn("disconnect", move || Event::Disconnected {
             result: block_on(session.disconnect()),
@@ -1153,7 +1203,7 @@ impl Workspace {
         }
     }
 
-    fn open_dialog(&mut self, dialog: Dialog, tx: &mut Tx) {
+    pub fn open_dialog(&mut self, dialog: Dialog, tx: &mut Tx) {
         self.row_menu = None;
         self.edits_popover = false;
         let focus = match &dialog {
@@ -1259,6 +1309,8 @@ impl Workspace {
                 self.finish_dialog(tx);
                 self.install_update();
             }
+            Some(Dialog::Edit(_)) => self.confirm_edit(tx),
+            Some(Dialog::EmptyEdits) => self.empty_edit_copies(tx),
             None => {}
         }
     }

@@ -35,6 +35,9 @@ pub fn technical_text(value: &str, t: &Theme) -> El {
 
 pub fn view(ws: &Workspace, t: &Theme) -> Option<El> {
     let dialog = ws.dialog.as_ref()?;
+    if let Dialog::Edit(edit) = dialog {
+        return Some(crate::files::edits::dialog(edit, t));
+    }
     let (title, lead, body, confirm): (String, modal::Lead, El, &str) = match dialog {
         Dialog::Form(form) => (
             if form.id.is_some() {
@@ -104,6 +107,16 @@ pub fn view(ws: &Workspace, t: &Theme) -> Option<El> {
                 action,
             )
         }
+        Dialog::EmptyEdits => (
+            "Clear edit copies?".into(),
+            Some((IconName::Trash, t.danger)),
+            text("Uploaded copies will be deleted. Copies with unuploaded changes or open in the editor will be kept.")
+                .font(type_::BODY)
+                .color(t.text)
+                .wrap(),
+            "Clear",
+        ),
+        Dialog::Edit(_) => return None,
         Dialog::Prompt(prompt) => {
             let destination = &prompt.request.destination;
             let body = col().gap(8.).child(
@@ -182,6 +195,12 @@ pub fn view(ws: &Workspace, t: &Theme) -> Option<El> {
     let label = if ws.saving { "Saving…" } else { confirm };
     let confirm_button = if label == "Connect" {
         icon_text_button(CONFIRM, IconName::Plug, label, Variant::Primary, None, t)
+    } else if matches!(dialog, Dialog::EmptyEdits) {
+        // GPUI's destructive confirmations fill the button with danger.
+        let mut danger = *t;
+        danger.primary = t.danger;
+        danger.primary_hover = t.danger;
+        button(CONFIRM, label, Variant::Primary, &danger)
     } else {
         button(CONFIRM, label, Variant::Primary, t)
     }
@@ -198,6 +217,8 @@ pub fn view(ws: &Workspace, t: &Theme) -> Option<El> {
         Dialog::Delete(_) => "dialog/delete",
         Dialog::Prompt(_) => "dialog/prompt",
         Dialog::Update => "dialog/update",
+        Dialog::EmptyEdits => "dialog/empty-edits",
+        Dialog::Edit(_) => "dialog/edit",
     };
     let mut overlay = modal::overlay(
         key,

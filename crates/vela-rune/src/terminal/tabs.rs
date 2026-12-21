@@ -85,7 +85,7 @@ thread_local! {
 }
 
 /// The `ssh` command running `command` on the session's connection.
-fn ssh_command(session: &Session, command: &str) -> vela_core::TerminalCommand {
+pub(crate) fn ssh_command(session: &Session, command: &str) -> vela_core::TerminalCommand {
     #[cfg(test)]
     if let Some(command) = TEST_COMMAND.with(|test| test.borrow().clone()) {
         return command;
@@ -126,7 +126,7 @@ impl Workspace {
     /// The remote folder new terminals start in: the remote pane's folder.
     pub fn remote_directory(&self, server: &str) -> Option<PathBuf> {
         match self.connections.get(server) {
-            Some(Connection::Connected { path, .. }) => Some(path.clone()),
+            Some(Connection::Connected { files, .. }) => Some(files.remote.directory().to_owned()),
             _ => None,
         }
     }
@@ -392,7 +392,16 @@ impl Workspace {
 
     /// Focuses what the selected connection shows: the active terminal, or
     /// the files (F3).
+    /// Focuses what the selected connection shows: its terminal, or the
+    /// left file list, as GPUI's `Panes::focus`.
     pub fn focus_session(&self, tx: &mut Tx) {
+        if let Some(id) = self.selected.as_ref()
+            && let Some(Connection::Connected { view, files, .. }) = self.connections.get(id)
+            && *view == SessionView::Files
+        {
+            tx.focus(files.left().list_key(), false);
+            return;
+        }
         self.focus_terminal(tx);
     }
 

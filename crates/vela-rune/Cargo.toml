@@ -1,0 +1,25 @@
+[package]
+name = "vela-rune"
+version = "0.2.1"
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Vela's desktop UI on Rune, replacing the GPUI app (crates/vela-app) during the migration"
+
+[[bin]]
+name = "vela-rune"
+path = "src/main.rs"
+
+[dependencies]
+# Rune `dev` at 2026-12-20 (9b6e86b, "perf(svg): share InheritedStyle ..."). Bump only
+# deliberately and record the new rev in docs/RUNE_MIGRATION.md.
+rune = { git = "https://github.com/anomalyco/rune", rev = "9b6e86b718f157ed6804d9178cb83da6e552cedc" }
+vela-core = { path = "../vela-core" }
+vela-terminal = { path = "../vela-terminal" }
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+vela-core = { path = "../vela-core", features = ["dev"] }
+
+[features]
+dev = ["vela-core/dev"]

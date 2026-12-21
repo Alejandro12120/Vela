@@ -93,6 +93,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(reduce) = dev::reduce_motion() {
         cx.reduced_motion(reduce);
     }
+    // Return presses the focused control, as Space does and as in GPUI.
+    cx.press_on_return();
     components::tooltip::install(cx, &t);
     cx.foreground(t.text);
     let drawn = Some((t.terminal, t.glassy));

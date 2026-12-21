@@ -240,9 +240,9 @@ pub fn view(ws: &Workspace, t: &Theme) -> Option<El> {
             s.ws.cancel_dialog(tx)
         },
     );
-    // Return confirms from anywhere but a button, which presses itself.
+    // Return confirms from anywhere but Cancel, which presses itself.
     overlay = overlay.on_key(move |s: &mut App, event, tx: &mut Tx| {
-        if matches!(event.key, Key::Enter) && !backdrop {
+        if matches!(event.key, Key::Enter) && !backdrop && tx.focused() != Some(CANCEL) {
             s.ws.confirm_dialog(tx);
             return true;
         }

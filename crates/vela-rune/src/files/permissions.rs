@@ -711,7 +711,7 @@ pub fn view(dialog: &PermissionsDialog, server: &str, t: &Theme) -> El {
         move |s: &mut App, tx: &mut Tx| s.ws.cancel_permissions(&escape, tx),
     )
     .on_key(move |s: &mut App, event, tx: &mut Tx| {
-        if event.key == Key::Enter {
+        if event.key == Key::Enter && tx.focused() != Some("permissions-cancel") {
             s.ws.apply_permissions(&confirm, tx);
             return true;
         }

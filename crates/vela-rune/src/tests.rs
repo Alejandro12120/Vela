@@ -180,6 +180,28 @@ fn the_row_menu_opens_delete_and_removes_the_server() {
     assert_eq!(ids(&config::load(dir.path()).unwrap()), ["a", "c"]);
 }
 
+#[test]
+fn return_on_cancel_does_not_delete_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = three(dir.path());
+    let open = |rt: &mut Runtime<App>, focus: &'static str| {
+        rt.update(|s, tx| s.ws.open_dialog(Dialog::Delete("a".into()), tx));
+        frames(rt, 30);
+        rt.update(move |_, tx| tx.focus(focus, true));
+        frames(rt, 2);
+        assert_eq!(rt.focused_key().as_deref(), Some(focus));
+        key(rt, Key::Enter);
+        frames(rt, 30);
+    };
+    open(&mut rt, dialogs::CANCEL);
+    assert!(rt.state.ws.dialog.is_none());
+    assert_eq!(rt.state.ws.servers.len(), 3);
+    open(&mut rt, dialogs::CONFIRM);
+    settle(&mut rt, |app| !app.ws.saving);
+    assert!(rt.state.ws.dialog.is_none());
+    assert_eq!(rt.state.ws.servers.len(), 2);
+}
+
 fn drag_rows(rt: &mut Runtime<App>, id: &str, rows: f32) -> (f32, f32) {
     let (x, y) = rt.find(&sidebar::select_key(id)).unwrap();
     rt.pointer_down(x, y);

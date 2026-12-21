@@ -19,7 +19,7 @@ use crate::{
     workspace::{Connection, Dialog, Workspace},
 };
 
-fn server(id: &str, name: &str, pinned: bool) -> Server {
+pub(crate) fn server(id: &str, name: &str, pinned: bool) -> Server {
     Server {
         id: id.into(),
         name: name.into(),
@@ -33,7 +33,7 @@ fn server(id: &str, name: &str, pinned: bool) -> Server {
     }
 }
 
-fn runtime(dir: &Path, servers: Vec<Server>) -> Runtime<App> {
+pub(crate) fn runtime(dir: &Path, servers: Vec<Server>) -> Runtime<App> {
     config::save(dir, servers.clone()).unwrap();
     crate::dev::TEST_CONFIG.with(|config| *config.borrow_mut() = Some(dir.to_owned()));
     let app = App::with_workspace(
@@ -55,14 +55,14 @@ fn runtime(dir: &Path, servers: Vec<Server>) -> Runtime<App> {
     rt
 }
 
-fn frames(rt: &mut Runtime<App>, n: usize) {
+pub(crate) fn frames(rt: &mut Runtime<App>, n: usize) {
     for _ in 0..n {
         rt.frame(1. / 60.);
     }
 }
 
 /// Runs frames until `done` holds, for results coming from worker threads.
-fn settle(rt: &mut Runtime<App>, done: impl Fn(&App) -> bool) {
+pub(crate) fn settle(rt: &mut Runtime<App>, done: impl Fn(&App) -> bool) {
     let start = Instant::now();
     while !done(&rt.state) {
         assert!(start.elapsed() < Duration::from_secs(5), "timed out");

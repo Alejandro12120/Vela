@@ -652,7 +652,7 @@ fn server_row(server: &Server, y: f32, floating: bool, ws: &Workspace, t: &Theme
 
     let select = {
         let id = id.clone();
-        move |s: &mut App, _: &mut Tx| s.ws.select_session(&id)
+        move |s: &mut App, tx: &mut Tx| s.ws.select_session(&id, tx)
     };
     let open = {
         let id = id.clone();
@@ -662,7 +662,7 @@ fn server_row(server: &Server, y: f32, floating: bool, ws: &Workspace, t: &Theme
         let id = id.clone();
         move |s: &mut App, event: &rune::KeyEvent, tx: &mut Tx| {
             if matches!(event.key, Key::Enter) || event.key == Key::Text(" ".into()) {
-                s.ws.select_session(&id);
+                s.ws.select_session(&id, tx);
                 s.ws.connect(&id, tx);
                 return true;
             }

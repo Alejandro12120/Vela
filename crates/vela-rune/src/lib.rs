@@ -6,19 +6,22 @@ pub mod components;
 pub mod details;
 pub mod dev;
 pub mod dialogs;
+pub mod external_terminal;
 pub mod form;
 pub mod icons;
 pub mod keys;
 pub mod security;
 pub mod server_icons;
 pub mod sidebar;
+pub mod terminal;
 pub mod theme;
 pub mod worker;
 pub mod workspace;
 
-use std::time::Instant;
+use std::{cell::Cell, time::Instant};
 
-use rune::{AppSpec, Cx, El, Key, KeyEvent, Tx, Waker, WindowBackdrop, el, row};
+use rune::{AppSpec, Cx, El, Ime, Key, KeyEvent, Tx, Waker, WindowBackdrop, el, row};
+use vela_core::appearance::TerminalColors;
 
 use crate::{
     components::session_switch::SessionView,
@@ -34,6 +37,10 @@ pub struct App {
     pub appearance: Appearance,
     pub ws: Workspace,
     fonts_set: bool,
+    /// The theme's terminal colours and glass as the last frame drew them,
+    /// for `poll` to hand to every terminal: Rune has no appearance-change
+    /// hook, so the view notices the change and wakes `poll`.
+    terminal_theme: Cell<Option<(TerminalColors, bool)>>,
 }
 
 impl App {
@@ -50,6 +57,7 @@ impl App {
             appearance,
             ws: Workspace::new(client, settings),
             fonts_set: false,
+            terminal_theme: Cell::new(None),
         }
     }
 
@@ -62,6 +70,7 @@ impl App {
             appearance,
             ws,
             fonts_set: false,
+            terminal_theme: Cell::new(None),
         }
     }
 
@@ -78,6 +87,11 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     components::tooltip::install(cx, &t);
     cx.foreground(t.text);
+    let drawn = Some((t.terminal, t.glassy));
+    if s.terminal_theme.get() != drawn {
+        s.terminal_theme.set(drawn);
+        s.ws.inbox.push(workspace::Event::Tick);
+    }
     let ws = &s.ws;
     let mut root = el().key("root").w_full().h_full().child(
         row()
@@ -126,7 +140,56 @@ fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
         tx.set_font_families(UI_FAMILY, theme::monospace());
         changed = true;
     }
+    if let Some((colors, glassy)) = s.terminal_theme.get() {
+        s.ws.set_terminal_theme(colors, glassy);
+    }
     changed | s.ws.poll(tx)
+}
+
+/// Marked text and commits from the input method, for the focused terminal.
+fn on_ime(s: &mut App, ime: &Ime, _: &mut Tx) -> bool {
+    let Some(pane) = s.ws.focused_terminal_mut() else {
+        return false;
+    };
+    match ime {
+        Ime::Preedit(text, ..) => pane.preedit(text),
+        Ime::Commit(text) => pane.commit(text),
+        Ime::Disabled => pane.preedit(""),
+        Ime::Select(_) | Ime::Enabled => return false,
+    }
+    true
+}
+
+/// `VELA_DEV_LOG=1`: each key with what it resolves to and the key
+/// contexts, as GPUI's `[keys]` lines. Only logs; the key goes on.
+fn trace_key(s: &mut App, event: &KeyEvent, _: &mut Tx) -> bool {
+    if !cfg!(feature = "dev") || !dev::logging() {
+        return false;
+    }
+    let terminal = s.ws.focused_terminal_mut().is_some();
+    let action = if terminal && let Some(shortcut) = terminal::input::shortcut(event) {
+        shortcut.action()
+    } else if terminal && !terminal::input::workspace_chord(event) {
+        "none"
+    } else {
+        match &event.key {
+            Key::Command('1') => "workspace::ShowFiles",
+            Key::Command('2') => "workspace::ShowTerminal",
+            Key::Command('s') => "workspace::ToggleSidebar",
+            Key::Command(',') => "workspace::OpenSettings",
+            _ => "none",
+        }
+    };
+    let contexts = if terminal {
+        "[Workspace, Terminal]"
+    } else {
+        "[Workspace]"
+    };
+    eprintln!(
+        "[keys] {:?} {:?} action={action} contexts={contexts}",
+        event.key, event.mods
+    );
+    false
 }
 
 /// Workspace shortcuts, as GPUI's `Workspace` key context: Cmd/Ctrl+1 and
@@ -137,8 +200,8 @@ fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     match &event.key {
-        Key::Command('1') => s.ws.switch_view(SessionView::Files),
-        Key::Command('2') => s.ws.switch_view(SessionView::Terminal),
+        Key::Command('1') => s.ws.switch_session_view(SessionView::Files, tx),
+        Key::Command('2') => s.ws.switch_session_view(SessionView::Terminal, tx),
         Key::Command('s') => s.ws.toggle_sidebar(),
         Key::Command(',') => s.ws.open_settings(),
         Key::Escape => return s.ws.escape(tx),
@@ -168,8 +231,11 @@ pub fn run() {
     let app = App::load();
     let transparent = app.appearance.transparent(false);
     let mut traced = false;
+    terminal::install_hooks();
     let mut window = rune::App::new(spec())
         .with_state(app)
+        .on_ime(on_ime)
+        .on_key_capture(trace_key)
         .app_id("vela")
         .transparent(transparent)
         .on_frame_presented(move |_| {
@@ -187,5 +253,7 @@ pub fn run() {
     window.run();
 }
 
+#[cfg(all(test, unix))]
+pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;

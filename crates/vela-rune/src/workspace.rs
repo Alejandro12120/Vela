@@ -25,6 +25,7 @@ use crate::{
     form::{self, Errors, Field, Form},
     security::Security,
     sidebar::{self, RowAction, RowMenu, ServerReorder},
+    terminal::{self, Terminals},
     worker::{Inbox, block_on},
 };
 
@@ -32,6 +33,8 @@ use crate::{
 /// show a destructive action before the user has had time to read the state.
 pub const CONNECT_CANCEL_DELAY: Duration = Duration::from_secs(7);
 
+// One per server: the size difference does not matter.
+#[allow(clippy::large_enum_variant)]
 pub enum Connection {
     Connecting {
         attempt: u64,
@@ -43,6 +46,7 @@ pub enum Connection {
         security: Security,
         view: SessionView,
         path: PathBuf,
+        terminals: Terminals,
     },
     Disconnecting,
     Error(Error),
@@ -117,6 +121,18 @@ pub enum Event {
         socket: Option<PathBuf>,
     },
     UpdateChecked(Result<CheckOutcome, String>),
+    /// A terminal's PTY redrew or its session changed.
+    Terminal,
+    ExternalTerminals(Vec<crate::external_terminal::Installed>),
+    /// The imported terminal configuration, read for this generation.
+    TerminalConfig(u64, Box<vela_terminal::imported::ImportedConfig>),
+    /// The font-size debounce for this generation elapsed.
+    SaveFontSize(u64),
+    ExternalTerminal {
+        server: String,
+        tab: Option<u64>,
+        result: Result<(), String>,
+    },
     /// Nothing to apply; a timer elapsed.
     Tick,
 }
@@ -149,6 +165,9 @@ pub struct Workspace {
     connect_attempts: u64,
     key_requests: u64,
     pub inbox: Inbox<Event>,
+    /// What every terminal shares: imported configuration, font size, copy
+    /// on select, palette source and the external terminals.
+    pub terminals_shared: terminal::Shared,
     /// Text edits with no form to land in, for keystrokes during a close.
     scratch: TextEdit,
 }
@@ -250,6 +269,11 @@ fn fake_release() -> ReleaseInfo {
 
 impl Workspace {
     pub fn new(client: Option<Client>, settings: Settings) -> Self {
+        let mut terminals_shared = terminal::Shared::new(dev::terminal_font_size());
+        terminals_shared.apply_saved(settings.terminal_font_size);
+        terminals_shared.copy_on_select = settings.terminal_copy_on_select;
+        terminals_shared.color_source = settings.terminal_colors;
+        terminals_shared.external.preferred = settings.external_terminal.clone();
         Self {
             dir: None,
             servers: Vec::new(),
@@ -276,6 +300,7 @@ impl Workspace {
             connect_attempts: 0,
             key_requests: 0,
             inbox: Inbox::default(),
+            terminals_shared,
             scratch: TextEdit::default(),
         }
     }
@@ -302,6 +327,11 @@ impl Workspace {
                 Ok((dir, servers, agent))
             })())
         });
+        if !cfg!(test) {
+            self.inbox.spawn("external-terminals", || {
+                Event::ExternalTerminals(crate::external_terminal::detect())
+            });
+        }
         if let Some(client) = self.client.clone() {
             self.inbox.spawn_with("prompts", move |inbox| {
                 while let Some(request) = block_on(client.next_prompt()) {
@@ -318,6 +348,7 @@ impl Workspace {
         for event in events {
             self.apply(event, tx);
         }
+        changed |= self.poll_terminals(tx);
         // Timers (the cancel delay, the agent unlock hint) only need a redraw.
         changed |= self.pending_timer();
         changed
@@ -445,6 +476,35 @@ impl Workspace {
                         UpdateState::Idle
                     }
                 };
+            }
+            Event::Terminal => {}
+            Event::ExternalTerminals(installed) => {
+                self.terminals_shared.external.installed = installed;
+                self.read_terminal_config();
+            }
+            Event::TerminalConfig(generation, config) => {
+                self.terminal_config_read(generation, *config);
+            }
+            Event::SaveFontSize(generation) => {
+                if generation == self.terminals_shared.font_generation
+                    && let Some(dir) = self.dir.clone()
+                {
+                    self.save_settings(&dir);
+                }
+            }
+            Event::ExternalTerminal {
+                server,
+                tab,
+                result,
+            } => {
+                if let Err(error) = result {
+                    dev::log(format_args!("External terminal: {error}"));
+                    if let Some(id) = tab
+                        && let Some(pane) = self.terminal_mut(&server, id)
+                    {
+                        pane.external_launch_error(error);
+                    }
+                }
             }
             Event::Tick => {}
         }
@@ -611,9 +671,11 @@ impl Workspace {
         self.row_menu = None;
     }
 
-    /// A click on a row: selects it.
-    pub fn select_session(&mut self, id: &str) {
+    /// A click on a row: selects it and focuses what its connection shows,
+    /// as GPUI's `select_session`.
+    pub fn select_session(&mut self, id: &str, tx: &mut Tx) {
         self.select(id);
+        self.focus_session(tx);
     }
 
     pub fn toggle_sidebar(&mut self) {
@@ -625,13 +687,16 @@ impl Workspace {
         dev::log("Settings: ported in phase F4");
     }
 
-    pub fn switch_view(&mut self, view: SessionView) {
-        let Some(id) = self.selected.clone() else {
-            return;
-        };
-        if let Some(Connection::Connected { view: current, .. }) = self.connections.get_mut(&id) {
-            *current = view;
-        }
+    /// Saves settings.toml off the UI thread, keeping the in-memory copy.
+    pub fn save_settings(&self, dir: &Path) {
+        let settings = self.settings.clone();
+        let dir = dir.to_owned();
+        self.inbox.spawn("save-settings", move || {
+            if let Err(error) = settings.save(&dir) {
+                dev::log(format_args!("Settings: couldn't save: {error}"));
+            }
+            Event::Tick
+        });
     }
 
     // ----- Connections -----
@@ -773,11 +838,16 @@ impl Workspace {
                     session,
                     view: SessionView::Files,
                     path,
+                    terminals: Terminals::default(),
                 }
             }
             Err(error) => Connection::Error(error),
         };
-        self.connections.insert(id, state);
+        let connected = matches!(state, Connection::Connected { .. });
+        self.connections.insert(id.clone(), state);
+        if connected && dev::terminal_view() {
+            self.open_dev_terminals(&id, tx);
+        }
     }
 
     /// Stops an in-flight connection without reporting an error. The core owns

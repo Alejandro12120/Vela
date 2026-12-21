@@ -1,8 +1,9 @@
 //! The content pane, as GPUI's `Workspace::content` and `Panes::render`: the
 //! selected server before connecting (name, endpoint, connecting spinner,
 //! error banner and actions) and the connected header with the Files/Terminal
-//! switch, the key exchange indicator, Edits and Disconnect. The Files and
-//! Terminal areas stay empty until F2 and F3.
+//! switch, the key exchange indicator, Edits, the terminal buttons and
+//! Disconnect, then the terminal tabs and the session body. The Files area
+//! stays empty until F3.
 
 use rune::{Align, Color, Cx, El, Side, Tx, col, el, row, text};
 use vela_core::{Error, config::Server};
@@ -17,6 +18,7 @@ use crate::{
     dialogs::technical_text,
     icons::{IconName, icon, sized},
     security::{self, Security},
+    terminal::Terminals,
     theme::{Theme, type_},
     workspace::{Connection, Workspace},
 };
@@ -40,6 +42,7 @@ pub struct SecurityWidths {
 
 pub struct SessionHeaderLayout {
     pub compact: bool,
+    pub terminal_icon_only: bool,
     pub disconnect_icon_only: bool,
     /// The key exchange indicator drops its label before the name or
     /// destination would truncate.
@@ -49,13 +52,30 @@ pub struct SessionHeaderLayout {
 }
 
 impl SessionHeaderLayout {
-    /// GPUI's layout for the controls F1 has: Edits and Disconnect. The MCP
-    /// group, Agents and terminal buttons arrive with their phases.
-    pub fn new(pane_width: f32, security: SecurityWidths, edits: f32, disconnect: f32) -> Self {
+    /// GPUI's layout for the controls ported so far: Edits, the terminal
+    /// buttons and Disconnect. The MCP group and Agents arrive with F5.
+    pub fn new(
+        pane_width: f32,
+        security: SecurityWidths,
+        edits: f32,
+        terminal: (Option<f32>, bool),
+        disconnect: f32,
+    ) -> Self {
         // Header padding.
         let available = pane_width - 16.;
         let mut actions = edits + disconnect;
+        let (terminal, show_new_terminal) = terminal;
+        if let Some(terminal) = terminal {
+            actions += terminal + 4.;
+        }
+        if show_new_terminal {
+            actions += ICON_BUTTON_WIDTH + 4.;
+        }
         let compact = pane_width < COMPACT_BELOW;
+        let terminal_icon_only = compact && actions > available && terminal.is_some();
+        if terminal_icon_only {
+            actions -= terminal.unwrap_or_default() - ICON_BUTTON_WIDTH;
+        }
         let disconnect_icon_only = compact && actions > available;
         if disconnect_icon_only {
             actions -= disconnect - ICON_BUTTON_WIDTH;
@@ -69,6 +89,7 @@ impl SessionHeaderLayout {
         let security_icon_only = identity_room < security.identity + 8. + security.widest;
         Self {
             compact,
+            terminal_icon_only,
             disconnect_icon_only,
             security_icon_only,
             security_width: if security_icon_only {
@@ -80,11 +101,18 @@ impl SessionHeaderLayout {
     }
 }
 
-/// An estimate of a 13 px or 12 px label's width in the UI font, for the
-/// header breakpoints. Rune measures what is drawn; these only decide which
-/// variant to draw.
+/// A header label's width in the UI font at medium weight, rounded up, as
+/// GPUI's `header_text_width`: it decides which header variant to draw.
 pub fn label_width(label: &str, size: f32) -> f32 {
-    (label.chars().count() as f32 * size * 0.56).ceil()
+    let line = label.split('\n').next().unwrap_or_default();
+    let mut style = rune::TextStyle::new(size, 500.);
+    style.family = rune::Family::Named(crate::theme::UI_FAMILY);
+    let width = rune::text::advance(line, style);
+    if width > 0. {
+        width.ceil()
+    } else {
+        (line.chars().count() as f32 * size * 0.56).ceil()
+    }
 }
 
 fn sidebar_button(ws: &Workspace, t: &Theme) -> El {
@@ -443,15 +471,28 @@ pub fn view(ws: &Workspace, t: &Theme, cx: &mut Cx<App>) -> El {
 }
 
 fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El {
-    let Some(Connection::Connected { security, view, .. }) = ws.connections.get(&server.id) else {
+    let Some(Connection::Connected {
+        security,
+        view,
+        terminals,
+        ..
+    }) = ws.connections.get(&server.id)
+    else {
         return el();
     };
+    let terminal_label = (*view == SessionView::Terminal).then(|| {
+        crate::external_terminal::action_label("Open", ws.terminals_shared.external.selected())
+    });
+    let show_new_terminal = *view == SessionView::Terminal && terminals.tabs.len() == 1;
     let sidebar_width = if ws.sidebar_visible {
         crate::sidebar::WIDTH
     } else {
         0.
     };
     let pane_width = cx.window_width() - sidebar_width;
+    // The pill switch (change c) is wider than GPUI's two buttons; its laid
+    // out width keeps GPUI's rule that the label drops before the name or
+    // destination truncates.
     let switch_width = cx.layout_size("session-switch").map_or(
         4. + 2.
             + 2. * (16. + 14. + 6. + 2.)
@@ -483,6 +524,12 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
             label: security::label_width(label_width(security.label(), 12.)),
         },
         HEADER_BUTTON_CHROME + label_width("Edits", 13.) - 4.,
+        (
+            terminal_label
+                .as_deref()
+                .map(|label| HEADER_BUTTON_CHROME + label_width(label, 13.) - 4.),
+            show_new_terminal,
+        ),
         HEADER_BUTTON_CHROME + label_width("Disconnect", 13.) - 4.,
     );
     let current = *view;
@@ -498,7 +545,7 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
         .child(session_switch(
             current,
             t,
-            |s: &mut App, view, _: &mut Tx| s.ws.switch_view(view),
+            |s: &mut App, view, tx: &mut Tx| s.ws.switch_session_view(view, tx),
         ))
         .child(
             text(server.display_name())
@@ -530,35 +577,53 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
                 )),
         );
     let id = server.id.clone();
-    let disconnect = if layout.disconnect_icon_only {
-        icon_button(
-            "disconnect",
-            "Disconnect",
-            IconName::Unplug,
-            Variant::Secondary,
-            t,
-        )
-        .w(ICON_BUTTON_WIDTH)
-        .px(0.)
-        .help("Disconnect")
-    } else {
-        icon_text_button(
-            "disconnect",
-            IconName::Unplug,
-            "Disconnect",
-            Variant::Secondary,
-            None,
-            t,
-        )
-        .px(4.)
-    }
-    .h(ICON_BUTTON_WIDTH)
+    let disconnect = session_action_button(
+        "disconnect",
+        IconName::Unplug,
+        "Disconnect",
+        layout.disconnect_icon_only,
+        t,
+    )
     .on_press(move |s: &mut App| s.ws.disconnect(&id));
+    let mut edits_group = row().items_center().gap(4.).child(edits_button(ws, t));
+    if let Some(label) = terminal_label {
+        let mut group = row().items_center().gap(4.);
+        if show_new_terminal {
+            group = group.child(
+                icon_button(
+                    "new-terminal",
+                    "New Terminal",
+                    IconName::Plus,
+                    Variant::Secondary,
+                    t,
+                )
+                .help(format!(
+                    "New Terminal · {}",
+                    crate::keys::shortcut("⌘T", "Ctrl+⇧T")
+                ))
+                .h(ICON_BUTTON_WIDTH)
+                .w(ICON_BUTTON_WIDTH)
+                .px(0.)
+                .on_press(|s: &mut App, tx: &mut Tx| s.ws.new_terminal(tx)),
+            );
+        }
+        group = group.child(
+            session_action_button(
+                "open-external-terminal",
+                IconName::ExternalLink,
+                &label,
+                layout.terminal_icon_only,
+                t,
+            )
+            .on_press(|s: &mut App| s.ws.open_in_external_terminal()),
+        );
+        edits_group = edits_group.child(group);
+    }
     let mut actions = row()
         .key("session-actions")
         .items_center()
         .gap(12.)
-        .child(row().items_center().gap(4.).child(edits_button(ws, t)))
+        .child(edits_group)
         .child(disconnect);
     if layout.compact {
         actions = actions.justify_end().pb(8.);
@@ -573,19 +638,84 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
     if t.glassy {
         header = header.fill(t.chrome(t.panel));
     }
-    let _ = current == SessionView::Files;
     let mut session = col()
         .key("main")
         .grow(1.)
         .shrink()
         .min_w(0.)
         .h_full()
-        .child(header)
-        .child(el().key("session-body").grow(1.).w_full());
+        .child(header);
+    if current == SessionView::Terminal {
+        session = session.children(crate::terminal::tabs::strip(&server.id, terminals, t));
+    }
+    session = session.child(body(&server.id, current, terminals, t));
     if !t.glassy {
         session = session.fill(t.panel);
     }
     session
+}
+
+/// GPUI's `session_action_button`: a labelled header button that becomes a
+/// 26 px icon button with a tooltip when the header runs out of room.
+fn session_action_button(key: &str, name: IconName, label: &str, icon_only: bool, t: &Theme) -> El {
+    if icon_only {
+        icon_button(key, label, name, Variant::Secondary, t)
+            .w(ICON_BUTTON_WIDTH)
+            .px(0.)
+            .help(label)
+    } else {
+        icon_text_button(key, name, label, Variant::Secondary, None, t).px(4.)
+    }
+    .h(ICON_BUTTON_WIDTH)
+}
+
+/// GPUI's `Panes::body`: the Files or Terminal view; for `motion::FAST`
+/// after a switch the new view fades in over the old one.
+fn body(server: &str, current: SessionView, terminals: &Terminals, t: &Theme) -> El {
+    let files = || {
+        let mut files = el().key("session-files").w_full().h_full();
+        if !t.glassy {
+            files = files.fill(t.panel);
+        }
+        files
+    };
+    let terminal = || {
+        let mut view = row().key("session-terminal").w_full().h_full();
+        if !t.glassy {
+            view = view.fill(t.panel);
+        }
+        view.children(terminals.active().map(|pane| pane.view(server, t)))
+    };
+    let view = |view: SessionView| match view {
+        SessionView::Files => files(),
+        SessionView::Terminal => terminal(),
+    };
+    let mut body = el()
+        .key("session-body")
+        .grow(1.)
+        .shrink()
+        .min_h(0.)
+        .min_w(0.)
+        .w_full()
+        .clip_rounded(0.)
+        .child_exit_motion(rune::Anim::INSTANT);
+    let mut current_view = view(current);
+    if terminals
+        .switched
+        .is_some_and(|switched| switched.elapsed().as_secs_f32() < motion::FAST)
+    {
+        let previous = match current {
+            SessionView::Files => SessionView::Terminal,
+            SessionView::Terminal => SessionView::Files,
+        };
+        body = body.child(view(previous).absolute(0., 0.));
+        current_view = current_view.transition(rune::Transition::opacity().springs(
+            rune::SpringPair::new(rune::Spring::new(motion::FAST, 0.), rune::Spring::NONE),
+        ));
+    } else {
+        current_view = current_view.transition(rune::Transition::none());
+    }
+    body.child(current_view)
 }
 
 #[cfg(test)]
@@ -600,7 +730,8 @@ mod tests {
 
     #[test]
     fn security_label_drops_before_the_identity_truncates() {
-        let layout = |pane_width| SessionHeaderLayout::new(pane_width, SECURITY, 83., 98.);
+        let layout =
+            |pane_width| SessionHeaderLayout::new(pane_width, SECURITY, 83., (None, false), 98.);
         // Wide: the label fits beside the actions.
         let wide = layout(1048.);
         assert!(!wide.compact && !wide.security_icon_only);
@@ -618,9 +749,9 @@ mod tests {
 
     #[test]
     fn disconnect_keeps_its_label_while_it_fits() {
-        let layout = SessionHeaderLayout::new(504., SECURITY, 83., 98.);
+        let layout = SessionHeaderLayout::new(504., SECURITY, 83., (None, false), 98.);
         assert!(layout.compact && !layout.disconnect_icon_only);
-        let narrow = SessionHeaderLayout::new(150., SECURITY, 83., 98.);
+        let narrow = SessionHeaderLayout::new(150., SECURITY, 83., (None, false), 98.);
         assert!(narrow.disconnect_icon_only);
     }
 }

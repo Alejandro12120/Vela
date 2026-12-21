@@ -380,6 +380,13 @@ fn lost(change: isize) {
     LOST.store(change, Ordering::SeqCst);
 }
 
+/// Another app copied something: Vela's write is gone from the clipboard.
+#[cfg(test)]
+pub fn copied_elsewhere() {
+    lost(change_count());
+    settle(None);
+}
+
 /// Whether the current clipboard write lost ownership and its marker has not
 /// been read since.
 pub fn unsettled() -> bool {

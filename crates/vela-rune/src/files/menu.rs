@@ -256,6 +256,9 @@ pub fn view(
             .modal_tx(true, move |s: &mut App, tx: &mut Tx| {
                 s.ws.dismiss_file_menu(id, tx)
             })
+            // Scrolling the list under the menu closes it and still scrolls,
+            // as GPUI's did.
+            .modal_wheel_outside(true)
             .on_key(move |_: &mut App, event, tx: &mut Tx| match event.key {
                 Key::Down => {
                     tx.focus_next_in(scope.clone(), true);

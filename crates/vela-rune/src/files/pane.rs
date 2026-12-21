@@ -1515,3 +1515,7 @@ pub fn terminal_here_command(directory: &Path) -> Result<String, String> {
         .ok_or_else(|| "The folder name can't be passed to the shell as text.".to_owned())?;
     vela_core::terminal_here_command(&directory).map_err(|error| error.to_string())
 }
+
+#[cfg(test)]
+#[path = "pane_tests.rs"]
+mod tests;

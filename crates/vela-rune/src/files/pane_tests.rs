@@ -1,0 +1,1277 @@
+//! The Files panes on Rune's headless runtime, ported from GPUI's
+//! `pane_keyboard_tests.rs`, `pane_cut_tests.rs`, `pane_permissions_tests.rs`
+//! and `pane_perf_tests.rs`. Each test connects a server over the
+//! socket-pair SFTP session (skipped without the system `sftp-server`) and
+//! roots the local pane at a temporary folder, so local and remote panes run
+//! their real listing, rename, move and chmod paths.
+
+use std::{
+    fs,
+    os::unix::fs::{PermissionsExt, symlink},
+    sync::{Mutex, MutexGuard},
+};
+
+use rune::{Mods, Runtime};
+use vela_core::{permissions::Scope, settings::SortColumn};
+
+use super::*;
+use crate::files::tree::RowState;
+use crate::{
+    App,
+    components::session_switch::SessionView,
+    files::{finder, next_pane_id, permissions::PermissionsDialog},
+    security::Security,
+    test_support::SftpServer,
+    tests::{frames, runtime, server, settle},
+    workspace::Connection,
+};
+
+/// The clipboard change count is process-wide, as the OS clipboard is, so
+/// tests that cut or copy take turns.
+static CLIPBOARD: Mutex<()> = Mutex::new(());
+
+fn clipboard() -> MutexGuard<'static, ()> {
+    CLIPBOARD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+struct Fixture {
+    rt: Runtime<App>,
+    _sftp: SftpServer,
+    _config: tempfile::TempDir,
+}
+
+fn secondary() -> Mods {
+    if cfg!(target_os = "macos") {
+        Mods {
+            cmd: true,
+            ..Mods::NONE
+        }
+    } else {
+        Mods {
+            ctrl: true,
+            cmd: true,
+            ..Mods::NONE
+        }
+    }
+}
+
+/// Server "a" connected, its local pane at `local` and its remote pane at
+/// `remote`, both listed.
+fn open(local: &Path, remote: &Path) -> Option<Fixture> {
+    let sftp = SftpServer::start()?;
+    let config = tempfile::tempdir().unwrap();
+    let mut rt = runtime(config.path(), vec![server("a", "Alpha", false)]);
+    let session = sftp.session.clone();
+    let (local, remote) = (local.to_owned(), remote.to_owned());
+    rt.update(move |s: &mut App, tx| {
+        let mut files = s.ws.new_files("a", "a", session.clone(), remote);
+        files.local = Pane::new(
+            next_pane_id(),
+            Slot::Left,
+            Source::Local,
+            local,
+            ExpansionMemory::default(),
+            files.inbox.clone(),
+            files.finder.clone(),
+        );
+        files.local.start(None);
+        files.wire();
+        s.ws.connections.insert(
+            "a".into(),
+            Connection::Connected {
+                security: Security::of(&session),
+                session,
+                view: SessionView::Files,
+                path: "/".into(),
+                terminals: Default::default(),
+                files,
+            },
+        );
+        s.ws.focus_session(tx);
+    });
+    settle(&mut rt, |app| {
+        let files = files_of(app);
+        files.local.location.is_none()
+            && files.remote.location.is_none()
+            && files
+                .local
+                .tree
+                .rows
+                .iter()
+                .all(|row| row.entry().is_some())
+            && files
+                .remote
+                .tree
+                .rows
+                .iter()
+                .all(|row| row.entry().is_some())
+    });
+    Some(Fixture {
+        rt,
+        _sftp: sftp,
+        _config: config,
+    })
+}
+
+/// A local pane at `root`, with an empty remote folder beside it.
+fn open_local(root: &Path) -> Option<(Fixture, tempfile::TempDir)> {
+    let remote = tempfile::tempdir().unwrap();
+    open(root, remote.path()).map(|fixture| (fixture, remote))
+}
+
+fn files_of(app: &App) -> &Files {
+    match app.ws.connections.get("a") {
+        Some(Connection::Connected { files, .. }) => files,
+        _ => panic!("not connected"),
+    }
+}
+
+fn left(rt: &Runtime<App>) -> &Pane {
+    files_of(&rt.state).left()
+}
+
+fn right(rt: &Runtime<App>) -> &Pane {
+    &files_of(&rt.state).remote
+}
+
+/// Runs `f` on a pane, then the workspace's handling of what it asked for.
+fn update(rt: &mut Runtime<App>, left: bool, f: impl FnOnce(&mut Pane, &mut Tx) + 'static) {
+    rt.update(move |s: &mut App, tx| {
+        let files = s.ws.files_mut("a").unwrap();
+        let pane = if left {
+            files.left_mut()
+        } else {
+            &mut files.remote
+        };
+        f(pane, tx);
+        s.ws.dispatch_files(tx);
+    });
+    frames(rt, 2);
+}
+
+fn press(rt: &mut Runtime<App>, key: Key, mods: Mods) {
+    rt.key(KeyEvent { key, mods });
+    frames(rt, 2);
+}
+
+fn type_text(rt: &mut Runtime<App>, text: &str) {
+    press(rt, Key::Text(text.into()), Mods::NONE);
+}
+
+fn index_of(pane: &Pane, name: &str) -> usize {
+    pane.tree
+        .rows
+        .iter()
+        .position(|row| row.entry().is_some_and(|entry| entry.name == name))
+        .unwrap_or_else(|| panic!("no row {name}"))
+}
+
+/// Selects the named rows, the first as a plain click.
+fn select(rt: &mut Runtime<App>, left: bool, names: &[&str]) {
+    let names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+    update(rt, left, move |pane, tx| {
+        for (n, name) in names.iter().enumerate() {
+            let index = index_of(pane, name);
+            let mode = if n == 0 {
+                Selection::Single
+            } else {
+                Selection::Toggle
+            };
+            pane.click_row(index, mode, 1, tx);
+        }
+    });
+}
+
+fn cut_paths(rt: &Runtime<App>) -> Option<Vec<PathBuf>> {
+    rt.state.ws.finder.borrow().cut_paths()
+}
+
+fn notice(rt: &Runtime<App>) -> Option<String> {
+    files_of(&rt.state).transfers.notice().map(str::to_owned)
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn wait(rt: &mut Runtime<App>, done: impl Fn(&App) -> bool) {
+    settle(rt, done);
+}
+
+fn files_in(count: usize) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for index in 0..count {
+        fs::write(dir.path().join(format!("{index:03}.txt")), "").unwrap();
+    }
+    dir
+}
+
+// GPUI's pane_keyboard_tests.rs.
+
+#[test]
+fn scrolling_the_file_list_dismisses_its_menu() {
+    let dir = files_in(100);
+    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    update(rt, true, |pane, tx| pane.open_menu(Some(0), 200., 130., tx));
+    assert!(left(rt).menu.is_some());
+    let list = left(rt).list_key();
+    let (x, y) = rt.find(&list).unwrap();
+    // Headless frames don't advance time, so the wheel scrolls at once.
+    rt.set_wheel_glide(false);
+    // Rune's wheel delta is negative downwards.
+    rt.wheel(x, y, -80.);
+    frames(rt, 2);
+    let pane = left(rt);
+    assert!(pane.menu.is_none());
+    assert_eq!(rt.focused_key().as_deref(), Some(list.as_str()));
+    assert!(pane.scroll_y > 0., "the list scrolled ({})", pane.scroll_y);
+}
+
+#[test]
+fn a_scroll_without_movement_keeps_the_file_menu_open() {
+    let dir = files_in(100);
+    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    update(rt, true, |pane, tx| pane.open_menu(Some(0), 200., 130., tx));
+    let list = left(rt).list_key();
+    let (x, y) = rt.find(&list).unwrap();
+    // A two-finger click lands and lifts with no travel.
+    rt.wheel(x, y, 0.);
+    rt.wheel(x, y, 0.);
+    frames(rt, 2);
+    assert!(left(rt).menu.is_some());
+}
+
+#[test]
+fn trackpad_press_jitter_keeps_the_file_menu_open() {
+    let dir = files_in(100);
+    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    update(rt, true, |pane, tx| pane.open_menu(Some(0), 200., 130., tx));
+    // Fingers pressing down move the list a few points back and forth.
+    update(rt, true, |pane, tx| {
+        for y in [3., 1., 0., 0.] {
+            pane.scrolled(y, tx);
+        }
+    });
+    assert!(left(rt).menu.is_some());
+    // Scrolling on past half a row still dismisses it.
+    update(rt, true, |pane, tx| pane.scrolled(7., tx));
+    assert!(left(rt).menu.is_none());
+}
+
+#[test]
+fn enter_commits_inline_rename() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.txt"), "contenido").unwrap();
+    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    update(rt, true, |pane, tx| pane.dev_state("rename", tx));
+    let rename = left(rt).rename_key();
+    assert_eq!(rt.focused_key().as_deref(), Some(rename.as_str()));
+    type_text(rt, "b");
+    press(rt, Key::Enter, Mods::NONE);
+    let path = dir.path().join("b.txt");
+    wait(rt, move |_| path.exists());
+    assert!(!dir.path().join("a.txt").exists());
+    assert_eq!(fs::read(dir.path().join("b.txt")).unwrap(), b"contenido");
+}
+
+#[test]
+fn enter_commits_new_folder_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    let root = dir.path().to_owned();
+    update(rt, true, move |pane, _| pane.new_item(root, true));
+    wait(rt, |app| files_of(app).local.rename.is_some());
+    frames(rt, 2);
+    type_text(rt, "nueva");
+    press(rt, Key::Enter, Mods::NONE);
+    let path = dir.path().join("nueva");
+    wait(rt, move |_| path.is_dir());
+    assert_eq!(names(dir.path()), ["nueva"]);
+}
+
+#[test]
+fn new_text_file_never_overwrites_a_local_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join("untitled.txt");
+    fs::write(&original, b"keep this").unwrap();
+    let path = crate::worker::block_on(Source::Local.create_file(dir.path().to_owned())).unwrap();
+    assert_eq!(path, dir.path().join("untitled 2.txt"));
+    assert_eq!(fs::read(path).unwrap(), b"");
+    assert_eq!(fs::read(original).unwrap(), b"keep this");
+}
+
+#[test]
+fn enter_commits_new_text_file_with_an_edited_extension() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    update(rt, true, |pane, tx| pane.menu_action(Action::NewFile, tx));
+    wait(rt, |app| files_of(app).local.rename.is_some());
+    frames(rt, 2);
+    let file = dir.path().join("untitled.txt");
+    assert!(file.is_file());
+    type_text(rt, "x");
+    assert_eq!(left(rt).rename.as_ref().unwrap().input.text, "x.txt");
+    press(rt, Key::Command('a'), secondary());
+    type_text(rt, "x.py");
+    press(rt, Key::Enter, Mods::NONE);
+    let path = dir.path().join("x.py");
+    wait(rt, move |_| path.exists());
+    assert_eq!(fs::read(dir.path().join("x.py")).unwrap(), b"");
+    assert!(!file.exists());
+}
+
+/// Focuses the path field and selects its text, with `entries` cached as
+/// the root's listing.
+fn edit_path(rt: &mut Runtime<App>, root: &Path, entries: &[(&str, bool)]) {
+    let root = root.to_owned();
+    let entries: Vec<(String, bool)> = entries
+        .iter()
+        .map(|(name, folder)| ((*name).to_owned(), *folder))
+        .collect();
+    update(rt, true, move |pane, tx| {
+        tx.focus(pane.path_key(), false);
+        assert!(pane.completion_names.is_empty());
+        pane.completion_cache.insert(root, entries);
+    });
+    press(rt, Key::Command('a'), secondary());
+}
+
+#[test]
+fn path_completion_keeps_editing_and_enter_navigates() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("Documents")).unwrap();
+    fs::create_dir(dir.path().join("Downloads")).unwrap();
+    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    edit_path(
+        rt,
+        dir.path(),
+        &[("Documents", true), ("Downloads", true), ("Dog.txt", false)],
+    );
+    type_text(rt, "do");
+    assert_eq!(left(rt).completion_names, ["Documents", "Downloads"]);
+    assert_eq!(left(rt).completion_highlight, None);
+    press(rt, Key::Down, Mods::NONE);
+    press(rt, Key::Tab, Mods::NONE);
+    assert_eq!(left(rt).input.text, "Documents/");
+    assert_eq!(left(rt).tree.root, dir.path());
+    // A new edit in the same parent reuses its cached listing.
+    update(rt, true, |pane, _| {
+        pane.input.replace_text("do");
+        pane.path_edited(true);
+    });
+    press(rt, Key::Down, Mods::NONE);
+    press(rt, Key::Enter, Mods::NONE);
+    let documents = dir.path().join("Documents");
+    wait(rt, move |app| files_of(app).local.tree.root == documents);
+    assert!(left(rt).completion_names.is_empty());
+    assert!(left(rt).completion_cache.is_empty());
+}
+
+#[test]
+fn path_escape_closes_suggestions_without_changing_the_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    edit_path(rt, dir.path(), &[("Documents", true)]);
+    type_text(rt, "doc");
+    assert_eq!(left(rt).completion_names, ["Documents"]);
+    press(rt, Key::Escape, Mods::NONE);
+    assert!(left(rt).completion_names.is_empty());
+    assert_eq!(left(rt).input.text, "doc");
+}
+
+#[test]
+fn path_common_prefix_and_blur_preserve_navigation() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    edit_path(
+        rt,
+        dir.path(),
+        &[("Documents", true), ("documentary", true)],
+    );
+    type_text(rt, "do");
+    press(rt, Key::Tab, Mods::NONE);
+    {
+        let pane = left(rt);
+        assert_eq!(pane.input.text, "document");
+        assert_eq!(pane.tree.root, dir.path());
+        assert_eq!(pane.completion_highlight, None);
+        assert_eq!(pane.completion_cache.len(), 1);
+    }
+    update(rt, true, |pane, tx| tx.focus(pane.list_key(), false));
+    let pane = left(rt);
+    assert!(pane.completion_cache.is_empty());
+    assert!(pane.completion_names.is_empty());
+    assert!(pane.completion_query.is_none());
+    assert!(!pane.completion_pending);
+}
+
+#[test]
+fn clicking_headers_sorts_cached_rows_and_toggles_only_that_pane() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("z-small"), "1").unwrap();
+    fs::write(dir.path().join("a-large"), "1234").unwrap();
+    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    let size = format!("{}/header/Size", left(rt).key());
+    let right_sort = right(rt).tree.sort;
+    rt.click(&size);
+    frames(rt, 2);
+    {
+        let pane = left(rt);
+        assert_eq!(pane.tree.sort.column, SortColumn::Size);
+        assert!(!pane.tree.sort.descending);
+        assert_eq!(pane.tree.rows[0].entry().unwrap().name, "z-small");
+        assert_eq!(right(rt).tree.sort, right_sort);
+    }
+    rt.click(&size);
+    frames(rt, 2);
+    let pane = left(rt);
+    assert!(pane.tree.sort.descending);
+    assert_eq!(pane.tree.rows[0].entry().unwrap().name, "a-large");
+}
+
+#[test]
+fn columns_follow_the_allocated_width_after_a_quiet_resize() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    let header = |rt: &Runtime<App>, label: &str| {
+        rt.find(&format!("{}/header/{label}", left(rt).key()))
+            .is_some()
+    };
+    rt.set_viewport((1800., 700.), 1.);
+    frames(rt, 3);
+    assert!(header(rt, "Permissions"));
+    rt.set_viewport((850., 700.), 1.);
+    frames(rt, 3);
+    assert!(header(rt, "Size"));
+    assert!(!header(rt, "Modified"));
+    assert!(!header(rt, "Permissions"));
+    rt.set_viewport((1800., 700.), 1.);
+    frames(rt, 3);
+    assert!(header(rt, "Permissions"));
+}
+
+#[test]
+fn marquee_threshold_scroll_cancel_and_empty_click() {
+    let dir = files_in(60);
+    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    let root = dir.path().to_owned();
+    update(rt, true, move |pane, tx| {
+        pane.tree.select(0, Selection::Single);
+        let start = (200., 4.);
+        // A couple of points is still a click on the row.
+        pane.begin_marquee(start, Selection::Single, 1, tx);
+        pane.move_marquee((202., 5.), tx);
+        assert!(!pane.marquee.as_ref().unwrap().active);
+        pane.end_marquee(tx);
+        assert_eq!(pane.tree.selected.len(), 1);
+        // Scrolled 250 points (ten rows), a box from row 10 to row 12.
+        pane.scroll_y = 250.;
+        pane.begin_marquee(start, Selection::Single, 1, tx);
+        pane.move_marquee((220., 54.), tx);
+        assert!(pane.marquee.as_ref().unwrap().active);
+        assert_eq!(pane.tree.selected.len(), 3);
+        assert!(pane.tree.selected.contains(root.join("010.txt").as_path()));
+        // Escape restores the selection the box started from.
+        assert!(pane.cancel_marquee());
+        assert_eq!(pane.tree.selected.len(), 1);
+        assert!(pane.tree.selected.contains(root.join("000.txt").as_path()));
+        // A click below the rows clears the selection.
+        pane.scroll_y = 0.;
+        pane.begin_marquee((200., 2000.), Selection::Single, 1, tx);
+        pane.end_marquee(tx);
+        assert!(pane.tree.selected.is_empty());
+    });
+}
+
+fn row_point(rt: &Runtime<App>, name: &str, x: f32) -> (f32, f32) {
+    let pane = left(rt);
+    let path = pane.tree.root.join(name);
+    // Virtual rows take their key from the list; the name is the row's own.
+    let (_, y) = rt.find(&format!("{}/name", pane.row_key(&path))).unwrap();
+    let (list_x, _) = rt.find(&pane.list_key()).unwrap();
+    let list_left = list_x - pane.width / 2.;
+    (list_left + x, y)
+}
+
+fn click_at(rt: &mut Runtime<App>, (x, y): (f32, f32)) {
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    frames(rt, 2);
+}
+
+fn drag(rt: &mut Runtime<App>, (x, y): (f32, f32), (dx, dy): (f32, f32)) {
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    frames(rt, 1);
+    for step in 1..=5 {
+        let f = step as f32 / 5.;
+        rt.pointer_move(x + dx * f, y + dy * f);
+        frames(rt, 1);
+    }
+}
+
+fn selected(rt: &Runtime<App>) -> Vec<String> {
+    let pane = left(rt);
+    let mut names: Vec<String> = pane
+        .tree
+        .selected
+        .iter()
+        .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn row_clicks_and_marquee_release() {
+    let dir = files_in(8);
+    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    // x = 190 is past the name, before the metadata columns.
+    let first = row_point(rt, "000.txt", 190.);
+    click_at(rt, first);
+    assert_eq!(selected(rt), ["000.txt"]);
+    // Modifier clicks reach the same path with Toggle and Extend.
+    select(rt, true, &["000.txt", "001.txt"]);
+    assert_eq!(selected(rt).len(), 2);
+    // A box from an unselected row down two rows selects three, and its
+    // release is not a click. (A selected row drags its files instead.)
+    click_at(rt, row_point(rt, "005.txt", 190.));
+    assert_eq!(selected(rt), ["005.txt"]);
+    drag(rt, first, (10., 50.));
+    rt.pointer_up(first.0 + 10., first.1 + 50.);
+    frames(rt, 2);
+    assert_eq!(selected(rt), ["000.txt", "001.txt", "002.txt"]);
+    assert!(left(rt).marquee.is_none());
+    click_at(rt, row_point(rt, "005.txt", 190.));
+    click_at(rt, first);
+    assert_eq!(selected(rt), ["000.txt"]);
+    // A click below the rows clears the selection.
+    click_at(rt, (first.0, first.1 + 300.));
+    assert!(selected(rt).is_empty());
+}
+
+#[test]
+fn clicking_a_name_selects_the_row() {
+    let dir = files_in(4);
+    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    let path = dir.path().join("001.txt");
+    let name = format!("{}/name", left(rt).row_key(&path));
+    rt.click(&name);
+    frames(rt, 2);
+    assert_eq!(selected(rt), ["001.txt"]);
+    assert!(left(rt).marquee.is_none());
+}
+
+#[test]
+fn double_clicking_a_folder_name_opens_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Documents");
+    fs::create_dir(&folder).unwrap();
+    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    let name = format!("{}/name", left(rt).row_key(&folder));
+    // The first press selects the row; the second lands on the same name.
+    rt.click(&name);
+    rt.click(&name);
+    let target = folder.clone();
+    wait(rt, move |app| files_of(app).local.tree.root == target);
+    assert!(left(rt).marquee.is_none());
+}
+
+#[test]
+fn clicking_a_disclosure_arrow_does_not_arm_a_marquee() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Documents");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("inner.txt"), "").unwrap();
+    fs::write(dir.path().join("note.txt"), "").unwrap();
+    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    let before = selected(rt);
+    let arrow = format!("{}/disclose", left(rt).row_key(&folder));
+    rt.click(&arrow);
+    let expanded = folder.clone();
+    wait(rt, move |app| {
+        files_of(app)
+            .local
+            .tree
+            .expanded
+            .contains(expanded.as_path())
+    });
+    assert!(left(rt).marquee.is_none());
+    // Moving afterwards with no button held must not draw a box.
+    let (x, y) = rt.find(&arrow).unwrap();
+    rt.pointer_move(x + 30., y + 60.);
+    frames(rt, 2);
+    assert!(left(rt).marquee.is_none());
+    assert_eq!(selected(rt), before);
+}
+
+#[test]
+fn pressing_blank_space_of_a_selected_row_does_not_start_a_box() {
+    let dir = files_in(6);
+    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    select(rt, true, &["000.txt", "001.txt"]);
+    let first = row_point(rt, "000.txt", 190.);
+    // Dragging from a selected row's blank space drags the files.
+    drag(rt, first, (10., 75.));
+    assert!(left(rt).marquee.is_none());
+    assert_eq!(selected(rt), ["000.txt", "001.txt"]);
+    rt.pointer_up(first.0 + 10., first.1 + 75.);
+    frames(rt, 2);
+    assert!(left(rt).marquee.is_none());
+    // The same blank space on an unselected row still starts a box.
+    let fourth = row_point(rt, "003.txt", 190.);
+    drag(rt, fourth, (10., 25.));
+    assert!(left(rt).marquee.as_ref().is_some_and(|m| m.active));
+    assert_eq!(selected(rt), ["003.txt", "004.txt"]);
+    rt.pointer_up(fourth.0 + 10., fourth.1 + 25.);
+    frames(rt, 2);
+}
+
+#[test]
+fn refresh_toolbar_shows_its_shortcut() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some((fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let key = format!("{}/refresh", left(&fixture.rt).key());
+    let help = fixture
+        .rt
+        .elements()
+        .iter()
+        .find(|element| element.key.as_deref() == Some(key.as_str()))
+        .and_then(|element| element.help.clone());
+    assert_eq!(
+        help.as_deref(),
+        Some(crate::keys::shortcut("Refresh · ⌘R", "Refresh · Ctrl+R"))
+    );
+}
+
+// GPUI's pane_cut_tests.rs.
+
+#[test]
+fn paste_rules_follow_drag_moves() {
+    use finder::{CutPaste, cut_notice, cut_paste};
+    let paths = |list: &[&str]| list.iter().map(PathBuf::from).collect::<Vec<_>>();
+    let root = Path::new("/r");
+    assert_eq!(
+        cut_paste(false, true, &paths(&["/r/a"]), root),
+        CutPaste::OtherFilesystem { from_local: true }
+    );
+    assert_eq!(
+        cut_paste(true, false, &paths(&["/r/dir"]), Path::new("/r/dir")),
+        CutPaste::IntoItself
+    );
+    assert_eq!(
+        cut_paste(
+            true,
+            false,
+            &paths(&["/r/a", "/r/dir"]),
+            Path::new("/r/dir/sub")
+        ),
+        CutPaste::IntoItself
+    );
+    assert_eq!(
+        cut_paste(true, false, &paths(&["/r/a", "/r/b"]), root),
+        CutPaste::SameFolder
+    );
+    assert_eq!(
+        cut_paste(
+            true,
+            false,
+            &paths(&["/r/a", "/r/dir/b"]),
+            Path::new("/r/dir")
+        ),
+        CutPaste::Move
+    );
+    assert_eq!(cut_notice(&CutPaste::Move), None);
+    assert_eq!(cut_notice(&CutPaste::SameFolder), None);
+    assert_eq!(
+        cut_notice(&CutPaste::OtherFilesystem { from_local: false }),
+        Some("Cut files can only be moved within the same server. Use Copy to copy them here.")
+    );
+}
+
+#[test]
+fn cut_dims_the_selection_and_keeps_it_from_other_apps() {
+    let _clipboard = clipboard();
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.txt"), "a").unwrap();
+    fs::write(dir.path().join("b.txt"), "b").unwrap();
+    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    select(rt, true, &["a.txt"]);
+    press(rt, Key::Command('x'), secondary());
+    let a = dir.path().join("a.txt");
+    assert_eq!(cut_paths(rt), Some(vec![a.clone()]));
+    let rows = left(rt).cut_rows().unwrap();
+    assert!(rows.contains(&a) && !rows.contains(&dir.path().join("b.txt")));
+    // The clipboard carries the path as text and the cut token, no files.
+    let copy = rt.take_copy_request();
+    assert!(copy.is_some(), "the cut reached the clipboard");
+}
+
+#[test]
+fn escape_in_the_list_clears_the_cut() {
+    let _clipboard = clipboard();
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.txt"), "a").unwrap();
+    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    select(rt, true, &["a.txt"]);
+    press(rt, Key::Command('x'), secondary());
+    assert!(cut_paths(rt).is_some());
+    press(rt, Key::Escape, Mods::NONE);
+    assert_eq!(cut_paths(rt), None);
+    assert!(left(rt).cut_rows().is_none());
+}
+
+#[test]
+fn cut_in_the_rename_field_cuts_text() {
+    let _clipboard = clipboard();
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.txt"), "a").unwrap();
+    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    update(rt, true, |pane, tx| pane.dev_state("rename", tx));
+    press(rt, Key::Command('x'), secondary());
+    assert_eq!(cut_paths(rt), None);
+    assert_eq!(left(rt).rename.as_ref().unwrap().input.text, ".txt");
+}
+
+#[test]
+fn a_listing_without_the_cut_items_clears_the_cut() {
+    let _clipboard = clipboard();
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.txt"), "a").unwrap();
+    fs::write(dir.path().join("b.txt"), "b").unwrap();
+    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    update(rt, true, |pane, tx| {
+        pane.tree.select_all();
+        pane.finder_cut(tx);
+    });
+    fs::remove_file(dir.path().join("a.txt")).unwrap();
+    update(rt, true, |pane, _| pane.refresh());
+    let b = dir.path().join("b.txt");
+    wait(rt, move |app| {
+        app.ws.finder.borrow().cut_paths() == Some(vec![b.clone()])
+    });
+    fs::remove_file(dir.path().join("b.txt")).unwrap();
+    update(rt, true, |pane, _| pane.refresh());
+    wait(rt, |app| app.ws.finder.borrow().cut_paths().is_none());
+}
+
+#[test]
+fn paste_moves_local_files_and_rejects_a_folder_into_itself() {
+    let _clipboard = clipboard();
+    let fixture_dir = tempfile::tempdir().unwrap();
+    let (local, remote) = (
+        fixture_dir.path().join("local"),
+        fixture_dir.path().join("remote"),
+    );
+    fs::create_dir_all(local.join("dir")).unwrap();
+    fs::create_dir_all(&remote).unwrap();
+    fs::write(local.join("a.txt"), "a").unwrap();
+    fs::write(local.join("b.txt"), "b").unwrap();
+    fs::write(remote.join("r.txt"), "r").unwrap();
+    let Some(mut fixture) = open(&local, &remote) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    select(rt, true, &["a.txt"]);
+    press(rt, Key::Command('x'), secondary());
+    select(rt, true, &["dir"]);
+    press(rt, Key::Command('v'), secondary());
+    let moved = local.join("dir/a.txt");
+    wait(rt, move |_| moved.exists());
+    assert!(!local.join("a.txt").exists());
+    assert_eq!(cut_paths(rt), None);
+
+    // The same folder: nothing to move, and the cut is spent.
+    select(rt, true, &["b.txt"]);
+    press(rt, Key::Command('x'), secondary());
+    press(rt, Key::Command('v'), secondary());
+    assert!(local.join("b.txt").exists());
+    assert_eq!(cut_paths(rt), None);
+
+    // A folder into itself is refused and stays cut.
+    select(rt, true, &["dir"]);
+    press(rt, Key::Command('x'), secondary());
+    press(rt, Key::Command('v'), secondary());
+    assert!(local.join("dir/a.txt").exists());
+    assert_eq!(cut_paths(rt), Some(vec![local.join("dir")]));
+    assert_eq!(
+        notice(rt).as_deref(),
+        Some("A folder can't be moved into itself")
+    );
+}
+
+#[test]
+fn paste_on_another_filesystem_keeps_the_originals() {
+    let _clipboard = clipboard();
+    let fixture_dir = tempfile::tempdir().unwrap();
+    let (local, remote) = (
+        fixture_dir.path().join("local"),
+        fixture_dir.path().join("remote"),
+    );
+    fs::create_dir_all(&local).unwrap();
+    fs::create_dir_all(&remote).unwrap();
+    fs::write(local.join("a.txt"), "a").unwrap();
+    fs::write(remote.join("r.txt"), "r").unwrap();
+    let Some(mut fixture) = open(&local, &remote) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    select(rt, true, &["a.txt"]);
+    press(rt, Key::Command('x'), secondary());
+    update(rt, false, |pane, tx| pane.finder_paste(tx));
+    assert!(local.join("a.txt").exists() && !remote.join("a.txt").exists());
+    assert_eq!(cut_paths(rt), Some(vec![local.join("a.txt")]));
+    assert_eq!(
+        notice(rt).as_deref(),
+        Some("Cut files can only be moved within this computer. Use Copy to copy them here.")
+    );
+}
+
+/// The left pane shows the same server as the right one.
+fn same_server_left(rt: &mut Runtime<App>, path: PathBuf) {
+    rt.update(move |s: &mut App, tx| {
+        let session = match s.ws.connections.get("a") {
+            Some(Connection::Connected { session, .. }) => session.clone(),
+            _ => unreachable!(),
+        };
+        let files = s.ws.files_mut("a").unwrap();
+        files.set_left(Some(("a".into(), "a".into(), session, path)), false);
+        s.ws.dispatch_files(tx);
+    });
+    settle(rt, |app| {
+        let left = files_of(app).left();
+        left.location.is_none() && left.tree.rows.iter().all(|row| row.entry().is_some())
+    });
+}
+
+#[test]
+fn remote_cut_moves_into_another_pane_of_the_same_server() {
+    let _clipboard = clipboard();
+    let fixture_dir = tempfile::tempdir().unwrap();
+    let (one, two) = (
+        fixture_dir.path().join("one"),
+        fixture_dir.path().join("two"),
+    );
+    fs::create_dir_all(one.join("sub")).unwrap();
+    fs::create_dir_all(&two).unwrap();
+    fs::write(one.join("f.txt"), "f").unwrap();
+    fs::write(one.join("sub/g.txt"), "g").unwrap();
+    fs::write(two.join("t.txt"), "t").unwrap();
+    let Some(mut fixture) = open(fixture_dir.path(), &two) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    same_server_left(rt, one.clone());
+    update(rt, true, |pane, tx| {
+        pane.tree.select_all();
+        pane.finder_cut(tx);
+    });
+    update(rt, false, |pane, tx| pane.finder_paste(tx));
+    let (f, g) = (two.join("f.txt"), two.join("sub/g.txt"));
+    wait(rt, move |_| f.exists() && g.exists());
+    assert!(!one.join("f.txt").exists() && !one.join("sub").exists());
+    assert_eq!(cut_paths(rt), None);
+    // The source pane lists the move through the shared session.
+    wait(rt, |app| files_of(app).left().tree.count == 0);
+}
+
+#[test]
+fn a_later_copy_wins_over_the_cut() {
+    let _clipboard = clipboard();
+    let fixture_dir = tempfile::tempdir().unwrap();
+    let (one, two) = (
+        fixture_dir.path().join("one"),
+        fixture_dir.path().join("two"),
+    );
+    fs::create_dir_all(&one).unwrap();
+    fs::create_dir_all(&two).unwrap();
+    fs::write(one.join("f.txt"), "f").unwrap();
+    fs::write(two.join("t.txt"), "t").unwrap();
+    let Some(mut fixture) = open(fixture_dir.path(), &two) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    same_server_left(rt, one.clone());
+
+    // Text copied in another app replaces the cut on the clipboard.
+    select(rt, true, &["f.txt"]);
+    press(rt, Key::Command('x'), secondary());
+    finder::copied_elsewhere();
+    update(rt, false, |pane, tx| pane.finder_paste(tx));
+    assert_eq!(cut_paths(rt), None);
+    assert!(one.join("f.txt").exists() && !two.join("f.txt").exists());
+
+    // Copy for the other pane (F4) after Cut copies instead of moving.
+    select(rt, true, &["f.txt"]);
+    press(rt, Key::Command('x'), secondary());
+    assert!(cut_paths(rt).is_some());
+    press(rt, Key::Function(4), Mods::NONE);
+    assert_eq!(cut_paths(rt), None);
+    update(rt, false, |pane, tx| pane.finder_paste(tx));
+    let copied = two.join("f.txt");
+    wait(rt, move |_| copied.exists());
+    assert_eq!(fs::read(one.join("f.txt")).unwrap(), b"f");
+}
+
+#[test]
+fn disconnecting_forgets_a_remote_cut() {
+    let _clipboard = clipboard();
+    let fixture_dir = tempfile::tempdir().unwrap();
+    let (local, remote) = (
+        fixture_dir.path().join("local"),
+        fixture_dir.path().join("remote"),
+    );
+    fs::create_dir_all(&local).unwrap();
+    fs::create_dir_all(&remote).unwrap();
+    fs::write(local.join("a.txt"), "a").unwrap();
+    fs::write(remote.join("r.txt"), "r").unwrap();
+    let Some(mut fixture) = open(&local, &remote) else {
+        return;
+    };
+    let session = fixture._sftp.session.clone();
+    let rt = &mut fixture.rt;
+    // A local cut survives another session's disconnect.
+    select(rt, true, &["a.txt"]);
+    press(rt, Key::Command('x'), secondary());
+    rt.state.ws.finder.borrow_mut().forget_session(&session);
+    assert!(cut_paths(rt).is_some());
+
+    update(rt, false, |pane, tx| {
+        pane.tree.select_all();
+        pane.finder_cut(tx);
+    });
+    assert_eq!(cut_paths(rt), Some(vec![remote.join("r.txt")]));
+    rt.state.ws.finder.borrow_mut().forget_session(&session);
+    assert_eq!(cut_paths(rt), None);
+}
+
+// GPUI's pane_permissions_tests.rs.
+
+fn mode(path: &Path) -> u32 {
+    fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+fn dialog(rt: &Runtime<App>) -> Option<&PermissionsDialog> {
+    files_of(&rt.state).transfers.permissions.as_ref()
+}
+
+/// Opens Permissions for the right pane's selection.
+fn open_permissions(rt: &mut Runtime<App>) {
+    update(rt, false, |pane, tx| {
+        pane.menu_action(Action::Permissions, tx)
+    });
+    assert!(dialog(rt).is_some(), "the dialog opened");
+}
+
+fn change(rt: &mut Runtime<App>, f: impl FnOnce(&mut PermissionsDialog) + 'static) {
+    rt.update(move |s: &mut App, _| {
+        let files = s.ws.files_mut("a").unwrap();
+        f(files.transfers.permissions.as_mut().unwrap());
+    });
+}
+
+fn apply(rt: &mut Runtime<App>) {
+    rt.update(|s: &mut App, tx| s.ws.apply_permissions("a", tx));
+    wait(rt, |app| files_of(app).transfers.permissions.is_none());
+}
+
+#[test]
+fn the_menu_item_is_remote_only_and_skips_symlink_selections() {
+    let fixture_dir = tempfile::tempdir().unwrap();
+    let (local, remote) = (
+        fixture_dir.path().join("local"),
+        fixture_dir.path().join("remote"),
+    );
+    fs::create_dir_all(&local).unwrap();
+    fs::create_dir_all(&remote).unwrap();
+    fs::write(local.join("l.txt"), "l").unwrap();
+    fs::write(remote.join("r.txt"), "r").unwrap();
+    symlink(remote.join("r.txt"), remote.join("s-link")).unwrap();
+    let Some(mut fixture) = open(&local, &remote) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    select(rt, true, &["l.txt"]);
+    assert!(left(rt).permissions_item() == PermissionsItem::Hidden);
+    select(rt, false, &["r.txt"]);
+    assert!(right(rt).permissions_item() == PermissionsItem::Enabled);
+    select(rt, false, &["s-link"]);
+    assert!(right(rt).permissions_item() == PermissionsItem::Disabled);
+    update(rt, false, |pane, tx| {
+        pane.menu_action(Action::Permissions, tx)
+    });
+    assert!(dialog(rt).is_none());
+    select(rt, false, &["r.txt", "s-link"]);
+    assert!(right(rt).permissions_item() == PermissionsItem::Enabled);
+}
+
+#[test]
+fn applies_changed_bits_per_item_and_recursively() {
+    let fixture_dir = tempfile::tempdir().unwrap();
+    let (local, remote) = (
+        fixture_dir.path().join("local"),
+        fixture_dir.path().join("remote"),
+    );
+    let outside = fixture_dir.path().join("outside.txt");
+    fs::create_dir_all(&local).unwrap();
+    fs::write(local.join("l.txt"), "l").unwrap();
+    fs::create_dir_all(remote.join("dir/inner")).unwrap();
+    for (name, value) in [("a.txt", 0o644), ("b.sh", 0o755)] {
+        fs::write(remote.join(name), name).unwrap();
+        set_mode(&remote.join(name), value);
+    }
+    fs::write(remote.join("dir/inner/c.txt"), "c").unwrap();
+    fs::write(&outside, "outside").unwrap();
+    set_mode(&outside, 0o646);
+    symlink(&outside, remote.join("link")).unwrap();
+    for (path, value) in [
+        (remote.join("dir"), 0o757),
+        (remote.join("dir/inner"), 0o757),
+        (remote.join("dir/inner/c.txt"), 0o646),
+    ] {
+        set_mode(&path, value);
+    }
+    let Some(mut fixture) = open(&local, &remote) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+
+    // Mixed execute bits stay per item; only group write changes.
+    select(rt, false, &["a.txt", "b.sh", "link"]);
+    open_permissions(rt);
+    {
+        let dialog = dialog(rt).unwrap();
+        assert!(dialog.draft.has_mixed());
+        assert_eq!(dialog.draft.symbolic(), "rw?r-?r-?");
+    }
+    change(rt, |dialog| dialog.toggle(0o020));
+    apply(rt);
+    assert_eq!(mode(&remote.join("a.txt")), 0o664);
+    assert_eq!(mode(&remote.join("b.sh")), 0o775);
+    assert_eq!(mode(&outside), 0o646, "the link target is unchanged");
+    assert_eq!(notice(rt).as_deref(), Some("Skipped 1 symbolic link"));
+    // The listing refreshes, so the Permissions column shows the new mode.
+    wait(rt, |app| {
+        files_of(app).remote.tree.rows.iter().any(|row| {
+            row.entry().is_some_and(|entry| {
+                entry.name == "a.txt" && entry.mode.map(|mode| mode & 0o7777) == Some(0o664)
+            })
+        })
+    });
+
+    // Clearing others write recursively keeps execute on folders.
+    select(rt, false, &["dir"]);
+    open_permissions(rt);
+    change(rt, |dialog| {
+        dialog.set_scope(Scope::Everything);
+        dialog.toggle(0o002);
+    });
+    apply(rt);
+    assert_eq!(mode(&remote.join("dir")), 0o755);
+    assert_eq!(mode(&remote.join("dir/inner")), 0o755);
+    assert_eq!(mode(&remote.join("dir/inner/c.txt")), 0o644);
+}
+
+#[test]
+fn the_octal_field_validates_and_makes_every_bit_explicit() {
+    let fixture_dir = tempfile::tempdir().unwrap();
+    let (local, remote) = (
+        fixture_dir.path().join("local"),
+        fixture_dir.path().join("remote"),
+    );
+    fs::create_dir_all(&local).unwrap();
+    fs::create_dir_all(&remote).unwrap();
+    fs::write(local.join("l.txt"), "l").unwrap();
+    for (name, value) in [("a.txt", 0o644), ("b.sh", 0o4755)] {
+        fs::write(remote.join(name), name).unwrap();
+        set_mode(&remote.join(name), value);
+    }
+    let Some(mut fixture) = open(&local, &remote) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    select(rt, false, &["a.txt"]);
+    open_permissions(rt);
+    {
+        let dialog = dialog(rt).unwrap();
+        assert_eq!(dialog.octal.text, "644");
+        assert!(!dialog.can_apply(), "nothing changed yet");
+    }
+    let type_octal = |rt: &mut Runtime<App>, text: &'static str| {
+        change(rt, move |dialog| {
+            dialog.octal.replace_text(text);
+            dialog.octal_edited();
+        });
+    };
+    type_octal(rt, "75a");
+    assert!(!dialog(rt).unwrap().can_apply());
+    type_octal(rt, "0640");
+    {
+        let dialog = dialog(rt).unwrap();
+        assert!(dialog.can_apply());
+        assert_eq!(dialog.draft.mode(), Some(0o640));
+        assert_eq!(dialog.draft.symbolic(), "rw-r-----");
+    }
+    apply(rt);
+    assert_eq!(mode(&remote.join("a.txt")), 0o640);
+
+    // A mixed selection shows an empty field and opens Advanced for setuid.
+    select(rt, false, &["a.txt", "b.sh"]);
+    open_permissions(rt);
+    {
+        let dialog = dialog(rt).unwrap();
+        assert_eq!(dialog.octal.text, "");
+        assert!(dialog.advanced);
+        assert!(!dialog.can_apply());
+    }
+    rt.update(|s: &mut App, tx| s.ws.cancel_permissions("a", tx));
+    frames(rt, 2);
+    assert!(dialog(rt).is_none());
+    assert_eq!(mode(&remote.join("b.sh")), 0o4755);
+}
+
+// GPUI's pane_perf_tests.rs.
+
+#[test]
+#[ignore = "10k pane rows performance benchmark"]
+fn benchmark_perf_suite() {
+    use std::hint::black_box;
+    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    let root = directory.path();
+    for index in (0..10_000).rev() {
+        fs::File::create(root.join(format!("File{index}"))).unwrap();
+    }
+    let report = |metric: &str, start: Instant| {
+        eprintln!(
+            "perf {metric} {:.6} ms",
+            start.elapsed().as_secs_f64() * 1000.
+        );
+    };
+    let Some((mut fixture, _remote)) = open_local(root) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    assert_eq!(left(rt).tree.count, 10_000);
+    let root = root.to_owned();
+    update(rt, true, move |pane, _| {
+        let dragged = [root.join("File0")];
+        let now = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_767_268_800);
+        for _ in 0..5 {
+            pane.tree.select(8_000, Selection::Single);
+            let start = Instant::now();
+            for _ in 0..1_000 {
+                black_box(pane.tree.cursor_index());
+                pane.tree.step(true, Selection::Single);
+            }
+            report("tree_cursor_step_10000_x1000", start);
+            assert_eq!(pane.tree.cursor_index(), Some(9_000));
+
+            let start = Instant::now();
+            for index in 5_000..5_500 {
+                black_box(drop_target::resolve(
+                    &pane.tree.rows,
+                    &root,
+                    Some(index),
+                    dragged.iter().map(PathBuf::as_path),
+                    false,
+                ));
+            }
+            report("drop_resolve_10000_x500", start);
+
+            let start = Instant::now();
+            let today = now.into();
+            for row in &pane.tree.rows {
+                if let RowState::Entry(child) = &row.state {
+                    black_box(child.mtime_parts.as_ref().map(|time| time.text(today)));
+                }
+            }
+            report("modified_10000", start);
+        }
+    });
+    // Scrolling the 10k rows frame by frame.
+    let list = left(rt).list_key();
+    let (x, y) = rt.find(&list).unwrap();
+    let start = Instant::now();
+    for _ in 0..200 {
+        rt.wheel(x, y, -120.);
+        rt.frame(1. / 60.);
+    }
+    report("scroll_frames_10000_x200", start);
+}

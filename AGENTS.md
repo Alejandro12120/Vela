@@ -53,7 +53,7 @@ The terminal engine (grid, PTY, colours, imported terminal configuration and key
 
 ## Rune migration
 
-The desktop UI is moving from GPUI (`crates/vela-app`, binary `vela`) to Rune (`crates/vela-rune`, binary `vela-rune`) on `feat/rune-ui`; read [the migration plan](docs/RUNE_MIGRATION.md) for the ground rules, the allowed visual changes and the phase checklist. `main` is feature-frozen meanwhile: bug fixes only, each re-applied on `feat/rune-ui`. Both binaries build in the one workspace and `Cargo.lock`; Rune is pinned by git `rev` in `crates/vela-rune/Cargo.toml`. `vela-rune` reads the same `VELA_CONFIG_DIR` and `VELA_DEV_*` variables (with its `dev` feature) for the screens it has, and uses the `vela` app id.
+The desktop UI is moving from GPUI (`crates/vela-app`, binary `vela`) to Rune (`crates/vela-rune`, binary `vela-rune`) on `feat/rune-ui`; read [the migration plan](docs/RUNE_MIGRATION.md) for the ground rules, the allowed visual changes and the phase checklist. `main` is feature-frozen meanwhile: bug fixes only, each re-applied on `feat/rune-ui`. Both binaries build in the one workspace and `Cargo.lock`; Rune is pinned by git `rev` in `crates/vela-rune/Cargo.toml`. `vela-rune` reads the same `VELA_CONFIG_DIR` and `VELA_DEV_*` variables (with its `dev` feature) for the screens it has, and uses the `vela` app id. F1 adds `VELA_DEV_FORM_ICONS=1` (Rune only), which opens the server form's icon picker with `VELA_DEV_FORM`.
 
 ```sh
 cargo build --release --features dev -p vela-app -p vela-rune

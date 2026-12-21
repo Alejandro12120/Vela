@@ -104,16 +104,44 @@ separate workspace like the spike's is not needed.
   - [x] `VELA_DEV_*` plumbing.
   - [x] `scripts/capture-pair.sh`.
   - [x] `drag_out` repro (below).
-- [ ] **F1: window, sidebar, header, server form and connection states**
-  - [ ] The window: `vela` app id, minimum size, title bar.
-  - [ ] The sidebar: width, hide and show, glass.
-  - [ ] The server list with changes a and b, pinning, drag reorder with the
+- [x] **F1: window, sidebar, header, server form and connection states**
+  - [x] The window: `vela` app id, GPUI's 640 × 420 minimum size and the
+    "Vela" title.
+  - [x] The sidebar: the 232 px width, hide and show (Ctrl/Cmd+S and the
+    header button, with GPUI's spring) and glass.
+  - [x] The server list with changes a and b, pinning, drag reorder with the
     spring, the row menu, the add, settings and update buttons.
-  - [ ] The details pane before and after connecting: the header with the
-    security indicator and the switch (change c), connecting and Cancel,
-    the error banner with SSH details, the password and host-key prompts.
-  - [ ] The server form (new, edit, duplicate) with the icon picker.
-  - [ ] `VELA_DEV_*` parity for these screens, and their tests.
+  - [x] The details pane before and after connecting: the header with the
+    security indicator and the switch (change c), connecting and Cancel
+    after 7 s, the error banner with SSH details and Edit Server, the
+    password, passphrase and host-key prompts. Connect and disconnect run
+    through `vela-core`; the Files and Terminal areas stay empty.
+  - [x] The server form (new, edit, duplicate) with the icon picker.
+  - [x] `VELA_DEV_*` parity for these screens, and their tests.
+
+  F1 notes:
+
+  - The icon picker is a trigger left of Name (the chosen icon and a
+    chevron, 30 px like the fields) that opens a 6 × 2 grid of 32 px cells
+    anchored below it. Arrow keys move through the grid, Enter or a click
+    picks, Esc closes it before the form. `VELA_DEV_FORM_ICONS=1` (Rune only)
+    opens it with the form for captures.
+  - The row menu has no "MCP Access…" item yet. GPUI only shows it when MCP
+    is enabled (off by default), and the MCP sheet comes in F5.
+  - The Edits popover shows its empty state until remote edits arrive in
+    F3. The Settings gear and update install log a placeholder until F4.
+    The update button and its checking, available, confirm, installing and
+    error states are real and read `vela-core`'s updater.
+  - `VELA_DEV_WINDOW_FLOAT` is read but has no effect: Rune has no floating
+    window kind, and on Hyprland GPUI does not float from it either.
+  - The header's compact layout uses estimated label widths (characters ×
+    size × 0.56) where GPUI measures the text.
+  - Rune draws `focus_border` for keyboard focus only, so text fields track
+    their focus in state to keep GPUI's accent border after a click or when
+    a dialog focuses its first field.
+  - The GPUI sidebar, form, connection-state and focus tests run on Rune's
+    headless runtime in `crates/vela-rune/src/{sidebar,form,details,security,server_icons}.rs`
+    and `src/tests.rs`.
 - [ ] **F2: terminal.** Tabs, IME, the live palette on appearance change,
   bold and italic families, the external terminal.
 - [ ] **F3: files.** Panes, tree, virtual list, columns and sort, marquee,
@@ -157,10 +185,27 @@ does) and re-check native drags on Hyprland with the virtual pointer.
 
 Each phase lists here what still differs from GPUI and why.
 
-- **Focus borders** (F0): buttons, segmented controls and fields draw their
-  accent focus border for keyboard focus only (`El::focus_border`, CSS
+- **Focus borders** (F0): buttons and segmented controls draw their accent
+  focus border for keyboard focus only (`El::focus_border`, CSS
   `:focus-visible`). GPUI also draws it after a click. The Heyrico skill asks
-  for focus-visible.
+  for focus-visible. Text fields keep GPUI's border on any focus (F1), as
+  browsers do for `:focus-visible` on inputs.
 - **Tooltips** (F0): Rune's `El::help` tooltips use GPUI's surface: raised,
   1 px border, 6 px radius, 8×4 px padding, 12 px text. Their delay and fade
   are Rune's.
+- **F1 captures** (`/var/tmp/vela-rune-f1-captures/`, light and dark, 736
+  and 1100 px; changes a–c aside):
+  - Text in the details pane, the row menu and dialogs sits 1–2 px lower
+    than in GPUI, and the expanded SSH details block is about 3 px taller,
+    from Rune's line boxes.
+  - The row menu does not highlight its first item when it opens from a
+    right-click. Rune fills it for keyboard focus only; Up and Down still
+    start from it.
+  - At 736 px the connected header shows the key exchange indicator as
+    the lock icon alone where GPUI still fits its label. The pill switch
+    (change c) is about 14 px wider than GPUI's two tabs, and the label
+    widths are estimated (above). The tooltip and accessible label still
+    name the key exchange.
+  - The server form's Name field is about 53 px narrower, to make room for the
+    icon trigger (change a).
+  - The connected Files and Terminal areas are empty until F3 and F2.

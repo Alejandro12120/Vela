@@ -340,6 +340,46 @@ separate workspace like the spike's is not needed.
   final measurements. Run a macOS runtime check on the MacBook and Windows
   CI before the pull request leaves draft.
 
+## Memory
+
+F2 and F3 idled almost as high as GPUI, although the spike had idled at about
+half. The extra memory was font files copied onto the heap, in every view.
+
+- **Cause.** Rune maps a font file only under `/usr/share/fonts` and
+  `/usr/local/share/fonts`. It reads any other file onto the heap, and naming
+  a family loads every face of it. The app names IBM Plex Sans and the
+  monospace family, and the terminal names its own. On the test machine all
+  three are in `~/.local/share/fonts`. The large anonymous blocks, dumped
+  from the running process, held whole TTF files (18 of about 2.4 MiB for the
+  monospace family) and the IBM Plex OTFs. The spike's Files view named no
+  such family.
+- **Not the cause.** CPU frame buffers (`RUNE_CPU_FIRST=off` left the blocks
+  in place), glass, the `dev` feature or growth over time (RSS was flat from
+  5 to 26 s).
+- **Fix.** `crates/vela-rune/src/fonts.rs` maps the faces Vela draws and
+  registers them with Rune's zero-copy `add_static_font` before Rune looks
+  the family up. If a face is missing, the whole family is left to Rune. It
+  does nothing on macOS and Windows, which were not measured.
+
+Median of three runs per cell (1100 × 700 at scale 1.25, dark, connected to
+the loopback fixture, a local pane of 10 000 files, one terminal tab, release
+builds with `dev`, 8 s after launch). The spike binary is the one built for
+the spike, which has no `dev` feature. Values are RSS / PSS in MiB:
+
+| | Files | Terminal |
+| --- | --- | --- |
+| GPUI | 138.0 / 82.2 | 149.8 / 91.9 |
+| Spike | 66.0 / 59.8 | 108.3 / 102.1 |
+| Rune before | 123.7 / 116.9 | 162.6 / 155.6 |
+| Rune now | 75.4 / 69.9 | 75.6 / 69.4 |
+
+Before the fix Rune's PSS was above GPUI's. The Files view is still 9.4 MiB
+of RSS above the spike: 5.7 MiB is more resident program code (39.3 against
+33.6 MiB, for the features added since), and about 4 MiB is anonymous memory
+and heap that was not attributed further. The Files capture is
+pixel-identical before and after the fix. The RSS tables in the F2 and F3
+notes predate it.
+
 ## `drag_out` in the second pane (spike limitation 1)
 
 The spike saw some sideways drags that started on a remote row never start

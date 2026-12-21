@@ -30,6 +30,12 @@ use crate::{
     workspace::{Connection, Workspace},
 };
 
+/// GPUI scrolls three lines of the window's 18 pt line height for each
+/// mouse-wheel notch on Linux (`SCROLL_LINES` × `line_height`); Rune's
+/// default there is 120 pt.
+pub const WHEEL_LINES: f32 = 3.;
+pub const WHEEL_NOTCH: f32 = WHEEL_LINES * theme::type_::LINE;
+
 /// The window's default size and GPUI's minimum.
 pub const WINDOW: (f32, f32) = (1100., 700.);
 pub const MIN_WINDOW: (f32, f32) = (640., 420.);
@@ -259,6 +265,9 @@ pub fn run() {
                 );
             }
         });
+    if cfg!(target_os = "linux") {
+        window = window.wheel_line(WHEEL_NOTCH);
+    }
     if transparent {
         window = window.window_backdrop(WindowBackdrop::Blur);
     }

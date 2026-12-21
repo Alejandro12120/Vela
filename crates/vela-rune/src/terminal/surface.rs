@@ -1218,7 +1218,13 @@ impl TermPane {
         let Some(terminal) = &self.terminal else {
             return false;
         };
-        let ch = self.cell.1;
+        // A notch is GPUI's three lines (`ScrollDelta::Lines` over the cell
+        // height); precise deltas scroll by the cell.
+        let ch = if !event.precise && cfg!(target_os = "linux") {
+            crate::WHEEL_NOTCH / crate::WHEEL_LINES
+        } else {
+            self.cell.1
+        };
         self.scroll_remainder += event.dy / ch;
         let lines = self.scroll_remainder.trunc() as i32;
         self.scroll_remainder -= lines as f32;

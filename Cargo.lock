@@ -7007,9 +7007,12 @@ dependencies = [
 name = "vela-rune"
 version = "0.2.1"
 dependencies = [
+ "alacritty_terminal",
+ "async-process",
  "rune",
  "rune-runtime",
  "tempfile",
+ "tokio",
  "vela-core",
  "vela-terminal",
 ]

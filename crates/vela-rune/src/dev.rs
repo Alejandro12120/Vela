@@ -247,3 +247,80 @@ pub fn update_version() -> Option<String> {
 pub fn form_icons() -> bool {
     value("VELA_DEV_FORM_ICONS").as_deref() == Some("1")
 }
+
+/// `VELA_DEV_VIEW=terminal` opens the Terminal view after autoconnect.
+pub fn terminal_view() -> bool {
+    value("VELA_DEV_VIEW").as_deref() == Some("terminal")
+}
+
+/// `VELA_DEV_TERMINAL_TABS=<1–32>`: tabs opened with `VELA_DEV_VIEW=terminal`.
+pub fn terminal_tabs() -> usize {
+    value("VELA_DEV_TERMINAL_TABS")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(1)
+        .clamp(1, 32)
+}
+
+/// `VELA_DEV_TERMINAL_INPUT`, with `\n`, `\r` and `\\` decoded.
+pub fn terminal_input() -> Option<String> {
+    // An empty write keeps the PTY event loop polling for writability.
+    value("VELA_DEV_TERMINAL_INPUT")
+        .filter(|text| !text.is_empty())
+        .map(|text| decode_escapes(&text))
+}
+
+fn decode_escapes(text: &str) -> String {
+    let mut chars = text.chars().peekable();
+    let mut input = String::new();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            let escaped = match chars.peek() {
+                Some('n') => Some('\n'),
+                Some('r') => Some('\r'),
+                Some('\\') => Some('\\'),
+                _ => None,
+            };
+            if let Some(escaped) = escaped {
+                chars.next();
+                input.push(escaped);
+                continue;
+            }
+        }
+        input.push(ch);
+    }
+    input
+}
+
+pub fn terminal_root() -> Option<PathBuf> {
+    value("VELA_DEV_TERMINAL_ROOT").map(PathBuf::from)
+}
+
+/// `VELA_DEV_TERMINAL_CONF=<id>:<path>`, or the `VELA_DEV_KITTY_CONF` alias.
+pub fn terminal_conf() -> Option<(String, PathBuf)> {
+    if let Some(value) = value("VELA_DEV_TERMINAL_CONF")
+        && let Some((id, path)) = value.split_once(':')
+    {
+        return Some((id.to_owned(), PathBuf::from(path)));
+    }
+    value("VELA_DEV_KITTY_CONF").map(|path| ("kitty".into(), PathBuf::from(path)))
+}
+
+pub fn terminal_font_size() -> Option<f32> {
+    value("VELA_DEV_TERMINAL_FONT_SIZE")
+        .and_then(|value| value.parse::<f32>().ok())
+        .filter(|size| size.is_finite() && *size > 0.)
+}
+
+/// `VELA_DEV_EDITOR=none` suppresses editor and external terminal launches.
+pub fn launches_suppressed() -> bool {
+    value("VELA_DEV_EDITOR").as_deref() == Some("none")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn terminal_input_decodes_escapes() {
+        assert_eq!(super::decode_escapes(r"ls\n\\x\q"), "ls\n\\x\\q");
+        assert_eq!(super::decode_escapes(r"a\rb"), "a\rb");
+    }
+}

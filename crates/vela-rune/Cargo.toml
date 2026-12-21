@@ -16,13 +16,18 @@ path = "src/main.rs"
 rune = { git = "https://github.com/anomalyco/rune", rev = "9b6e86b718f157ed6804d9178cb83da6e552cedc" }
 vela-core = { path = "../vela-core" }
 vela-terminal = { path = "../vela-terminal" }
+# The terminal grid and launching, at the versions vela-app pins.
+alacritty_terminal = { version = "=0.26.0", default-features = false }
+async-process = "=2.5.0"
+tempfile = "=3.27.0"
 
 [dev-dependencies]
 # The same Rune checkout, with the headless runtime's test accessors
 # (`Runtime::focused_key`).
 rune-runtime = { git = "https://github.com/anomalyco/rune", rev = "9b6e86b718f157ed6804d9178cb83da6e552cedc", features = ["test-helpers"] }
-tempfile = "=3.27.0"
 vela-core = { path = "../vela-core", features = ["dev"] }
+# Drives the socket-pair SFTP session of the tests, as in vela-app.
+tokio = { version = "=1.54.1", features = ["rt", "net"] }
 
 [features]
 dev = ["vela-core/dev"]

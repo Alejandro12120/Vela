@@ -46,8 +46,22 @@ VELA_BENCH_DIR=/var/tmp/vela-bench-sftp VELA_BENCH_MIB=1024 \
 Run the local PTY test without loading the user's terminal configuration or starting SSH. Use the same disposable Cargo target settings as above.
 
 ```sh
-cargo test -p vela-app terminal::tests::pty_output_reaches_grid_and_can_resize
+cargo test -p vela-terminal engine::tests::pty_output_reaches_grid_and_can_resize
 ```
+
+The terminal engine (grid, PTY, colours, imported terminal configuration and key/mouse escape encoding) lives in `crates/vela-terminal`, with no GUI dependency. Apps convert their input events to its `input` types and call `vela_terminal::hooks::install` once at startup for the monospace fallback, family comparison, dev log and `VELA_DEV_TERMINAL_CONF` override.
+
+## Rune migration
+
+The desktop UI is moving from GPUI (`crates/vela-app`, binary `vela`) to Rune (`crates/vela-rune`, binary `vela-rune`) on `feat/rune-ui`; read [the migration plan](docs/RUNE_MIGRATION.md) for the ground rules, the allowed visual changes and the phase checklist. `main` is feature-frozen meanwhile: bug fixes only, each re-applied on `feat/rune-ui`. Both binaries build in the one workspace and `Cargo.lock`; Rune is pinned by git `rev` in `crates/vela-rune/Cargo.toml`. `vela-rune` reads the same `VELA_CONFIG_DIR` and `VELA_DEV_*` variables (with its `dev` feature) for the screens it has, and uses the `vela` app id.
+
+```sh
+cargo build --release --features dev -p vela-app -p vela-rune
+VELA_CONFIG_DIR="$config_dir" VELA_DEV_LOG=1 "$CARGO_TARGET_DIR/release/vela-rune"
+cargo test -p vela-rune
+```
+
+Compare a screen in both apps with `scripts/capture-pair.sh <name> <width> [VAR=value ...]` from a Hyprland session: it launches `vela` then `vela-rune` floating on workspace 3 at the given width (700 px high), grabs each with `grim` and writes `<name>-gpui.png`, `<name>-rune.png` and a side-by-side `<name>-pair.png` under `VELA_CAPTURE_DIR` (default `/var/tmp/vela-rune-captures`). `VELA_CAPTURE_CONFIG` names a configuration directory copied fresh for each app, and `VELA_CAPTURE_POINTER` an optional wlr virtual-pointer program used to park the pointer outside the window.
 
 ## Manual SSH fixture
 

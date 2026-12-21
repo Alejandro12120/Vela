@@ -168,7 +168,7 @@ pub fn view(ws: &Workspace, t: &Theme) -> Option<El> {
                             .focus_border(t.accent)
                             .no_focus_ring()
                             .color(t.text)
-                            .caret(t.text, t.text_selection)
+                            .caret(t.accent, t.text_selection)
                             .on_edit_opt(|s: &mut App| match &mut s.ws.dialog {
                                 Some(Dialog::Prompt(prompt)) => prompt.input.as_mut(),
                                 _ => None,

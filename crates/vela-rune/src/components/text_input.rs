@@ -44,7 +44,7 @@ pub fn field(
         .no_focus_ring()
         .color(t.text)
         .placeholder(placeholder, t.secondary_text)
-        .caret(t.text, t.text_selection)
+        .caret(t.accent, t.text_selection)
 }
 
 pub fn compact(el: El) -> El {

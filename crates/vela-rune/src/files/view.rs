@@ -1071,7 +1071,7 @@ fn rename_field(pane: &Pane, edit: &super::rename::InlineRename, t: &Theme) -> E
         )
         .no_focus_ring()
         .color(t.text)
-        .caret(t.text, t.text_selection)
+        .caret(t.accent, t.text_selection)
         .on_edit_opt(move |s: &mut App| {
             s.ws.file_pane_mut(id)
                 .and_then(|pane| pane.rename.as_mut())

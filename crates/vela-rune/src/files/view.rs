@@ -377,12 +377,21 @@ fn external_drop_zone(
         .accepts_files(super::finder::valid_external_path)
         .on_drop_hover(move |s: &mut App, over: bool, tx: &mut Tx| {
             let paths = tx.drag_paths().map(<[PathBuf]>::to_vec).unwrap_or_default();
+            crate::dev::log(format_args!(
+                "Finder drop: hover {over}, {} paths",
+                paths.len()
+            ));
+            // GPUI accepted only Copy, so originals are never moved.
+            if over {
+                tx.set_drop_operation(Some(rune::DragOperation::Copy));
+            }
             with_pane(s, id, tx, |pane, _| {
                 pane.external_hover = (over && super::finder::valid_external_paths(&paths))
                     .then(|| hover_folder.clone());
             });
         })
         .on_drop_files(move |s: &mut App, paths: &[PathBuf], tx: &mut Tx| {
+            crate::dev::log(format_args!("Finder drop: {} paths", paths.len()));
             let folder = folder.clone();
             with_pane(s, id, tx, |pane, _| {
                 pane.external_hover = None;
@@ -654,7 +663,8 @@ fn drag_source(
                 }
             });
         })
-        .on_payload_drag_end(move |s: &mut App, _, tx: &mut Tx| {
+        .on_payload_drag_end(move |s: &mut App, outcome, tx: &mut Tx| {
+            crate::dev::log(format_args!("File drag: ended {outcome:?}"));
             with_files(s, id, tx, |files, _| {
                 for pane in files.panes_mut() {
                     pane.dragging = false;
@@ -813,8 +823,11 @@ fn row_view(pane: &Pane, index: usize, style: &RowStyle) -> El {
     // A selected row drags the selection from anywhere on it, as in Finder.
     // Unselected rows keep the drag on the icon and name, so their blank
     // space can start a selection box.
+    // The name keeps its own press in both states, so the second press of a
+    // double click lands on the element the first one did (Rune counts
+    // clicks per element) even though the first selects the row.
     let row_handle = selected && editing.is_none();
-    if editing.is_none() && !row_handle {
+    if editing.is_none() {
         let (drag, label) = file_drag(pane, &path, name);
         let click = path.clone();
         handle = drag_source(handle, pane, drag, label, file_icon, t).on_press(

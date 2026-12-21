@@ -366,12 +366,38 @@ fn file_offer(paths: &[(PathBuf, bool)]) -> ClipboardOffer {
         )
         .mime("application/x-kde-cutselection", "0")
         .text(plain)
-        .mime(MARKER_MIME, format!("{}:{change}", std::process::id()))
+        .mime(MARKER_MIME, marker(change))
         .on_lost(move || lost(change))
 }
 
-/// The clipboard went to another write: bump the change count once.
+/// The change whose clipboard ownership was lost and not yet checked. A
+/// clipboard manager (such as `wl-clip-persist`) takes ownership right after
+/// every write and serves the same forms, Vela's marker included, so a loss
+/// only counts once the marker is gone: GPUI's `published_marker_matches`.
+static LOST: AtomicIsize = AtomicIsize::new(isize::MIN);
+
 fn lost(change: isize) {
+    LOST.store(change, Ordering::SeqCst);
+}
+
+/// Whether the current clipboard write lost ownership and its marker has not
+/// been read since.
+pub fn unsettled() -> bool {
+    LOST.load(Ordering::SeqCst) == change_count()
+}
+
+/// The marker Vela publishes with clipboard write `change`.
+fn marker(change: isize) -> String {
+    format!("{}:{change}", std::process::id())
+}
+
+/// Settles a lost ownership with the marker the clipboard holds now: the
+/// change count moves on unless it is still Vela's write.
+pub fn settle(held: Option<&[u8]>) {
+    let change = LOST.swap(isize::MIN, Ordering::SeqCst);
+    if change == isize::MIN || held.is_some_and(|bytes| bytes == marker(change).as_bytes()) {
+        return;
+    }
     if CHANGE
         .compare_exchange(change, change + 1, Ordering::SeqCst, Ordering::SeqCst)
         .is_ok()
@@ -380,6 +406,14 @@ fn lost(change: isize) {
             "File clipboard: ownership lost; generation {change} changed"
         ));
     }
+}
+
+/// Reads the clipboard's marker after a lost ownership, then runs `then`.
+pub fn settled(tx: &mut Tx, then: impl FnOnce(&mut crate::App, &mut Tx) + 'static) {
+    tx.read_clipboard_format(MARKER_MIME, move |s: &mut crate::App, held, tx| {
+        settle(held.as_deref());
+        then(s, tx);
+    });
 }
 
 fn local_urls(paths: &[PathBuf]) -> Vec<(PathBuf, bool)> {
@@ -751,6 +785,7 @@ impl Pane {
             ClipboardOffer::new()
                 .text(text)
                 .mime(CUT_MIME, token)
+                .mime(MARKER_MIME, marker(change))
                 .on_lost(move || lost(change)),
         );
         dev::log(format_args!("Finder cut: {} paths", paths.len()));
@@ -858,6 +893,16 @@ impl Pane {
     /// Cmd/Ctrl+V: move a pending cut, relay a copy from the other remote
     /// pane, or upload or download what the clipboard holds.
     pub fn finder_paste(&mut self, tx: &mut Tx) {
+        if unsettled() {
+            let id = self.id;
+            settled(tx, move |s, tx| {
+                if let Some(pane) = s.ws.file_pane_mut(id) {
+                    pane.finder_paste(tx);
+                }
+                s.ws.dispatch_files(tx);
+            });
+            return;
+        }
         let destination = self.paste_destination();
         if self.paste_cut(&destination) {
             return;

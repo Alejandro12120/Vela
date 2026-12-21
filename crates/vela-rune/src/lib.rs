@@ -247,6 +247,7 @@ pub fn run() {
         .on_ime(on_ime)
         .on_key_capture(trace_key)
         .on_close(|s: &mut App, _: &mut Tx| s.ws.files_quit())
+        .on_clipboard_change(|s: &mut App, tx: &mut Tx| s.ws.clipboard_changed(tx))
         .app_id("vela")
         .transparent(transparent)
         .on_frame_presented(move |_| {

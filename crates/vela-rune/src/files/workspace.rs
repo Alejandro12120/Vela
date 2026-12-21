@@ -701,6 +701,15 @@ impl Files {
 }
 
 impl Workspace {
+    /// The OS clipboard changed: once a lost write is settled, a cut that
+    /// another copy replaced stops dimming its rows.
+    pub fn clipboard_changed(&mut self, tx: &mut Tx) {
+        if !super::finder::unsettled() {
+            return;
+        }
+        super::finder::settled(tx, |s, _| s.ws.finder.borrow_mut().check_cut());
+    }
+
     /// The window closes: staged copies nothing references go, and the
     /// edit cache drops its synced copies.
     pub fn files_quit(&mut self) {

@@ -211,7 +211,7 @@ impl Workspace {
     }
 
     fn blocked(&self) -> bool {
-        self.dialog.is_some() || self.settings_open
+        self.dialog.is_some() || self.settings_page.open
     }
 
     /// Cmd+T / Ctrl+Shift+T and the + buttons.
@@ -621,6 +621,7 @@ impl Workspace {
         self.each_terminal(|pane| {
             pane.reload(config.clone(), font_override.unwrap_or(config.size), theme);
         });
+        self.resolve_terminal_family();
     }
 
     /// The theme's terminal colours or glass changed: every terminal takes
@@ -641,6 +642,14 @@ impl Workspace {
             pane.set_palette(theme, source);
             pane.set_glassy(glassy);
         });
+    }
+
+    /// Settings → Terminal → Colors: every terminal takes the theme's or the
+    /// imported colours live.
+    pub fn set_color_source(&mut self, source: vela_core::settings::TerminalColorSource) {
+        self.terminals_shared.color_source = source;
+        let theme = self.terminals_shared.theme.unwrap_or_default();
+        self.each_terminal(|pane| pane.set_palette(theme, source));
     }
 
     /// Drains every terminal's signals; closes tabs whose shell exited

@@ -128,6 +128,11 @@ pub struct Appearance {
     pub settings: AppearanceSettings,
     pub themes: Vec<ThemeDef>,
     pub errors: Vec<String>,
+    /// The open theme editor's draft and the side it edits, painted in place
+    /// of the selected themes.
+    pub preview: Option<(ThemeDef, Variant)>,
+    /// Glass while its sliders move, before settings.toml is saved.
+    pub glass_preview: Option<Glass>,
     pub reduce_transparency: Option<bool>,
     pub dev_glass: Option<Glass>,
     pub dev_dark: Option<bool>,
@@ -143,6 +148,8 @@ impl Default for Appearance {
             builtin_count: themes.len(),
             themes,
             errors: Vec::new(),
+            preview: None,
+            glass_preview: None,
             reduce_transparency: dev::reduce_transparency(),
             dev_glass: dev::glass(),
             dev_dark: dev::appearance(),
@@ -205,26 +212,50 @@ impl Appearance {
     }
 
     pub fn glass(&self) -> Glass {
-        let mut glass = self.dev_glass.unwrap_or(self.settings.glass);
+        let mut glass = self
+            .glass_preview
+            .or(self.dev_glass)
+            .unwrap_or(self.settings.glass);
         glass.chrome = glass.chrome.clamp(slider::MIN, slider::MAX);
         glass.content = glass.content.clamp(slider::MIN, slider::MAX);
         glass
     }
 
+    /// Whether Reduce Transparency keeps the window opaque.
+    pub fn reduced(&self, system_reduced: bool) -> bool {
+        self.reduce_transparency.unwrap_or(system_reduced)
+    }
+
+    /// The light or dark chrome the platform should draw, or `None` to follow
+    /// the system, as GPUI's `update_native_appearance`.
+    pub fn native(&self) -> Option<Variant> {
+        self.preview
+            .as_ref()
+            .map(|(_, variant)| *variant)
+            .or(match self.settings.scheme {
+                Scheme::System => None,
+                Scheme::Light => Some(Variant::Light),
+                Scheme::Dark => Some(Variant::Dark),
+            })
+            .or(self
+                .dev_dark
+                .map(|dark| if dark { Variant::Dark } else { Variant::Light }))
+    }
+
     /// Whether the window is transparent: glass is on and transparency is allowed.
     pub fn transparent(&self, system_reduced: bool) -> bool {
-        self.glass().enabled && !self.reduce_transparency.unwrap_or(system_reduced)
+        self.glass().enabled && !self.reduced(system_reduced)
     }
 
     pub fn current(&self, system_dark: bool, system_reduced: bool) -> Theme {
         let mut glass = self.glass();
         glass.enabled = self.transparent(system_reduced);
         let variant = self.variant(system_dark);
-        Theme::from_colors(
-            variant.colors(self.selected(variant)),
-            variant == Variant::Dark,
-        )
-        .with_glass(glass)
+        let (colors, variant) = match &self.preview {
+            Some((draft, variant)) => (variant.colors(draft), *variant),
+            None => (variant.colors(self.selected(variant)), variant),
+        };
+        Theme::from_colors(colors, variant == Variant::Dark).with_glass(glass)
     }
 }
 

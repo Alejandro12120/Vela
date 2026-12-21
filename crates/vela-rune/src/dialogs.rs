@@ -116,6 +116,18 @@ pub fn view(ws: &Workspace, t: &Theme) -> Option<El> {
                 .wrap(),
             "Clear",
         ),
+        Dialog::DeleteTheme(id) => {
+            let theme = ws.appearance.themes.iter().find(|theme| &theme.id == id)?;
+            (
+                "Delete Theme".into(),
+                Some((IconName::Trash, t.danger)),
+                text(format!("“{}” will be deleted. This action can't be undone.", theme.name))
+                    .font(type_::BODY)
+                    .color(t.text)
+                    .wrap(),
+                "Delete",
+            )
+        }
         Dialog::Edit(_) => return None,
         Dialog::Prompt(prompt) => {
             let destination = &prompt.request.destination;
@@ -195,7 +207,7 @@ pub fn view(ws: &Workspace, t: &Theme) -> Option<El> {
     let label = if ws.saving { "Saving…" } else { confirm };
     let confirm_button = if label == "Connect" {
         icon_text_button(CONFIRM, IconName::Plug, label, Variant::Primary, None, t)
-    } else if matches!(dialog, Dialog::EmptyEdits) {
+    } else if matches!(dialog, Dialog::EmptyEdits | Dialog::DeleteTheme(_)) {
         // GPUI's destructive confirmations fill the button with danger.
         let mut danger = *t;
         danger.primary = t.danger;
@@ -218,6 +230,7 @@ pub fn view(ws: &Workspace, t: &Theme) -> Option<El> {
         Dialog::Prompt(_) => "dialog/prompt",
         Dialog::Update => "dialog/update",
         Dialog::EmptyEdits => "dialog/empty-edits",
+        Dialog::DeleteTheme(_) => "dialog/delete-theme",
         Dialog::Edit(_) => "dialog/edit",
     };
     let mut overlay = modal::overlay(

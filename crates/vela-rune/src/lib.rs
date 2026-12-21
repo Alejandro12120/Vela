@@ -14,6 +14,7 @@ pub mod icons;
 pub mod keys;
 pub mod security;
 pub mod server_icons;
+pub mod settings;
 pub mod sidebar;
 pub mod terminal;
 pub mod theme;
@@ -42,13 +43,14 @@ pub const WINDOW: (f32, f32) = (1100., 700.);
 pub const MIN_WINDOW: (f32, f32) = (640., 420.);
 
 pub struct App {
-    pub appearance: Appearance,
     pub ws: Workspace,
     fonts_set: bool,
     /// The theme's terminal colours and glass as the last frame drew them,
     /// for `poll` to hand to every terminal: Rune has no appearance-change
     /// hook, so the view notices the change and wakes `poll`.
     terminal_theme: Cell<Option<(TerminalColors, bool)>>,
+    /// The transparency and native appearance the window has.
+    window: Option<(bool, Option<theme::Variant>)>,
 }
 
 impl App {
@@ -61,35 +63,45 @@ impl App {
         let client = std::env::current_exe()
             .and_then(vela_core::Client::new)
             .ok();
-        Self {
-            appearance,
-            ws: Workspace::new(client, settings),
-            fonts_set: false,
-            terminal_theme: Cell::new(None),
-        }
+        let mut ws = Workspace::new(client, settings);
+        ws.appearance = appearance;
+        Self::from_workspace(ws)
     }
 
     pub fn with_appearance(appearance: Appearance) -> Self {
         Self::with_workspace(appearance, Workspace::new(None, Default::default()))
     }
 
-    pub fn with_workspace(appearance: Appearance, ws: Workspace) -> Self {
+    pub fn with_workspace(appearance: Appearance, mut ws: Workspace) -> Self {
+        ws.appearance = appearance;
+        Self::from_workspace(ws)
+    }
+
+    fn from_workspace(ws: Workspace) -> Self {
         Self {
-            appearance,
             ws,
             fonts_set: false,
             terminal_theme: Cell::new(None),
+            window: None,
         }
     }
 
     pub fn theme<T>(&self, cx: &Cx<T>) -> Theme {
-        self.appearance
+        self.ws
+            .appearance
             .current(cx.system_dark(), cx.system_reduced_transparency())
     }
 }
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let t = s.theme(cx);
+    let (width, height) = cx.window_size();
+    s.ws.environment.set(workspace::Environment {
+        dark: cx.system_dark(),
+        reduced_transparency: cx.system_reduced_transparency(),
+        width,
+        height,
+    });
     if let Some(reduce) = dev::reduce_motion() {
         cx.reduced_motion(reduce);
     }
@@ -130,7 +142,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             root = root.child(files::permissions::view(dialog, &server.id, &t));
         }
     }
-    root = root.children(dialogs::view(ws, &t));
+    root = root
+        .children(settings::view(ws, &t))
+        .children(dialogs::view(ws, &t));
     if let Some(menu) = &ws.row_menu
         && let Some(server) = ws.servers.iter().find(|server| server.id == menu.id)
     {
@@ -162,7 +176,38 @@ fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
     if let Some((colors, glassy)) = s.terminal_theme.get() {
         s.ws.set_terminal_theme(colors, glassy);
     }
-    changed | s.ws.poll(tx)
+    let changed = changed | s.ws.poll(tx);
+    sync_window(s, tx);
+    changed
+}
+
+/// Keeps the native window in step with the appearance: transparency and blur
+/// for frosted glass, and the light or dark chrome of a forced scheme.
+fn sync_window(s: &mut App, tx: &mut Tx) {
+    let reduced = s.ws.environment.get().reduced_transparency;
+    let wanted = (
+        s.ws.appearance.transparent(reduced),
+        s.ws.appearance.native(),
+    );
+    if s.window == Some(wanted) {
+        return;
+    }
+    let before = s.window.replace(wanted);
+    if before.is_some_and(|(transparent, _)| transparent != wanted.0) {
+        tx.set_window_transparent(wanted.0);
+        tx.set_window_backdrop(if wanted.0 {
+            WindowBackdrop::Blur
+        } else {
+            WindowBackdrop::None
+        });
+    }
+    if before.map(|(_, native)| native) != Some(wanted.1) {
+        tx.set_color_scheme(match wanted.1 {
+            None => rune::ColorScheme::System,
+            Some(theme::Variant::Light) => rune::ColorScheme::Light,
+            Some(theme::Variant::Dark) => rune::ColorScheme::Dark,
+        });
+    }
 }
 
 /// Marked text and commits from the input method, for the focused terminal.
@@ -222,7 +267,7 @@ fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command('1') => s.ws.switch_session_view(SessionView::Files, tx),
         Key::Command('2') => s.ws.switch_session_view(SessionView::Terminal, tx),
         Key::Command('s') => s.ws.toggle_sidebar(),
-        Key::Command(',') => s.ws.open_settings(),
+        Key::Command(',') => s.ws.open_settings(tx),
         Key::Escape => return s.ws.escape(tx),
         _ => return false,
     }
@@ -249,7 +294,7 @@ pub fn run() {
     let trace = dev::trace_startup();
     let fonts = std::thread::spawn(fonts::register_ui);
     let app = App::load();
-    let transparent = app.appearance.transparent(false);
+    let transparent = app.ws.appearance.transparent(false);
     let mut traced = false;
     terminal::install_hooks();
     let mut window = rune::App::new(spec())

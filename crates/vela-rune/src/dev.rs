@@ -20,6 +20,12 @@ thread_local! {
     /// process environment.
     pub static TEST_CONFIG: std::cell::RefCell<Option<PathBuf>> =
         const { std::cell::RefCell::new(None) };
+    /// Shows the editor picker over this folder of fake `.app` bundles.
+    pub static TEST_EDITORS: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+    /// Keeps update checks off the network.
+    pub static TEST_UPDATE_BASE_URL: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 fn config_override() -> Option<PathBuf> {
@@ -110,6 +116,51 @@ pub fn update_state() -> Option<UpdatePreview> {
         "installing" => Some(UpdatePreview::Installing(0.45)),
         "error" => Some(UpdatePreview::Error),
         _ => None,
+    }
+}
+
+/// `VELA_DEV_SETTINGS`: the Settings page, dialog or menu to open.
+pub fn settings_page() -> Option<String> {
+    value("VELA_DEV_SETTINGS")
+}
+
+pub fn settings_search() -> Option<String> {
+    value("VELA_DEV_SETTINGS_SEARCH")
+}
+
+pub fn agent_edit() -> bool {
+    value("VELA_DEV_AGENT_EDIT").as_deref() == Some("1")
+}
+
+pub fn editor_menu() -> bool {
+    value("VELA_DEV_EDITOR_MENU").as_deref() == Some("1")
+}
+
+/// The editor picker is always shown on macOS. On Linux it is a capture hook.
+pub fn editor_picker() -> bool {
+    #[cfg(test)]
+    if TEST_EDITORS.with(|root| root.borrow().is_some()) {
+        return true;
+    }
+    cfg!(target_os = "macos") || value("VELA_DEV_EDITOR_PICKER").as_deref() == Some("1")
+}
+
+/// Roots searched for editor bundles, in order.
+pub fn editor_roots() -> Vec<PathBuf> {
+    #[cfg(test)]
+    if let Some(root) = TEST_EDITORS.with(|root| root.borrow().clone()) {
+        return vec![root];
+    }
+    if let Some(root) = value("VELA_DEV_EDITOR_ROOT") {
+        return vec![PathBuf::from(root)];
+    }
+    if cfg!(target_os = "macos") {
+        let mut roots = vec![PathBuf::from("/Applications")];
+        roots.extend(std::env::home_dir().map(|home| home.join("Applications")));
+        roots.push(PathBuf::from("/System/Applications"));
+        roots
+    } else {
+        Vec::new()
     }
 }
 
@@ -231,6 +282,10 @@ pub fn trace_startup() -> bool {
 }
 
 pub fn update_base_url() -> Option<String> {
+    #[cfg(test)]
+    if let Some(url) = TEST_UPDATE_BASE_URL.with(|url| url.borrow().clone()) {
+        return Some(url);
+    }
     value("VELA_DEV_UPDATE_URL")
 }
 

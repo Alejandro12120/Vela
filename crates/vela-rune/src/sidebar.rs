@@ -489,9 +489,9 @@ fn settings_button(ws: &Workspace, t: &Theme) -> El {
         "Settings · {}",
         crate::keys::shortcut("⌘,", "Ctrl+,")
     ));
-    button::pill(settings, ws.settings_open, t)
+    button::pill(settings, ws.settings_page.open, t)
         .child(sized(IconName::Settings, 15.).color(t.text))
-        .on_press(|s: &mut App| s.ws.open_settings())
+        .on_press(|s: &mut App, tx: &mut Tx| s.ws.open_settings(tx))
 }
 
 pub fn update_tooltip(state: &UpdateState) -> (String, Vec<String>) {

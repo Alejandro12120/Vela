@@ -160,9 +160,7 @@ impl Workspace {
         }
         self.files_saved = self.files_layout.commit;
         self.settings.files = self.files_layout.settings;
-        if let Some(dir) = self.dir.clone() {
-            self.save_settings(&dir);
-        }
+        self.save_settings(self.settings.clone());
     }
 
     // ----- The left pane's source -----

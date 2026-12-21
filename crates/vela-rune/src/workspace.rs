@@ -16,7 +16,7 @@ use vela_core::{
     askpass,
     config::{self, Server},
     settings::Settings,
-    updater::{CheckOutcome, ReleaseInfo},
+    updater::{CheckOutcome, InstallEvent, InstallTarget, RelaunchTarget, ReleaseInfo},
 };
 
 use crate::{
@@ -24,8 +24,10 @@ use crate::{
     dev,
     form::{self, Errors, Field, Form},
     security::Security,
+    settings::SettingsPage,
     sidebar::{self, RowAction, RowMenu, ServerReorder},
     terminal::{self, Terminals},
+    theme::Appearance,
     worker::{Inbox, block_on},
 };
 
@@ -86,6 +88,8 @@ pub enum Dialog {
     Update,
     Edit(crate::files::edits::EditDialog),
     EmptyEdits,
+    /// Settings → Appearance: the id of the user theme to delete.
+    DeleteTheme(String),
 }
 
 pub enum Event {
@@ -123,7 +127,17 @@ pub enum Event {
         warning: Option<String>,
         socket: Option<PathBuf>,
     },
-    UpdateChecked(Result<CheckOutcome, String>),
+    UpdateChecked(u64, Result<CheckOutcome, String>),
+    UpdateProgress(f32),
+    UpdateInstalled {
+        include_prereleases: bool,
+        result: Result<RelaunchTarget, String>,
+    },
+    /// The installed update may start now that everything has shut down.
+    Relaunch(RelaunchTarget),
+    /// The 120 ms the finished progress bar stays up have passed.
+    Restart(RelaunchTarget),
+    Settings(crate::settings::Event),
     /// A terminal's PTY redrew or its session changed.
     Terminal,
     ExternalTerminals(Vec<crate::external_terminal::Installed>),
@@ -138,6 +152,15 @@ pub enum Event {
     },
     /// Nothing to apply; a timer elapsed.
     Tick,
+}
+
+/// What the view last read from the system and the window.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Environment {
+    pub dark: bool,
+    pub reduced_transparency: bool,
+    pub width: f32,
+    pub height: f32,
 }
 
 pub struct Workspace {
@@ -163,8 +186,13 @@ pub struct Workspace {
     pub warnings: HashMap<String, String>,
     pub edits_popover: bool,
     pub security_hover: bool,
-    /// Settings is ported in F4; the gear keeps its place and selected look.
-    pub settings_open: bool,
+    pub settings_page: SettingsPage,
+    pub appearance: Appearance,
+    /// The window as the last frame saw it, for actions outside the view.
+    pub environment: std::cell::Cell<Environment>,
+    update_checks: u64,
+    /// Set while Vela shuts down to restart into an update.
+    pub quitting: bool,
     connect_attempts: u64,
     key_requests: u64,
     pub inbox: Inbox<Event>,
@@ -313,7 +341,11 @@ impl Workspace {
             warnings: HashMap::new(),
             edits_popover: false,
             security_hover: false,
-            settings_open: false,
+            settings_page: SettingsPage::default(),
+            appearance: Appearance::default(),
+            environment: Default::default(),
+            update_checks: 0,
+            quitting: false,
             connect_attempts: 0,
             key_requests: 0,
             inbox: Inbox::default(),
@@ -484,8 +516,10 @@ impl Workspace {
                     self.warnings.insert(server.id, warning);
                 }
             }
-            Event::UpdateChecked(result) => {
-                if !matches!(self.update_state, UpdateState::Checking) {
+            Event::UpdateChecked(check, result) => {
+                if check != self.update_checks
+                    || !matches!(self.update_state, UpdateState::Checking)
+                {
                     return;
                 }
                 self.update_state = match result {
@@ -506,19 +540,26 @@ impl Workspace {
                     }
                 };
             }
+            Event::UpdateProgress(value) => self.set_update_progress(value),
+            Event::UpdateInstalled {
+                include_prereleases,
+                result,
+            } => self.update_installed(include_prereleases, result),
+            Event::Restart(target) => self.request_restart(target),
+            Event::Relaunch(target) => self.relaunch(&target, tx),
+            Event::Settings(event) => self.settings_event(event, tx),
             Event::Terminal => {}
             Event::ExternalTerminals(installed) => {
                 self.terminals_shared.external.installed = installed;
+                self.refresh_terminal_menu();
                 self.read_terminal_config();
             }
             Event::TerminalConfig(generation, config) => {
                 self.terminal_config_read(generation, *config);
             }
             Event::SaveFontSize(generation) => {
-                if generation == self.terminals_shared.font_generation
-                    && let Some(dir) = self.dir.clone()
-                {
-                    self.save_settings(&dir);
+                if generation == self.terminals_shared.font_generation {
+                    self.save_settings(self.settings.clone());
                 }
             }
             Event::ExternalTerminal {
@@ -676,6 +717,7 @@ impl Workspace {
             ));
             self.show_next_prompt(tx);
         }
+        self.dev_open_settings(tx);
     }
 
     pub fn spec_for(&self, server: &Server) -> ConnectionSpec {
@@ -714,22 +756,6 @@ impl Workspace {
     pub fn toggle_sidebar(&mut self) {
         self.sidebar_visible = !self.sidebar_visible;
         self.row_menu = None;
-    }
-
-    pub fn open_settings(&mut self) {
-        dev::log("Settings: ported in phase F4");
-    }
-
-    /// Saves settings.toml off the UI thread, keeping the in-memory copy.
-    pub fn save_settings(&self, dir: &Path) {
-        let settings = self.settings.clone();
-        let dir = dir.to_owned();
-        self.inbox.spawn("save-settings", move || {
-            if let Err(error) = settings.save(&dir) {
-                dev::log(format_args!("Settings: couldn't save: {error}"));
-            }
-            Event::Tick
-        });
     }
 
     // ----- Connections -----
@@ -1309,6 +1335,10 @@ impl Workspace {
                 self.finish_dialog(tx);
                 self.install_update();
             }
+            Some(Dialog::DeleteTheme(id)) => {
+                let id = id.clone();
+                self.remove_theme(id, tx);
+            }
             Some(Dialog::Edit(_)) => self.confirm_edit(tx),
             Some(Dialog::EmptyEdits) => self.empty_edit_copies(tx),
             None => {}
@@ -1434,24 +1464,145 @@ impl Workspace {
         if !matches!(self.update_state, UpdateState::Idle) {
             return;
         }
+        self.recheck_for_updates();
+    }
+
+    /// Checks again whatever the state, unless an install is running: the
+    /// channel changed. An earlier check's answer is dropped.
+    pub fn recheck_for_updates(&mut self) {
+        if matches!(self.update_state, UpdateState::Installing { .. }) {
+            return;
+        }
+        self.update_checks += 1;
+        let check = self.update_checks;
         self.update_state = UpdateState::Checking;
         let config = self.updater_config();
         self.inbox.spawn("update-check", move || {
             Event::UpdateChecked(
+                check,
                 vela_core::updater::check(&config).map_err(|error| error.to_string()),
             )
         });
     }
 
     pub fn confirm_update(&mut self, tx: &mut Tx) {
-        if matches!(self.update_state, UpdateState::Available { .. }) && self.dialog.is_none() {
+        if matches!(self.update_state, UpdateState::Available { .. })
+            && self.dialog.is_none()
+            && !self.saving
+        {
             self.open_dialog(Dialog::Update, tx);
         }
     }
 
-    /// Downloading and installing is ported with Settings → Updates in F4.
+    /// Downloads, verifies and installs the offered release on its own
+    /// threads, then restarts into it.
     fn install_update(&mut self) {
-        dev::log("update: installing is ported in phase F4");
+        let UpdateState::Available { release, .. } = &self.update_state else {
+            return;
+        };
+        let release = release.clone();
+        let target = match InstallTarget::detect_current() {
+            Ok(target) => target,
+            Err(error) => {
+                self.update_state = UpdateState::Available {
+                    release,
+                    error: Some(error.to_string()),
+                };
+                return;
+            }
+        };
+        self.update_state = UpdateState::Installing {
+            release: release.clone(),
+            progress: 0.03,
+        };
+        let config = self.updater_config();
+        let include_prereleases = config.include_prereleases;
+        let handle = vela_core::updater::spawn_install(config, release, target);
+        self.inbox.spawn_with("update-install", move |inbox| {
+            while let Some(event) = block_on(handle.next()) {
+                match event {
+                    InstallEvent::Progress(progress) => {
+                        inbox.push(Event::UpdateProgress(progress.fraction));
+                    }
+                    InstallEvent::Finished(result) => {
+                        inbox.push(Event::UpdateInstalled {
+                            include_prereleases,
+                            result: result
+                                .map(|outcome| outcome.relaunch)
+                                .map_err(|error| error.to_string()),
+                        });
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    fn set_update_progress(&mut self, value: f32) {
+        if let UpdateState::Installing { progress, .. } = &mut self.update_state {
+            *progress = value.clamp(0., 1.);
+        }
+    }
+
+    fn update_installed(
+        &mut self,
+        include_prereleases: bool,
+        result: Result<RelaunchTarget, String>,
+    ) {
+        match result {
+            Ok(target) => {
+                self.set_update_progress(1.);
+                self.inbox.spawn("update-restart", move || {
+                    std::thread::sleep(Duration::from_millis(120));
+                    Event::Restart(target)
+                });
+            }
+            Err(error) => {
+                dev::log(format_args!("update: {error}"));
+                let UpdateState::Installing { release, .. } = &self.update_state else {
+                    return;
+                };
+                let release = release.clone();
+                // The channel changed meanwhile: the offer may not hold.
+                if self.settings.include_prereleases != include_prereleases {
+                    self.update_state = UpdateState::Idle;
+                    self.recheck_for_updates();
+                    return;
+                }
+                self.update_state = UpdateState::Available {
+                    release,
+                    error: Some(error),
+                };
+            }
+        }
+    }
+
+    /// Closes every terminal and connection off the UI thread, then starts
+    /// the installed binary and quits.
+    fn request_restart(&mut self, target: RelaunchTarget) {
+        if self.quitting {
+            return;
+        }
+        self.quitting = true;
+        self.dialog = None;
+        self.prompts.clear();
+        self.connections.clear();
+        let client = self.client.clone();
+        self.inbox.spawn("shutdown", move || {
+            if let Some(client) = client {
+                block_on(client.shutdown());
+            }
+            Event::Relaunch(target)
+        });
+    }
+
+    fn relaunch(&mut self, target: &RelaunchTarget, tx: &mut Tx) {
+        // `Tx::quit` skips `on_close`.
+        self.files_quit();
+        if let Err(error) = vela_core::updater::relaunch(target) {
+            eprintln!("Vela: couldn't restart after updating: {error}");
+        }
+        tx.quit();
     }
 
     // ----- Keys -----

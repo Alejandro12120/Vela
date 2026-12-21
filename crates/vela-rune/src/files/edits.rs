@@ -265,9 +265,6 @@ impl Workspace {
             self.watch_edit(&row);
             self.edit_changed(row.target, tx);
         }
-        if dev::empty_confirm() && self.dialog.is_none() {
-            self.open_dialog(Dialog::EmptyEdits, tx);
-        }
     }
 
     fn watch_edit(&mut self, row: &Edit) {
@@ -811,6 +808,7 @@ impl Workspace {
             move |index| index.clear_synced(&targets),
             move |ws, result, tx| {
                 let _ = ws.edits.apply_write(result);
+                ws.scan_edit_copies();
                 for row in rows {
                     ws.edits.removing.remove(&row.target);
                     if ws.edits.row(&row.target).is_some() {

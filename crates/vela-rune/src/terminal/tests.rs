@@ -414,8 +414,8 @@ fn appearance_changes_reach_running_terminals() {
     let rt = &mut f.rt;
     let before = rt.state.ws.terminal("a", 1).unwrap().palette;
     rt.update(|s: &mut App, _| {
-        s.appearance.settings.scheme = vela_core::appearance::Scheme::Dark;
-        s.appearance.settings.dark_theme = "bosque".into();
+        s.ws.appearance.settings.scheme = vela_core::appearance::Scheme::Dark;
+        s.ws.appearance.settings.dark_theme = "bosque".into();
     });
     frames(rt, 3);
     let pane = rt.state.ws.terminal("a", 1).unwrap();

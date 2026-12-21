@@ -13,7 +13,7 @@ macro_rules! lucide {
     };
 }
 
-mod svg {
+pub(crate) mod svg {
     use super::Icon;
     lucide! {
         ACTIVITY => "activity",
@@ -69,6 +69,17 @@ mod svg {
         UNPLUG => "unplug",
         UPLOAD => "upload",
         X => "x",
+        CLOUD => "cloud",
+        CONTAINER => "container",
+        CPU => "cpu",
+        DATABASE => "database",
+        GLOBE => "globe",
+        HARD_DRIVE => "hard-drive",
+        HOUSE => "house",
+        LAPTOP => "laptop",
+        ROUTER => "router",
+        SERVER => "server",
+        TERMINAL => "terminal",
     }
 }
 

@@ -7008,6 +7008,7 @@ name = "vela-rune"
 version = "0.2.1"
 dependencies = [
  "rune",
+ "rune-runtime",
  "tempfile",
  "vela-core",
  "vela-terminal",

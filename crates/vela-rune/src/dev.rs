@@ -170,6 +170,9 @@ pub fn window_width() -> Option<f32> {
         .map(f32::from)
 }
 
+/// GPUI maps this to `WindowKind::Floating`. Rune has no window kind, and
+/// on Hyprland neither app floats from it (captures use the exec rule), so
+/// the Rune app reads it only for parity and the window stays normal.
 pub fn floating_window() -> bool {
     value("VELA_DEV_WINDOW_FLOAT").as_deref() == Some("1")
 }
@@ -225,4 +228,22 @@ pub fn prompt() -> Option<String> {
 /// `VELA_TRACE_STARTUP=1` prints the first-frame startup time (any build).
 pub fn trace_startup() -> bool {
     std::env::var("VELA_TRACE_STARTUP").is_ok_and(|value| value == "1")
+}
+
+pub fn update_base_url() -> Option<String> {
+    value("VELA_DEV_UPDATE_URL")
+}
+
+pub fn update_pubkey() -> Option<String> {
+    value("VELA_DEV_UPDATE_PUBKEY")
+}
+
+pub fn update_version() -> Option<String> {
+    value("VELA_DEV_UPDATE_VERSION")
+}
+
+/// `VELA_DEV_FORM_ICONS=1` opens the form's sidebar icon picker (Rune only:
+/// the GPUI form has no picker).
+pub fn form_icons() -> bool {
+    value("VELA_DEV_FORM_ICONS").as_deref() == Some("1")
 }

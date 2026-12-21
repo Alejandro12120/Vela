@@ -1,0 +1,324 @@
+//! The key exchange indicator in a connected server's header, as GPUI's
+//! `connection_security.rs`: a lock in the state's tone with an optional
+//! label, and a hover card listing the negotiated algorithms.
+
+use rune::{Align, Color, El, Side, Tx, col, row, text};
+use vela_core::{KexInfo, Session, kex::Cipher};
+
+use crate::{
+    dev,
+    icons::{IconName, sized},
+    theme::{Theme, type_},
+};
+
+/// Width of the indicator when it shows only its icon.
+pub const ICON_ONLY_WIDTH: f32 = 26.;
+// Icon, gap and horizontal padding around the label.
+const LABEL_CHROME: f32 = 14. + 4. + 6. + 6.;
+pub const KEY: &str = "connection-security";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Security {
+    PostQuantum(KexInfo),
+    Classical(KexInfo),
+    /// OpenSSH did not report the negotiated algorithms.
+    Unknown,
+}
+
+impl Security {
+    pub fn new(kex: Option<&KexInfo>) -> Self {
+        match kex {
+            Some(kex) if kex.is_post_quantum() => Self::PostQuantum(kex.clone()),
+            Some(kex) => Self::Classical(kex.clone()),
+            None => Self::Unknown,
+        }
+    }
+
+    /// The session's report, or the `VELA_DEV_KEX` sample in dev builds.
+    pub fn of(session: &Session) -> Self {
+        dev::kex()
+            .and_then(|kind| sample(&kind))
+            .unwrap_or_else(|| Self::new(session.kex()))
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::PostQuantum(_) => "Post-quantum",
+            Self::Classical(_) => "Classical",
+            Self::Unknown => "Unknown",
+        }
+    }
+
+    pub fn title(&self) -> &'static str {
+        match self {
+            Self::PostQuantum(_) => "Post-quantum key exchange",
+            Self::Classical(_) => "Classical key exchange",
+            Self::Unknown => "Key exchange unknown",
+        }
+    }
+
+    pub fn note(&self) -> Option<&'static str> {
+        match self {
+            Self::PostQuantum(_) | Self::Classical(_) => None,
+            Self::Unknown => Some("OpenSSH didn't report the negotiated algorithms."),
+        }
+    }
+
+    fn kex(&self) -> Option<&KexInfo> {
+        match self {
+            Self::PostQuantum(kex) | Self::Classical(kex) => Some(kex),
+            Self::Unknown => None,
+        }
+    }
+
+    /// Label and value rows for the hover card.
+    pub fn rows(&self) -> Vec<(&'static str, String)> {
+        let Some(kex) = self.kex() else {
+            return Vec::new();
+        };
+        let mut rows = vec![("Key exchange", kex.algorithm.clone())];
+        if let Some(host_key) = &kex.host_key {
+            rows.push(("Host key", host_key.clone()));
+        }
+        let mut cipher = |label, mac_label, cipher: &Cipher| {
+            rows.push((label, cipher.name.clone()));
+            if let Some(mac) = &cipher.mac {
+                rows.push((mac_label, mac.clone()));
+            }
+        };
+        match (&kex.outgoing, &kex.incoming) {
+            (Some(outgoing), Some(incoming)) if outgoing == incoming => {
+                cipher("Cipher", "MAC", outgoing);
+            }
+            (outgoing, incoming) => {
+                if let Some(outgoing) = outgoing {
+                    cipher("Cipher (sent)", "MAC (sent)", outgoing);
+                }
+                if let Some(incoming) = incoming {
+                    cipher("Cipher (received)", "MAC (received)", incoming);
+                }
+            }
+        }
+        rows
+    }
+
+    /// The `VELA_DEV_LOG` line for a new connection.
+    pub fn log_line(&self) -> String {
+        match self.kex() {
+            Some(kex) => format!(
+                "Connection: kex {} ({})",
+                kex.algorithm,
+                if kex.is_post_quantum() {
+                    "post-quantum"
+                } else {
+                    "classical"
+                }
+            ),
+            None => "Connection: kex unknown".into(),
+        }
+    }
+
+    pub fn accessible_label(&self) -> String {
+        let mut text = format!("{}.", self.title());
+        for (label, value) in self.rows() {
+            text.push_str(&format!(" {label}: {value}."));
+        }
+        if let Some(note) = self.note() {
+            text.push(' ');
+            text.push_str(note);
+        }
+        text
+    }
+
+    pub fn tone(&self, t: &Theme) -> Color {
+        match self {
+            Self::PostQuantum(_) => t.success,
+            Self::Classical(_) => t.warning,
+            Self::Unknown => t.secondary_text,
+        }
+    }
+}
+
+/// Width of the indicator with its label, from the label's measured width.
+pub fn label_width(text_width: f32) -> f32 {
+    LABEL_CHROME + text_width
+}
+
+/// The indicator: a 14 px lock in the state's tone and, unless `icon_only`,
+/// the state's name in 12 px secondary text.
+pub fn indicator<S: 'static>(
+    security: &Security,
+    icon_only: bool,
+    t: &Theme,
+    hover: impl Fn(&mut S, bool, &mut Tx) + 'static,
+) -> El {
+    let chip = row()
+        .key(KEY)
+        .role("label")
+        .label(security.accessible_label())
+        .h(24.)
+        .items_center()
+        .justify_center()
+        .gap(4.)
+        .radius(6.)
+        .hover_fill(t.hover)
+        .on_hover_change(hover)
+        .child(sized(IconName::Lock, 14.).color(security.tone(t)));
+    if icon_only {
+        chip.w(ICON_ONLY_WIDTH)
+    } else {
+        chip.px(6.).child(
+            text(security.label())
+                .key(format!("{KEY}/label"))
+                .font(type_::META)
+                .color(t.secondary_text)
+                .a11y_hidden(),
+        )
+    }
+}
+
+/// The hover card under the indicator: a medium title, label and monospace
+/// value columns, and the note for an unknown exchange.
+pub fn card(security: &Security, t: &Theme) -> El {
+    let rows = security.rows();
+    let mut card = col()
+        .key("connection-security-card")
+        .anchored(KEY, Side::Bottom, Align::Start, 4.)
+        .enter_delay(0.5)
+        .max_w(420.)
+        .px(8.)
+        .py(6.)
+        .radius(6.)
+        .border(1., t.border)
+        .fill(t.raised)
+        .a11y_hidden()
+        .child(
+            text(security.title())
+                .font(type_::META_MEDIUM)
+                .color(t.text),
+        );
+    if !rows.is_empty() {
+        card =
+            card.child(
+                row()
+                    .mt(6.)
+                    .gap(12.)
+                    .child(col().gap(2.).children(
+                        rows.iter().map(|(label, _)| {
+                            text(*label).font(type_::META).color(t.secondary_text)
+                        }),
+                    ))
+                    .child(
+                        col()
+                            .gap(2.)
+                            .shrink()
+                            .children(rows.iter().map(|(_, value)| {
+                                text(value.clone())
+                                    .font(type_::MONO_META)
+                                    .color(t.text)
+                                    .truncate()
+                            })),
+                    ),
+            );
+    }
+    if let Some(note) = security.note() {
+        card = card.child(
+            text(note)
+                .font(type_::META)
+                .color(t.secondary_text)
+                .mt(6.)
+                .max_w(280.),
+        );
+    }
+    card
+}
+
+/// Synthetic reports for `VELA_DEV_KEX` captures.
+pub fn sample(kind: &str) -> Option<Security> {
+    let kex = |algorithm: &str, cipher: &str, mac: Option<&str>| KexInfo {
+        algorithm: algorithm.into(),
+        host_key: Some("ssh-ed25519".into()),
+        outgoing: Some(Cipher {
+            name: cipher.into(),
+            mac: mac.map(Into::into),
+        }),
+        incoming: Some(Cipher {
+            name: cipher.into(),
+            mac: mac.map(Into::into),
+        }),
+    };
+    match kind {
+        "pq" => Some(Security::new(Some(&kex(
+            "mlkem768x25519-sha256",
+            "chacha20-poly1305@openssh.com",
+            None,
+        )))),
+        "classical" => Some(Security::new(Some(&kex(
+            "curve25519-sha256",
+            "aes128-ctr",
+            Some("hmac-sha2-256-etm@openssh.com"),
+        )))),
+        "unknown" => Some(Security::Unknown),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn states_follow_the_reported_algorithm() {
+        let pq = sample("pq").unwrap();
+        assert!(matches!(pq, Security::PostQuantum(_)));
+        assert_eq!(pq.label(), "Post-quantum");
+        assert_eq!(
+            pq.log_line(),
+            "Connection: kex mlkem768x25519-sha256 (post-quantum)"
+        );
+        assert_eq!(pq.note(), None);
+
+        let classical = sample("classical").unwrap();
+        assert!(matches!(classical, Security::Classical(_)));
+        assert_eq!(
+            classical.log_line(),
+            "Connection: kex curve25519-sha256 (classical)"
+        );
+        assert_eq!(classical.note(), None);
+
+        assert_eq!(Security::new(None), Security::Unknown);
+        assert_eq!(Security::Unknown.log_line(), "Connection: kex unknown");
+        assert!(Security::Unknown.rows().is_empty());
+        assert_eq!(sample("other"), None);
+    }
+
+    #[test]
+    fn rows_show_mac_only_when_explicit_and_split_differing_directions() {
+        assert_eq!(
+            sample("pq").unwrap().rows(),
+            vec![
+                ("Key exchange", "mlkem768x25519-sha256".into()),
+                ("Host key", "ssh-ed25519".into()),
+                ("Cipher", "chacha20-poly1305@openssh.com".into()),
+            ]
+        );
+        assert_eq!(
+            sample("classical").unwrap().rows()[2..],
+            [
+                ("Cipher", "aes128-ctr".to_owned()),
+                ("MAC", "hmac-sha2-256-etm@openssh.com".to_owned()),
+            ]
+        );
+        let mut kex = sample("pq").unwrap().kex().unwrap().clone();
+        kex.incoming = Some(Cipher {
+            name: "aes256-gcm@openssh.com".into(),
+            mac: None,
+        });
+        let rows = Security::new(Some(&kex)).rows();
+        assert_eq!(rows[2].0, "Cipher (sent)");
+        assert_eq!(
+            rows[3],
+            ("Cipher (received)", "aes256-gcm@openssh.com".into())
+        );
+    }
+}

@@ -781,6 +781,10 @@ impl Pane {
 
     #[cfg(all(test, target_os = "linux"))]
     pub fn stage_for_test(&mut self, source: &Path, copy: &Path, directory: staging::Directory) {
+        // An earlier drag may still be staging the same file for real.
+        if let Some((request, _)) = self.finder.drag.take() {
+            request.cancel();
+        }
         self.finder.ready.insert(
             Arc::from([source.to_path_buf()]),
             Staged {

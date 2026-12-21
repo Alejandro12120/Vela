@@ -98,12 +98,7 @@ impl Workspace {
             self.save_glass();
             // Settings that waited for the drag's end; `save_glass` may have
             // queued behind a save in flight or saved nothing.
-            if !self.settings_page.busy
-                && let Some(mut pending) = self.settings_page.pending.take()
-            {
-                pending.appearance.glass = self.settings.appearance.glass;
-                self.save_settings(pending);
-            }
+            self.save_waiting_settings();
         }
     }
 }

@@ -129,8 +129,8 @@ pub struct SettingsPage {
     scroll: [f32; 3],
     /// A change to settings.toml or the themes is being written.
     pub busy: bool,
-    /// The newest settings, waiting for `busy` or a slider drag to end.
-    pending: Option<Settings>,
+    /// Settings changed while `busy` or during a slider drag: save once more.
+    save_again: bool,
     pub error: Option<String>,
     pub theme_error: Option<String>,
     pub editor: Option<ThemeEditor>,
@@ -328,7 +328,7 @@ impl Workspace {
         }
         let page = &mut self.settings_page;
         if page.busy || page.glass_drag.is_some() {
-            page.pending = Some(next);
+            page.save_again = true;
             return;
         }
         page.busy = true;
@@ -353,8 +353,15 @@ impl Workspace {
                 self.settings_page.error = Some(format!("Couldn't save settings.toml: {error}"));
             }
         }
-        if let Some(pending) = self.settings_page.pending.take() {
-            self.save_settings(pending);
+        self.save_waiting_settings();
+    }
+
+    /// Saves what changed while a save, a theme change or a glass drag was
+    /// under way. It takes the settings as they are now, so a change made
+    /// after the save was put off is kept too.
+    fn save_waiting_settings(&mut self) {
+        if !self.settings_page.busy && std::mem::take(&mut self.settings_page.save_again) {
+            self.save_settings(self.settings.clone());
         }
     }
 
@@ -429,11 +436,7 @@ impl Workspace {
             Err(error) => self.settings_page.theme_error = Some(error.to_string()),
         }
         // Settings saved meanwhile (a pane's columns, the font size) waited.
-        if !self.settings_page.busy
-            && let Some(pending) = self.settings_page.pending.take()
-        {
-            self.save_settings(pending);
-        }
+        self.save_waiting_settings();
     }
 
     pub fn duplicate_theme(&mut self, id: &str) {

@@ -531,6 +531,8 @@ fn glass_previews_until_release_and_respects_reduce_transparency() {
     let glass = Settings::load(dir.path()).unwrap().appearance.glass;
     assert_eq!(glass.chrome, 70);
     rt.pointer_up(x, y);
+    // The release reaches the slider on the next frame.
+    frames(&mut rt, 2);
     assert_eq!(saved(&mut rt, dir.path()).appearance.glass.chrome, 65);
     assert_eq!(chrome(&rt, true), 1.);
 }
@@ -724,6 +726,25 @@ fn font_size_theme_and_agent_changes_share_one_settings_file() {
     frames(&mut rt, 2);
     assert_eq!(rt.state.ws.settings.terminal_font_size, None);
     assert!(rt.find("settings/reset-font-size").is_none());
+}
+
+#[test]
+fn a_font_size_changed_while_a_save_waits_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = open_at(dir.path(), Section::Terminal);
+    let base = rt.state.ws.terminals_shared.imported.size;
+    rt.update(move |s, tx| {
+        s.ws.activate_theme("oceano", Some(Variant::Light));
+        let mut next = s.ws.settings.clone();
+        next.agent_socket = Some("/tmp/agente-de-prueba.sock".into());
+        s.ws.save_settings(next);
+        assert!(s.ws.settings_page.busy && s.ws.settings_page.save_again);
+        assert!(s.ws.terminals_shared.adjust(base, 1.));
+        s.ws.apply_font_size(tx);
+    });
+    let settings = saved(&mut rt, dir.path());
+    assert_eq!(settings.appearance.light_theme, "oceano");
+    assert_eq!(settings.terminal_font_size, Some(base + 1.));
 }
 
 #[test]

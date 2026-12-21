@@ -92,6 +92,7 @@ fn open_at(dir: &Path, section: Section) -> Runtime<App> {
 
 fn saved(rt: &mut Runtime<App>, dir: &Path) -> Settings {
     settle(rt, |app| !app.ws.settings_page.busy);
+    assert_eq!(rt.state.ws.settings_page.error, None);
     Settings::load(dir).unwrap()
 }
 

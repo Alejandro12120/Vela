@@ -264,7 +264,32 @@ fn save_private_bytes(dir: &Path, name: &str, contents: &[u8]) -> io::Result<()>
     platform::set_file_mode(temp.as_file(), 0o600)?;
     temp.write_all(contents)?;
     temp.as_file().sync_all()?;
-    temp.persist(dir.join(name))?;
+    replace_file(temp, &dir.join(name))
+}
+
+/// Moves `temp` over `target`. Windows refuses while another process, such as
+/// an indexer or antivirus, briefly holds the old file open, so try again.
+fn replace_file(temp: tempfile::NamedTempFile, target: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    let temp = {
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        let mut temp = temp;
+        for delay in [5, 10, 20, 40, 80, 160] {
+            match temp.persist(target) {
+                Ok(_) => return Ok(()),
+                Err(err)
+                    if err.error.kind() == io::ErrorKind::PermissionDenied
+                        || err.error.raw_os_error() == Some(ERROR_SHARING_VIOLATION) =>
+                {
+                    temp = err.file;
+                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                }
+                Err(err) => return Err(err.error),
+            }
+        }
+        temp
+    };
+    temp.persist(target)?;
     Ok(())
 }
 
@@ -636,6 +661,29 @@ kind = "password"
         let text = fs::read_to_string(dir.path().join("servers.toml")).unwrap();
         assert!(text.contains(r#"icon = "database""#), "{text}");
         assert_eq!(load(dir.path()).unwrap(), chosen);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn saving_waits_for_a_reader_that_holds_the_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        const FILE_SHARE_READ: u32 = 1;
+        let dir = tempfile::tempdir().unwrap();
+        save_private(dir.path(), "settings.toml", "old").unwrap();
+        let path = dir.path().join("settings.toml");
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&path)
+            .unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            drop(reader);
+        });
+        save_private(dir.path(), "settings.toml", "new").unwrap();
+        release.join().unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), "new");
     }
 
     #[test]

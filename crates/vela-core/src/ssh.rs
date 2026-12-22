@@ -808,9 +808,8 @@ async fn end_abandoned_masters(directory: &Path, profile: &str) {
 /// The PID in the name of a socket made with `control_prefix` for `profile`.
 fn socket_owner(name: &str, profile: &str) -> Option<libc::pid_t> {
     let (pid, hash) = name.strip_prefix(profile)?.split_once('_')?;
-    let hex = |text: &str, len| {
-        text.len() == len && text.bytes().all(|byte| byte.is_ascii_hexdigit())
-    };
+    let hex =
+        |text: &str, len| text.len() == len && text.bytes().all(|byte| byte.is_ascii_hexdigit());
     if !hex(pid, 8) || !hex(hash, 40) {
         return None;
     }

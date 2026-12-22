@@ -172,4 +172,4 @@ cargo build --release
 
 ## License
 
-Vela is licensed under the [GNU General Public License v3.0 or later](LICENSE). The Linux build embeds [IBM Plex](https://github.com/IBM/plex) under the [SIL Open Font License 1.1](crates/vela-app/assets/fonts/LICENSE).
+Vela is licensed under the [GNU General Public License v3.0 or later](LICENSE). The Linux build embeds [IBM Plex](https://github.com/IBM/plex) under the [SIL Open Font License 1.1](crates/vela-app/assets/fonts/LICENSE). Every build includes [Inter](https://github.com/rsms/inter), through Rune, under the [same license](packaging/licenses/Inter.txt), and [Lucide](https://lucide.dev) icons under the [ISC License](crates/vela-app/assets/icons/LICENSE).

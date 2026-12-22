@@ -951,7 +951,7 @@ mod tests {
             serde_json::json!([["/srv"], "nginx -t && ls", null])
         );
         assert_eq!(scope_label(&command), "nginx -t && ls");
-        // Vela 0.2.1 and earlier saved "recursivo".
+        // Older versions saved "recursivo".
         for parameter in [RECURSIVE, LEGACY_RECURSIVE] {
             let delete = format!(
                 "exact:{}",

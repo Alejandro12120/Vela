@@ -1456,7 +1456,7 @@ mod tests {
         );
     }
 
-    /// Vela 0.2.1 and earlier wrote a recursive delete's scope in Spanish.
+    /// Older versions wrote a recursive delete's scope in Spanish.
     #[test]
     fn a_recursive_delete_saved_by_an_older_vela_still_applies() {
         use crate::executor::{ApprovalPreview, RECURSIVE};

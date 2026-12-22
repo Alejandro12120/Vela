@@ -96,8 +96,8 @@ pub struct ApprovalPreview {
 
 /// `scope_parameter` of a delete that takes a folder and everything in it.
 pub const RECURSIVE: &str = "recursive";
-/// What [`RECURSIVE`] was up to Vela 0.2.1. Exceptions saved in mcp.toml keep
-/// it, and still apply.
+/// What older versions wrote for [`RECURSIVE`]. Exceptions saved in mcp.toml
+/// keep it, and still apply.
 pub const LEGACY_RECURSIVE: &str = "recursivo";
 
 impl ApprovalPreview {

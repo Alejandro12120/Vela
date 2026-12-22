@@ -999,11 +999,7 @@ async fn another_instance_keeps_its_connection_until_it_dies() {
         let cancel = ConnectCancel::new();
         timeout(
             CONNECT_WAIT,
-            client.connect_in_control_dir(
-                spec.clone(),
-                control.path().to_owned(),
-                cancel.clone(),
-            ),
+            client.connect_in_control_dir(spec.clone(), control.path().to_owned(), cancel.clone()),
         )
         .await
         .expect("connection timed out")

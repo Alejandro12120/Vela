@@ -61,15 +61,24 @@ impl From<openssh_sftp_client::Error> for Error {
         use openssh_sftp_client::Error as SftpError;
         match error {
             SftpError::IOError(error) => Self::Io(error),
-            SftpError::SftpError(status, _) => match status_kind(status) {
+            SftpError::SftpError(status, ref message) => match status_kind(status) {
                 Some(kind) => Self::Io(kind.into()),
-                None => Self::Sftp(error.to_string()),
+                None => Self::Sftp(server_message(message.get().0)),
             },
             SftpError::UnsupportedExtension(_) | SftpError::UnsupportedSftpProtocol { .. } => {
                 Self::Io(io::ErrorKind::Unsupported.into())
             }
             _ => Self::Sftp(error.to_string()),
         }
+    }
+}
+
+/// What the server said about an error without a more specific status. OpenSSH
+/// answers most of them, a full disk included, with only "Failure".
+fn server_message(message: &str) -> String {
+    match message.trim() {
+        "" | "Failure" => "The server reported a failure without a reason".into(),
+        message => message.into(),
     }
 }
 

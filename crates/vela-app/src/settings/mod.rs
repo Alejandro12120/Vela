@@ -45,6 +45,8 @@ use theme_editor::ThemeEditor;
 pub const KEY: &str = "settings";
 pub const PANEL: &str = "settings/panel";
 pub const SCROLL: &str = "settings/scroll";
+/// Between the page's scroll bar and the modal's edges.
+const BAR_INSET: f32 = 4.;
 pub const VIEWPORT: &str = "settings/viewport";
 pub const CLOSE: &str = "settings/close";
 pub const AGENT_INPUT: &str = "settings/agent-socket";
@@ -885,7 +887,20 @@ fn content(ws: &Workspace, layout: Layout, t: &Theme) -> El {
                 .shrink()
                 .min_h(0.)
                 .child(scroller)
-                .children(modal::scroll_bar(page.scroll, t)),
+                .child(
+                    // Clear of the modal's rounded corner.
+                    el().pin(Some(BAR_INSET), Some(BAR_INSET), Some(BAR_INSET), None)
+                        .w(4.)
+                        .inert()
+                        .children(modal::scroll_bar(
+                            [
+                                page.scroll[0],
+                                page.scroll[1],
+                                page.scroll[2] - 2. * BAR_INSET,
+                            ],
+                            t,
+                        )),
+                ),
         )
 }
 

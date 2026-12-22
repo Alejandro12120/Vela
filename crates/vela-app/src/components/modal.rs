@@ -200,7 +200,14 @@ pub fn scroll_bar(scroll: [f32; 3], t: &Theme) -> Option<El> {
             .w(4.)
             .inert()
             .a11y_hidden()
+            .radius(2.)
             .fill(t.selection)
-            .child(el().absolute(0., top).w(4.).h(thumb).fill(t.secondary_text)),
+            .child(
+                el().absolute(0., top)
+                    .w(4.)
+                    .h(thumb)
+                    .radius(2.)
+                    .fill(t.secondary_text),
+            ),
     )
 }

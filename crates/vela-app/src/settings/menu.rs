@@ -293,7 +293,7 @@ pub fn view(ws: &Workspace, t: &Theme) -> Option<El> {
                 }),
         );
     }
-    Some(motion::pop(panel, -4.))
+    Some(motion::pop(panel, -4., t.still))
 }
 
 /// The page's error line, shared by Editor and Terminal.

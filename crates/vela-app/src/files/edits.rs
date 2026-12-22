@@ -1018,6 +1018,7 @@ pub fn popover(ws: &Workspace, t: &Theme) -> Option<El> {
             )
             .child(list),
         -4.,
+        t.still,
     ))
 }
 
@@ -1197,6 +1198,7 @@ pub fn status(ws: &Workspace, id: &str, t: &Theme) -> El {
                         }),
                 ),
             -4.,
+            t.still,
         ));
     }
     if let Some((target, (_, notice))) = ws

@@ -329,6 +329,7 @@ fn suggestions(pane: &Pane, t: &Theme) -> Option<El> {
             )
             .anchored_flip(false),
         -4.,
+        t.still,
     ))
 }
 
@@ -1315,7 +1316,7 @@ fn source_menu(pane: &Pane, picker: &Picker, t: &Theme) -> Option<El> {
                     })
                 }),
         );
-    Some(motion::pop(panel, 4.))
+    Some(motion::pop(panel, 4., t.still))
 }
 
 fn list(pane: &Pane, columns: Columns, active: bool, still: bool, t: &Theme) -> El {
@@ -1533,6 +1534,7 @@ pub fn pane_view(
                 .py(4.)
                 .w_full(),
             -4.,
+            t.still,
         ));
     }
     view = view

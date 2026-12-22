@@ -866,7 +866,7 @@ pub fn menu(ws: &Workspace, t: &Theme) -> Option<El> {
                         })
                 }),
         );
-    Some(motion::pop(panel, -4.))
+    Some(motion::pop(panel, -4., t.still))
 }
 
 /// The control that shows the choice and opens its menu, as wide as its row.

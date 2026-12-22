@@ -527,6 +527,7 @@ fn unconnected(ws: &Workspace, t: &Theme) -> El {
                 .radius(8.)
                 .fill(t.warning_bg),
             -4.,
+            t.still,
         )));
     }
     details = match ws.connections.get(id) {
@@ -547,6 +548,7 @@ fn unconnected(ws: &Workspace, t: &Theme) -> El {
                     .key(format!("cancel-connect/{attempt}"))
                     .on_press(move |s: &mut App, tx: &mut Tx| s.ws.cancel_connect(&server_id, tx)),
                     4.,
+                    t.still,
                 )));
             }
             state

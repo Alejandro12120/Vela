@@ -762,17 +762,14 @@ pub fn view(ws: &Workspace, t: &Theme) -> Vec<El> {
     }
     let window = ws.environment.get();
     let layout = Layout::new(window.width, window.height);
-    let backdrop = el()
-        .key("settings/backdrop")
-        .absolute(0., 0.)
-        .w_full()
-        .h_full()
-        .fill(t.overlay)
-        .transition(Transition::opacity())
-        .transition_motion(
-            rune::Curve::tween(motion::BASE, rune::Easing::EASE_OUT),
-            rune::Curve::tween(motion::FAST, rune::Easing::EASE_OUT),
-        );
+    let backdrop = motion::dim(
+        el().key("settings/backdrop")
+            .absolute(0., 0.)
+            .w_full()
+            .h_full()
+            .fill(t.overlay),
+        t.still,
+    );
     let panel = row()
         .key(PANEL)
         .role("dialog")
@@ -804,7 +801,7 @@ pub fn view(ws: &Workspace, t: &Theme) -> Vec<El> {
         .child(panel);
     let mut layers = vec![
         backdrop,
-        motion::rise(layer, 12., motion::BASE, 6., motion::FAST),
+        motion::rise(layer, 12., motion::BASE, 6., motion::FAST, t.still),
     ];
     layers.extend(menu::view(ws, t));
     layers.extend(color_picker::view(ws, t));
@@ -854,7 +851,7 @@ fn content(ws: &Workspace, layout: Layout, t: &Theme) -> El {
     }
     .key(format!("settings/page/{}", page.switches));
     let body = if page.switches > 0 {
-        motion::enter(body, 4., motion::FAST)
+        motion::enter(body, 4., motion::FAST, t.still)
     } else {
         body
     };

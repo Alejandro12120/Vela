@@ -783,6 +783,7 @@ pub fn icon_picker(form: &Form, t: &Theme) -> Option<El> {
                 .child(cells(0..ICON_COLUMNS))
                 .child(cells(ICON_COLUMNS..len)),
             -4.,
+            t.still,
         )
         .key(format!("{ICON_PICKER}/appear")),
     )

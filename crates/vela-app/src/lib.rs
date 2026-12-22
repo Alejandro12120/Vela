@@ -111,6 +111,7 @@ impl App {
         self.ws
             .appearance
             .current(cx.system_dark(), cx.system_reduced_transparency())
+            .with_still(cx.is_reduced_motion())
     }
 }
 
@@ -148,12 +149,12 @@ fn titlebar(height: f32, t: &Theme) -> El {
 }
 
 fn view(s: &App, cx: &mut Cx<App>) -> El {
-    let t = s.theme(cx);
     let titlebar_height = titlebar_height(cx);
     let (width, height) = cx.window_size();
     if let Some(reduce) = dev::reduce_motion() {
         cx.reduced_motion(reduce);
     }
+    let t = s.theme(cx);
     s.ws.environment.set(workspace::Environment {
         dark: cx.system_dark(),
         reduced_transparency: cx.system_reduced_transparency(),

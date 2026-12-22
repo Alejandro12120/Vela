@@ -42,6 +42,8 @@ pub struct Theme {
     pub terminal: TerminalColors,
     /// Frosted glass is on and the platform allows transparency.
     pub glassy: bool,
+    /// Reduce Motion is on: what comes and goes does so at once.
+    pub still: bool,
     chrome_opacity: f32,
     content_opacity: f32,
 }
@@ -77,9 +79,15 @@ impl Theme {
             danger_bg: color(colors.danger_bg),
             terminal: colors.terminal,
             glassy: false,
+            still: false,
             chrome_opacity: 1.,
             content_opacity: 1.,
         }
+    }
+
+    pub fn with_still(mut self, still: bool) -> Self {
+        self.still = still;
+        self
     }
 
     pub fn with_glass(mut self, glass: Glass) -> Self {

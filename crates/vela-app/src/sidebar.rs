@@ -298,7 +298,7 @@ pub fn view(ws: &Workspace, t: &Theme) -> El {
         .clip_soft(0.)
         .frame_motion(motion::spring());
     if ws.sidebar_visible {
-        column.child(body(ws, t).transition(Transition::opacity()))
+        column.child(motion::fade(body(ws, t), t.still))
     } else {
         column
     }
@@ -492,6 +492,7 @@ fn update_banner(ws: &Workspace, t: &Theme) -> Option<El> {
                                 .frame_motion(motion::spring()),
                         ),
                 ),
+                t.still,
             ))
         }
         UpdateState::Available {
@@ -504,6 +505,7 @@ fn update_banner(ws: &Workspace, t: &Theme) -> Option<El> {
                 .color(t.danger)
                 .truncate()
                 .pb(8.),
+            t.still,
         )),
         _ => None,
     }
@@ -943,6 +945,7 @@ pub fn row_menu(menu: &RowMenu, server: &Server, connection: Option<&Connection>
             .child(item(last)),
         // From below, so that no item is under the pointer that opened it.
         4.,
+        t.still,
     )
 }
 

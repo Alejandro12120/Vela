@@ -1,5 +1,7 @@
 //! Shared motion constants and helpers: short transitions that never delay
-//! input. Rune renders the end state under Reduce Motion.
+//! input. Under Reduce Motion Rune drops movement but still fades, so the helpers
+//! take `still` ([`Theme::still`](crate::theme::Theme)) and then show the end
+//! state at once.
 
 use rune::{Curve, Easing, El, LoopSpec, Spring, SpringPair, Transition, el};
 
@@ -25,14 +27,25 @@ pub fn reorder_spring() -> Spring {
     Spring::from_stiffness_damping(520., 26., 1.)
 }
 
+/// The element and its contents without any transition of their own.
+fn whole(el: El) -> El {
+    el.mount_whole().transition(Transition::none())
+}
+
 /// Fades the element in from `rise` px below its place.
-pub fn appear(el: El, rise: f32) -> El {
+pub fn appear(el: El, rise: f32, still: bool) -> El {
+    if still {
+        return whole(el);
+    }
     el.transition(Transition::offset(0., rise).combined(Transition::opacity()))
 }
 
 /// [`appear`] for a part of a view, which goes at once: what was around it
 /// already stands in its place.
-pub fn arrive(el: El, rise: f32) -> El {
+pub fn arrive(el: El, rise: f32, still: bool) -> El {
+    if still {
+        return whole(el);
+    }
     el.transition(only_in(
         Transition::offset(0., rise).combined(Transition::opacity()),
     ))
@@ -51,7 +64,10 @@ const OUT_QUINT: Easing = Easing::cubic(0.22, 1., 0.36, 1.);
 
 /// Fades the element in from `rise` px below its place over `enter` seconds
 /// and out towards `fall` px below it over `exit` seconds.
-pub fn rise(el: El, rise: f32, enter: f32, fall: f32, exit: f32) -> El {
+pub fn rise(el: El, rise: f32, enter: f32, fall: f32, exit: f32, still: bool) -> El {
+    if still {
+        return whole(el);
+    }
     let from = |y| Transition::offset(0., y).combined(Transition::opacity());
     el.transition(Transition::asymmetric(from(rise), from(fall)))
         .transition_motion(
@@ -62,12 +78,15 @@ pub fn rise(el: El, rise: f32, enter: f32, fall: f32, exit: f32) -> El {
 
 /// A menu or popover, from `rise` px towards what opened it. It is readable
 /// within a few frames, before what it covers can show through its text.
-pub fn pop(el: El, rise: f32) -> El {
-    self::rise(el, rise, FAST, rise, FAST)
+pub fn pop(el: El, rise: f32, still: bool) -> El {
+    self::rise(el, rise, FAST, rise, FAST, still)
 }
 
 /// Fades the element in from `rise` px below its place; it goes at once.
-pub fn enter(el: El, rise: f32, secs: f32) -> El {
+pub fn enter(el: El, rise: f32, secs: f32, still: bool) -> El {
+    if still {
+        return whole(el);
+    }
     let from = Transition::offset(0., rise).combined(Transition::opacity());
     el.transition(only_in(from))
         .transition_motion(Curve::tween(secs, OUT_QUINT), Curve::Instant)
@@ -80,15 +99,13 @@ pub fn lift(el: El, rise: f32, secs: f32) -> El {
         .transition_motion(Curve::tween(secs, OUT_QUINT), Curve::Instant)
 }
 
-/// Fades the element in over `secs` without moving it; it goes at once. Rune
-/// still fades under Reduce Motion, so `still` shows the element whole, and its
-/// contents, which would otherwise fade in on their own.
+/// Fades the element in over `secs` without moving it; it goes at once.
 ///
 /// The transition of an element's last build decides how it leaves, so one that
 /// may be removed long after it appeared must not carry an exit fade.
 pub fn fade_in(el: El, secs: f32, still: bool) -> El {
     if still {
-        el.mount_whole().transition(Transition::none())
+        whole(el)
     } else {
         el.transition(
             Transition::opacity().springs(SpringPair::new(Spring::new(secs, 0.), Spring::NONE)),
@@ -101,14 +118,28 @@ pub fn fade_in(el: El, secs: f32, still: bool) -> El {
 /// first frame when `still`. It is one fade for the whole view, since what the
 /// view holds would add its own.
 pub fn replace(key: &str, view: El, still: bool) -> El {
-    let view = view.mount_whole().transition(Transition::none());
+    let view = whole(view);
     let place = el().key(key.to_owned()).w_full().h_full().child(view);
     fade_in(place, FAST, still)
 }
 
 /// Fades the element in and out without moving it.
-pub fn fade(el: El) -> El {
+pub fn fade(el: El, still: bool) -> El {
+    if still {
+        return whole(el);
+    }
     el.transition(Transition::opacity())
+}
+
+/// The dimmed layer behind a dialog: in as the dialog arrives, out faster.
+pub fn dim(el: El, still: bool) -> El {
+    if still {
+        return whole(el);
+    }
+    el.transition(Transition::opacity()).transition_motion(
+        Curve::tween(BASE, Easing::EASE_OUT),
+        Curve::tween(FAST, Easing::EASE_OUT),
+    )
 }
 
 /// Turns the element one full turn per 0.9 s. A spinner shows ongoing work, so

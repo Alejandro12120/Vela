@@ -304,6 +304,7 @@ pub fn view(
             })),
         // From below, so that no item is under the pointer that opened it.
         4.,
+        t.still,
     )
 }
 

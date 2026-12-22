@@ -233,7 +233,7 @@ impl FinderState {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn cut_paths(&self) -> Option<Vec<PathBuf>> {
         self.cut.as_ref().map(|cut| cut.paths.to_vec())
     }
@@ -381,7 +381,7 @@ fn lost(change: isize) {
 }
 
 /// Another app copied something: Vela's write is gone from the clipboard.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub fn copied_elsewhere() {
     lost(change_count());
     settle(None);

@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rune::{Env, Key, KeyEvent, Mods, QuitCleanupStatus, QuitReason, Runtime, Shell};
+use rune::{Env, Key, KeyEvent, Mods, QuitCleanupStatus, QuitReason, Runtime};
 use vela_core::{
     Auth, ConnectCancel, Error, askpass,
     config::{self, Server},
@@ -558,7 +558,7 @@ fn ctrl_q_quits_even_from_a_field_in_a_dialog() {
     assert!(matches!(rt.state.ws.dialog, Some(Dialog::Form(_))));
     command(&mut rt, 'q');
     frames(&mut rt, 1);
-    assert_eq!(rt.shell_request, Some(Shell::Quit));
+    assert_eq!(rt.shell_request, Some(rune::Shell::Quit));
 }
 
 /// Rune's Window menu would close the window, and with it Vela.

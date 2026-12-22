@@ -737,12 +737,13 @@ a connection need `dev` builds to connect by themselves; the others have no
 | First frame, later launches | 106–108 ms | 94–127 ms |
 | First launch, no connection | 151.6 / 110.7–110.8 | 76.3–77.6 / 69.4–70.8 |
 | Later launches, no connection | 145.0–145.2 / 104.2–104.4 | 68.5–69.0 / 61.7–62.1 |
-| The same with MCP on | 145.7–145.9 / 104.9–105.1 | 69.3–70.0 / 62.5–63.2 |
+| The same with MCP on | 146.3–146.6 / 105.6–105.8 | 69.1–71.2 / 62.3–64.4 |
 | Files, connected, 10,000 local files | 156.2–156.5 / 115.4–115.7 | 77.8–79.1 / 71.0–72.3 |
 | Terminal, connected, one tab | 170.4–171.0 / 124.1–124.6 | 81.0–81.5 / 72.2–72.6 |
 | Idle CPU, one 10 s sample with no connection, in Files and in Terminal | 0 ticks | 0 ticks |
+| Idle CPU with MCP on, one 10 s sample | 0 ticks | 1 tick |
 
-Memory is RSS / PSS in MiB. "First launch" means empty shader caches (Rune's
+Memory is RSS / PSS in MiB. A tick is 10 ms. "First launch" means empty shader caches (Rune's
 and Mesa's).
 
 - **Memory** is about half of GPUI's in RSS and 58–63 % of it in PSS.
@@ -750,7 +751,7 @@ and Mesa's).
 - **The first launch is slower.** Rune compiles its shaders before it presents
   the first frame, which took about 0.9–1.1 s here. It happens once, also after
   updating from the GPUI app, and again when the driver's or Rune's cache is
-  cleared. Later launches are at worst about 20 ms slower than GPUI: with a
+  cleared. Later launches are up to about 30 ms slower than GPUI: with a
   connection, 120–135 ms against 105–116 ms.
 - The terminal used 72.3 MiB of RSS after the bump (P). The Rune build from
   before F6 gives 80.4 / 72.9 in this setup, so F6 did not change it; the

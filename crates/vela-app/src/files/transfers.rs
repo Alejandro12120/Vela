@@ -394,7 +394,7 @@ impl Transfers {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn notice(&self) -> Option<&str> {
         self.finder_notice
             .as_ref()

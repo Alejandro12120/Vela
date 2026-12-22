@@ -208,7 +208,8 @@ pub(super) struct SettingsPage {
     edit_copies: Option<(usize, u64, bool)>,
     editors: Option<Vec<(&'static str, PathBuf)>>,
     editor_menu_pending: bool,
-    pending_settings: Option<Settings>,
+    /// Settings changed while `busy` or during a glass drag: save once more.
+    save_again: bool,
     /// Live sampling while Statistics is on screen; `None` costs nothing.
     statistics: Option<statistics_view::Statistics>,
 }
@@ -262,7 +263,7 @@ impl SettingsPage {
             edit_copies: None,
             editors: None,
             editor_menu_pending: false,
-            pending_settings: None,
+            save_again: false,
             statistics: None,
         }
     }
@@ -747,7 +748,7 @@ impl Workspace {
             self.read_terminal_config(window, cx);
         }
         if self.settings_page.busy || self.settings_page.glass_drag.is_some() {
-            self.settings_page.pending_settings = Some(next);
+            self.settings_page.save_again = true;
             cx.notify();
             return;
         }
@@ -782,12 +783,19 @@ impl Workspace {
                     cx.refresh_windows();
                 }
                 cx.notify();
-                if let Some(pending) = this.settings_page.pending_settings.take() {
-                    this.save_settings(pending, window, cx);
-                }
+                this.save_waiting_settings(window, cx);
             });
         })
         .detach();
+    }
+
+    /// Saves what changed while a save, a theme change or a glass drag was
+    /// under way. It takes the settings as they are now, so a change made
+    /// after the save was put off is kept too.
+    fn save_waiting_settings(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.settings_page.busy && std::mem::take(&mut self.settings_page.save_again) {
+            self.save_settings(self.settings.clone(), window, cx);
+        }
     }
 
     fn set_scheme(&mut self, scheme: Scheme, window: &Window, cx: &mut Context<Self>) {
@@ -847,6 +855,7 @@ impl Workspace {
                     Err(error) => this.settings_page.theme_error = Some(error.to_string()),
                 }
                 cx.notify();
+                this.save_waiting_settings(window, cx);
             });
         })
         .detach();
@@ -3374,6 +3383,54 @@ mod tests {
             Some(PathBuf::from("/tmp/agente-de-prueba.sock"))
         );
         assert_eq!(saved.terminal_font_size, Some(12.));
+    }
+
+    #[gpui::test]
+    fn a_font_size_changed_while_a_save_waits_is_kept(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        crate::dev::TEST_CONFIG.with(|config| *config.borrow_mut() = Some(dir.path().to_owned()));
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::new(None, None, None, window, cx));
+        cx.run_until_parked();
+        workspace.update_in(cx, |workspace, window, cx| {
+            let mut next = workspace.settings.clone();
+            next.include_prereleases = true;
+            workspace.save_settings(next, window, cx);
+            let mut next = workspace.settings.clone();
+            next.agent_socket = Some(PathBuf::from("/tmp/agente-de-prueba.sock"));
+            workspace.save_settings(next, window, cx);
+            assert!(workspace.settings_page.busy);
+        });
+        cx.update(|_, cx| crate::terminal::font_size::increase(cx, 11.));
+        for _ in 0..3 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(600));
+            cx.run_until_parked();
+        }
+        let saved = Settings::load(dir.path()).unwrap();
+        assert!(saved.include_prereleases);
+        assert_eq!(
+            saved.agent_socket,
+            Some(PathBuf::from("/tmp/agente-de-prueba.sock"))
+        );
+        assert_eq!(saved.terminal_font_size, Some(12.));
+    }
+
+    #[gpui::test]
+    fn settings_changed_during_a_theme_change_are_saved(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        crate::dev::TEST_CONFIG.with(|config| *config.borrow_mut() = Some(dir.path().to_owned()));
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::new(None, None, None, window, cx));
+        cx.run_until_parked();
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.change_themes(window, cx, |_| Ok(()), |_, (), _, _| {});
+            let mut next = workspace.settings.clone();
+            next.include_prereleases = true;
+            workspace.save_settings(next, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(Settings::load(dir.path()).unwrap().include_prereleases);
     }
 
     #[gpui::test]

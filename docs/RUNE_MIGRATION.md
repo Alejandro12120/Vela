@@ -392,6 +392,9 @@ pin name.
     | RSS 5 s later | 140.8–140.9 MB | 132.2–132.7 MB |
     | First frame (`VELA_TRACE_STARTUP`) | 104.5–108.3 ms | 106.5–117.8 ms |
 
+    The Rune first-frame times are when the GPU took over; its first frame was
+    on screen earlier (see [Startup time](#startup-time)).
+
     Both apps stop on the same row after the same wheel run (GPUI 3267, Rune
     3241: GPUI's rows are 24.8 pt, below).
 - [x] **R1: filled pill buttons (change e).** The shared styles live in
@@ -733,8 +736,10 @@ a connection need `dev` builds to connect by themselves; the others have no
 | --- | --- | --- |
 | Binary | 35,573,080 B | 54,237,736 B |
 | Linux archive | 13.7 MB | 24.6 MB |
-| First frame, first launch | 183–284 ms | 907–1073 ms |
-| First frame, later launches | 106–108 ms | 94–127 ms |
+| First visible frame, first launch | 187–312 ms | 43–80 ms |
+| First visible frame, later launches | 83–137 ms | 43–74 ms |
+| The same with glass on, first launch | 195–330 ms | 753–1237 ms |
+| The same with glass on, later launches | 82–153 ms | 56–94 ms |
 | First launch, no connection | 151.6 / 110.7–110.8 | 76.3–77.6 / 69.4–70.8 |
 | Later launches, no connection | 145.0–145.2 / 104.2–104.4 | 68.5–69.0 / 61.7–62.1 |
 | The same with MCP on | 146.3–146.6 / 105.6–105.8 | 69.1–71.2 / 62.3–64.4 |
@@ -744,18 +749,90 @@ a connection need `dev` builds to connect by themselves; the others have no
 | Idle CPU with MCP on, one 10 s sample | 0 ticks | 1 tick |
 
 Memory is RSS / PSS in MiB. A tick is 10 ms. "First launch" means empty shader caches (Rune's
-and Mesa's).
+and Mesa's). The first visible frame is when Hyprland maps the window, over
+five runs for GPUI and twenty for Rune; see [Startup time](#startup-time).
 
 - **Memory** is about half of GPUI's in RSS and 58–63 % of it in PSS.
 - **The binary grew by 52 %** and the archive by 79 %.
-- **The first launch is slower.** Rune compiles its shaders before it presents
-  the first frame, which took about 0.9–1.1 s here. It happens once, also after
-  updating from the GPUI app, and again when the driver's or Rune's cache is
-  cleared. Later launches are up to about 30 ms slower than GPUI: with a
-  connection, 120–135 ms against 105–116 ms.
+- **Vela opens sooner than GPUI, except on a first launch with glass on.** This
+  table used to give 907–1073 ms for the first launch and 94–127 ms for later
+  ones. Those were the times when the GPU took over, not the first frame. With
+  glass on, which is not the default, the first launch does wait for the
+  shaders. That happens again when the driver's or Rune's cache is cleared or
+  goes stale, for example after a Mesa update.
 - The terminal used 72.3 MiB of RSS after the bump (P). The Rune build from
   before F6 gives 80.4 / 72.9 in this setup, so F6 did not change it; the
   remote shell and the session differ from that measurement.
+
+## Startup time
+
+Measured on 2026-12-22 on the machine above, in a floating 1100 × 700 window at
+scale 1.25. "First launch" starts with empty Rune and Mesa shader caches and
+keeps fontconfig's index, as on a real system. The first visible frame is
+Hyprland's `openwindow` event, which it sends once the window has content.
+`WAYLAND_DEBUG` showed which kind of buffer that was, and timed captures showed
+the real interface in it.
+
+| | First visible frame | GPU takes over | First key handled |
+| --- | --- | --- | --- |
+| Glass off, first launch | 43–80 ms, CPU | 640–1020 ms | 45–76 ms |
+| Glass off, later launches | 43–74 ms, CPU | 57–95 ms | 45–49 ms |
+| Glass on, first launch | 753–1237 ms, GPU | the same frame | 765–792 ms |
+| Glass on, later launches | 56–94 ms, GPU | the same frame | 66–99 ms |
+
+The first two columns are twenty runs per cell, ten before and ten after the
+trace was corrected, alternating; that change does not affect startup. The keys
+are five runs of a `dev` build. The CPU's clock explains the spread: runs fall
+into a fast and a slow group. One run of each case in light and in dark agrees.
+
+Memory in the same setup with no connection, five runs per cell and build,
+as PSS / RSS in MiB. Readings at 8 s and 30 s agree within 0.1 MiB, and idle CPU
+was 0–1 ticks over those 22 s in every run.
+
+| | Before | After | Peak RSS |
+| --- | --- | --- | --- |
+| Glass off, first launch | 64.5–67.7 / 71.3–74.6 | 65.2–70.1 / 72.1–76.9 | 167–171 |
+| Glass off, later launches | 59.3–60.7 / 66.1–67.5 | 59.4–61.3 / 66.3–68.1 | 71–73 |
+| Glass on, first launch | 67.3–69.6 / 74.1–76.4 | 66.5–69.0 / 73.4–75.9 | 128–129 |
+| Glass on, later launches | 57.4–58.6 / 64.2–65.4 | 57.6–58.4 / 64.3–65.3 | 66–67 |
+
+- **Glass off.** Rune paints the first frame on the CPU and builds the GPU
+  renderer on another thread. Keys sent every few milliseconds meanwhile were
+  all handled, at most 22 ms late. The handover cannot be seen: with
+  `RUNE_CPU_BOOT_DRIFT=1`, 0 of 1,203,125 pixels differ, in light and in dark.
+- **The trace was wrong.** `VELA_TRACE_STARTUP` used Rune's
+  `on_frame_presented`, which does not report frames painted on the CPU, so it
+  printed the handover. It now uses `on_frame_encoded`. The earlier 907–1073 ms
+  came from glass off. An empty `XDG_CACHE_HOME` that also lacks fontconfig's
+  index gives 892–965 ms in the old trace, with the window visible at 276–284 ms.
+- **Glass on.** A transparent window opens on the GPU. In a fast run it waits
+  585 ms for the driver to compile Rune's main shader, on one thread, and
+  another 150 ms in the first frame for the pipeline that fills glyphs, which
+  any text needs. Nothing in Vela's view causes either wait.
+- **What Vela cannot do about glass.** Opening opaque and turning transparent
+  later is a visible jump, because the blurred desktop appears behind the
+  interface. Starting the GPU before the settings and fonts load could save at
+  most about 25 ms.
+- **A test** (`the_first_frame_does_not_wait_for_the_gpu`) fails if something in
+  the first view needs the GPU, such as `El::blur`, which would bring the wait
+  back with glass off.
+
+**A fix for glass belongs in Rune.** With no Vulkan driver, Rune already paints
+a transparent window on the CPU, and Vela's glass window was visible at
+40–70 ms. That path is used only after the GPU has failed. It would take:
+
+1. `CpuFirst::opens_on_cpu` (`rune-host/src/window/cpu_first.rs`) returns false
+   for every transparent window. On Wayland it would allow one when the CPU
+   frames have alpha, starting with `GpuJob::Waiting` as opaque windows do
+   (`open_on_cpu`, `window/linux/cpu_frame.rs`).
+2. `host_supports_blur` (`platform/wayland/backdrop/policy.rs`) refuses blur
+   while the CPU paints, and `wayland_backdrop_ready`
+   (`window/host/stepping.rs`) does not bind the protocol. Both would allow it.
+   Without this the glass has another tint: about (52, 51, 52) against
+   (31, 27, 28) in the dark content area, which would show at the handover.
+3. The handover of a transparent window needs the same pixel check.
+
+This was read and measured, not built. macOS and Windows were not measured.
 
 ## Manual checklist for macOS and Windows
 

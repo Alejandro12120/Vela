@@ -29,7 +29,7 @@ cargo build --release
 rm -rf -- "$CARGO_TARGET_DIR"
 ```
 
-Set `VELA_TRACE_STARTUP=1` on the executable command to print the first-frame startup time.
+Set `VELA_TRACE_STARTUP=1` on the executable command to print the time until the first frame is drawn, on the CPU or the GPU. See [Startup time](docs/RUNE_MIGRATION.md#startup-time).
 
 Run the core SSH/SFTP tests as a regular user with `cargo test -p vela-core` and the same disposable target settings. The integration fixture starts `/usr/sbin/sshd` on loopback and uses temporary keys, a private `ssh-agent`, and isolated client configuration and known hosts. The password case is ignored by default and takes `VELA_TEST_PW_HOST`, `VELA_TEST_PW_PORT`, `VELA_TEST_PW_USER` and `VELA_TEST_PW_PASSWORD` for the Linux password-enabled fixture.
 

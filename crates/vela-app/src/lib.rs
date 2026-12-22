@@ -27,8 +27,8 @@ use std::{
 };
 
 use rune::{
-    AppSpec, Cx, El, Ime, Key, KeyEvent, QuitCleanup, Titlebar, Tx, Waker, WindowBackdrop, col, el,
-    row, text,
+    AppSpec, Cx, El, FrameOutcome, Ime, Key, KeyEvent, QuitCleanup, Titlebar, Tx, Waker,
+    WindowBackdrop, col, el, row, text,
 };
 use vela_core::appearance::TerminalColors;
 
@@ -453,11 +453,9 @@ fn app(state: App) -> rune::App<App> {
 
 pub fn run() {
     let started = Instant::now();
-    let trace = dev::trace_startup();
     let fonts = std::thread::spawn(fonts::register_ui);
     let state = App::load();
     let transparent = state.ws.appearance.transparent(false);
-    let mut traced = false;
     terminal::install_hooks();
     let mut window = app(state)
         .on_clipboard_change(|s: &mut App, tx: &mut Tx| s.ws.clipboard_changed(tx))
@@ -468,9 +466,13 @@ pub fn run() {
             }
         })
         .app_id("vela")
-        .transparent(transparent)
-        .on_frame_presented(move |_| {
-            if trace && !traced {
+        .transparent(transparent);
+    if dev::trace_startup() {
+        let mut traced = false;
+        // `on_frame_presented` misses the frames that Rune paints on the CPU
+        // until the GPU is ready, so it would report the handover instead.
+        window = window.on_frame_encoded(move |frame| {
+            if !traced && frame.outcome() == FrameOutcome::Drawn {
                 traced = true;
                 eprintln!(
                     "Vela startup: {:.2} ms",
@@ -478,6 +480,7 @@ pub fn run() {
                 );
             }
         });
+    }
     if cfg!(target_os = "linux") {
         window = window.wheel_line(WHEEL_NOTCH);
     }

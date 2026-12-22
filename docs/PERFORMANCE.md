@@ -18,7 +18,7 @@ config_dir="$(mktemp -d)"
 VELA_CONFIG_DIR="$config_dir" VELA_TRACE_STARTUP=1 "$CARGO_TARGET_DIR/release/vela"
 ```
 
-Record the `Vela startup` line from each of three launches and close the window after the trace. In three additional launches, wait six seconds after the first frame and record `VmRSS` from `/proc/<pid>/status` and `Pss` from `/proc/<pid>/smaps_rollup` before closing the window. Divide the reported KiB by 1024 to obtain MiB.
+Record the `Vela startup` line from each of three launches and close the window after the trace. In three additional launches, wait six seconds after the first frame and record `VmRSS` from `/proc/<pid>/status` and `Pss` from `/proc/<pid>/smaps_rollup` before closing the window. Divide the reported KiB by 1024 to obtain MiB. Rune builds up to `e2e46a7` print the later moment when the GPU takes over instead of the first frame.
 
 ```sh
 for trial in 1 2 3; do

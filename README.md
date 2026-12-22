@@ -16,7 +16,7 @@ A native SSH and SFTP client for macOS, Linux and Windows, written in Rust with 
 
 </div>
 
-Vela puts a dual-pane SFTP file manager and an SSH terminal in one native binary. It runs your system `ssh` binary for connections. On Linux it uses about 70 MB of RAM at idle and opens in about 0.1 seconds; the first launch takes about a second while it compiles its shaders. See the [measurements](docs/RUNE_MIGRATION.md#final-measurements).
+Vela puts a dual-pane SFTP file manager and an SSH terminal in one native binary. It runs your system `ssh` binary for connections. On Linux it uses about 70 MB of RAM at idle and opens in under 0.1 seconds, also on the first launch. With frosted glass on (it is off by default), the first launch takes about a second while the graphics driver compiles the shaders. See the [measurements](docs/RUNE_MIGRATION.md#final-measurements).
 
 ## What Vela does
 

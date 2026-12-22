@@ -105,6 +105,40 @@ fn three(dir: &Path) -> Runtime<App> {
     )
 }
 
+/// Rune paints the first frame on the CPU, without waiting for the GPU, only
+/// when nothing in it needs the GPU. One such element delays the first launch
+/// by the time it takes to compile the shaders, close to a second.
+#[test]
+fn the_first_frame_does_not_wait_for_the_gpu() {
+    let needs_gpu = |rt: &Runtime<App>| {
+        let size = (1100, 700);
+        rune::render::cpu_boot::Scene::new(
+            &rt.instances,
+            &rt.text.atlas,
+            &rt.images,
+            size,
+            rt.clear_color(),
+        )
+        .srgb_blend(true)
+        .needs_gpu()
+    };
+    for servers in [vec![], vec![server("a", "Alpha", true)]] {
+        let dir = tempfile::tempdir().unwrap();
+        config::save(dir.path(), servers).unwrap();
+        crate::dev::TEST_CONFIG.with(|config| *config.borrow_mut() = Some(dir.path().to_owned()));
+        let app = App::with_workspace(
+            Appearance::load(None).0,
+            Workspace::with_servers(dir.path().to_owned(), vec![]),
+        );
+        let mut rt = crate::app(app).headless_runtime((1100., 700.), Env::default());
+        rt.frame(0.);
+        assert!(!rt.instances.is_empty());
+        assert_eq!(needs_gpu(&rt), None, "while the servers load");
+        settle(&mut rt, |app| !app.ws.loading);
+        assert_eq!(needs_gpu(&rt), None, "with the servers loaded");
+    }
+}
+
 #[test]
 fn a_click_selects_without_connecting_or_dragging() {
     let dir = tempfile::tempdir().unwrap();

@@ -579,7 +579,14 @@ fn caption(queue: &Transfers, active: Option<&Row>, progress: f32) -> String {
             }
             queue.rows.last().map_or_else(
                 || "Transfers".into(),
-                |row| status_label(row.status, row.errors),
+                |row| {
+                    // Why it failed, while the history that says it is closed.
+                    let status = status_label(row.status, row.errors);
+                    match row.details.first().filter(|_| !queue.expanded) {
+                        Some(reason) => format!("{status} · {}", reason.replace('\n', ": ")),
+                        None => status,
+                    }
+                },
             )
         },
         |row| {

@@ -451,6 +451,8 @@ fn unconnected(ws: &Workspace, t: &Theme) -> El {
         panel = panel.children(agents.map(El::self_start));
         let hint = if ws.loading {
             "Loading servers…"
+        } else if ws.servers.is_empty() {
+            "Add a server to get started"
         } else {
             "Connect to a server to get started"
         };

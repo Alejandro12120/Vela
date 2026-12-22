@@ -54,6 +54,7 @@ mod mapped {
         pub weight: Option<u16>,
         pub italic: bool,
         pub normal_width: bool,
+        pub version: u64,
     }
 
     pub(super) fn register(family: &str, weights: &[u16], italics: bool) {
@@ -107,7 +108,7 @@ mod mapped {
         Command::new("fc-list")
             .args([
                 "-f",
-                "%{file}\t%{weight}\t%{slant}\t%{width}\n",
+                "%{file}\t%{weight}\t%{slant}\t%{width}\t%{fontversion}\n",
                 pattern.as_str(),
             ])
             .output()
@@ -142,11 +143,14 @@ mod mapped {
                     weight: css_weight(fields.next()?),
                     italic: fields.next()? != "0",
                     normal_width: fields.next()? == "100",
+                    version: fields.next()?.parse().unwrap_or(0),
                 })
             })
             .collect();
-        // fontconfig's order changes with its cache.
-        faces.sort_by(|a, b| a.path.cmp(&b.path));
+        // The newest of several installed copies wins, as in fontconfig: an old
+        // Nerd Font lacks icons. The path settles ties, because fontconfig's
+        // order changes with its cache.
+        faces.sort_by(|a, b| b.version.cmp(&a.version).then_with(|| a.path.cmp(&b.path)));
         faces
     }
 
@@ -229,13 +233,13 @@ mod tests {
     use super::mapped::{choose, parse};
 
     const FAMILY: &str = "\
-/f/Mono-Italic.ttf\t80\t100\t100
-/f/Mono-Regular.woff2\t80\t0\t100
-/f/Mono-Regular.ttf\t80\t0\t100
-/f/Mono-Condensed.ttf\t80\t0\t75
-/f/Mono-Light.ttf\t50\t0\t100
-/f/Mono-Bold.ttf\t200\t0\t100
-/f/Mono-BoldItalic.ttf\t200\t110\t100
+/f/Mono-Italic.ttf\t80\t100\t100\t65536
+/f/Mono-Regular.woff2\t80\t0\t100\t65536
+/f/Mono-Regular.ttf\t80\t0\t100\t65536
+/f/Mono-Condensed.ttf\t80\t0\t75\t65536
+/f/Mono-Light.ttf\t50\t0\t100\t65536
+/f/Mono-Bold.ttf\t200\t0\t100\t65536
+/f/Mono-BoldItalic.ttf\t200\t110\t100\t65536
 ";
 
     fn files(names: &[&str]) -> Option<Vec<PathBuf>> {
@@ -263,18 +267,29 @@ mod tests {
     }
 
     #[test]
+    fn the_newest_copy_of_a_face_wins() {
+        let faces = parse(
+            "/a/Mono-Regular.ttf\t80\t0\t100\t131072\n/b/Mono-Regular.ttf\t80\t0\t100\t196608\n",
+        );
+        assert_eq!(
+            choose(&faces, &[400], false),
+            Some(vec![PathBuf::from("/b/Mono-Regular.ttf")])
+        );
+    }
+
+    #[test]
     fn a_family_missing_an_asked_face_is_left_to_rune() {
         let faces = parse(FAMILY);
         assert_eq!(choose(&faces, &[400, 500], false), None);
         // A variable font lists a weight range.
-        let variable = parse("/f/Mono[wght].ttf\t[0 210]\t0\t100\n");
+        let variable = parse("/f/Mono[wght].ttf\t[0 210]\t0\t100\t65536\n");
         assert_eq!(choose(&variable, &[400], false), None);
         assert_eq!(choose(&[], &[400], false), None);
     }
 
     #[test]
     fn a_family_without_italics_keeps_its_upright_faces() {
-        let upright = parse("/f/M-R.ttf\t80\t0\t100\n/f/M-B.ttf\t200\t0\t100\n");
+        let upright = parse("/f/M-R.ttf\t80\t0\t100\t65536\n/f/M-B.ttf\t200\t0\t100\t65536\n");
         assert_eq!(
             choose(&upright, &[400, 700], true),
             files(&["M-R.ttf", "M-B.ttf"])

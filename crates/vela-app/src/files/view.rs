@@ -596,6 +596,9 @@ fn header(pane: &Pane, columns: Columns, sort: FileSort, layout: &FileLayout, t:
         } else {
             cell.w(layout::width(columns.widths, column))
         };
+        if column == SortColumn::Modified {
+            cell = cell.pl(DATE_INSET);
+        }
         if !resizing {
             cell = cell
                 .hover_fill(t.hover)
@@ -643,6 +646,10 @@ fn header(pane: &Pane, columns: Columns, sort: FileSort, layout: &FileLayout, t:
     external_drop_zone(pane, header, None, "header", t)
 }
 
+/// Sizes end where dates start, so dates keep this much more from them than the
+/// gap between columns.
+const DATE_INSET: f32 = 6.;
+
 /// How long the rows of an opened folder take to appear, in seconds.
 const ROW_FADE: f32 = 0.3;
 
@@ -684,7 +691,7 @@ fn metadata(
             .mtime_parts
             .as_ref()
             .map_or_else(|| "—".to_owned(), |date| date.text(now).to_string());
-        cells.push(cell("modified", &date, w.modified));
+        cells.push(cell("modified", &date, w.modified).pl(DATE_INSET));
     }
     if columns.permissions {
         cells.push(
@@ -963,6 +970,9 @@ fn row_view(pane: &Pane, index: usize, style: &RowStyle) -> El {
     let mut handle = row()
         .key(format!("{}/name", pane.row_key(&path)))
         .items_center()
+        // It gives way to the indent and the disclosure, so a long name ends
+        // in an ellipsis inside the column.
+        .shrink()
         .min_w(64.)
         .h_full()
         .child(file_icon_el)
@@ -974,9 +984,6 @@ fn row_view(pane: &Pane, index: usize, style: &RowStyle) -> El {
     // Unselected rows keep the drag on the icon and name, so their blank
     // space can start a selection box.
     // The name keeps its own press in both states, so the second press of a
-        // It gives way to the indent and the disclosure, so a long name ends
-        // in an ellipsis inside the column.
-        .shrink()
     // double click lands on the element the first one did (Rune counts
     // clicks per element) even though the first selects the row.
     let row_handle = selected && editing.is_none();

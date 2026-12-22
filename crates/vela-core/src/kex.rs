@@ -450,35 +450,111 @@ debug1: kex.c:kex_choose_conf():1164: kex: client->server cipher: aes128-ctr MAC
         (kex, String::from_utf8(sink.finish()).unwrap())
     }
 
-    #[test]
-    fn openssh_10_report_is_parsed_and_dropped() {
-        let (kex, kept) = parse(OPENSSH_10, Some(4242));
-        let kex = kex.unwrap();
-        assert_eq!(kex.algorithm, "mlkem768x25519-sha256");
-        assert_eq!(kex.host_key.as_deref(), Some("ssh-ed25519"));
-        let cipher = Cipher {
-            name: "chacha20-poly1305@openssh.com".into(),
-            mac: None,
-        };
-        assert_eq!(kex.outgoing.as_ref(), Some(&cipher));
-        assert_eq!(kex.incoming.as_ref(), Some(&cipher));
-        assert!(kex.is_post_quantum());
-        assert!(kex.complete());
-        assert_eq!(kept, "");
+    fn cipher(name: &str, mac: Option<&str>) -> Option<Cipher> {
+        Some(Cipher {
+            name: name.into(),
+            mac: mac.map(Into::into),
+        })
     }
 
     #[test]
-    fn older_report_without_pid_is_parsed() {
-        let (kex, kept) = parse(OPENSSH_8, None);
-        let kex = kex.unwrap();
-        assert_eq!(kex.algorithm, "curve25519-sha256");
-        assert_eq!(kex.host_key.as_deref(), Some("ecdsa-sha2-nistp256"));
-        assert_eq!(
-            kex.outgoing.as_ref().unwrap().mac.as_deref(),
-            Some("hmac-sha2-256-etm@openssh.com")
-        );
-        assert!(!kex.is_post_quantum());
-        assert_eq!(kept, "");
+    fn every_report_layout_is_parsed_and_dropped() {
+        /// OpenSSH before 7.5 did not label the ciphers.
+        const UNLABELLED: &str = "\
+debug1: kex.c:kex_choose_conf():800: kex: algorithm: diffie-hellman-group14-sha256\n\
+debug1: kex.c:kex_choose_conf():801: kex: host key algorithm: ssh-rsa\n\
+debug1: kex.c:kex_choose_conf():820: kex: server->client aes128-ctr hmac-sha1 none\n\
+debug1: kex.c:kex_choose_conf():820: kex: client->server aes256-gcm@openssh.com <implicit> none\n";
+
+        let chacha = cipher("chacha20-poly1305@openssh.com", None);
+        let aes = cipher("aes128-ctr", Some("hmac-sha2-256-etm@openssh.com"));
+        let openssh_10 = |algorithm: &str| KexInfo {
+            algorithm: algorithm.into(),
+            host_key: Some("ssh-ed25519".into()),
+            outgoing: chacha.clone(),
+            incoming: chacha.clone(),
+        };
+        let openssh_8 = |algorithm: &str| KexInfo {
+            algorithm: algorithm.into(),
+            host_key: Some("ecdsa-sha2-nistp256".into()),
+            outgoing: aes.clone(),
+            incoming: aes.clone(),
+        };
+        for (label, text, pid, expected, post_quantum) in [
+            (
+                "OpenSSH 10",
+                OPENSSH_10.to_owned(),
+                Some(4242),
+                openssh_10("mlkem768x25519-sha256"),
+                true,
+            ),
+            (
+                "no pid in the tag",
+                OPENSSH_8.to_owned(),
+                None,
+                openssh_8("curve25519-sha256"),
+                false,
+            ),
+            (
+                "CRLF from Win32-OpenSSH",
+                OPENSSH_8.replace('\n', "\r\n"),
+                None,
+                openssh_8("curve25519-sha256"),
+                false,
+            ),
+            (
+                "unlabelled ciphers",
+                UNLABELLED.to_owned(),
+                None,
+                KexInfo {
+                    algorithm: "diffie-hellman-group14-sha256".into(),
+                    host_key: Some("ssh-rsa".into()),
+                    outgoing: cipher("aes256-gcm@openssh.com", None),
+                    incoming: cipher("aes128-ctr", Some("hmac-sha1")),
+                },
+                false,
+            ),
+            (
+                "a new exchange replaces the first",
+                format!(
+                    "{OPENSSH_10}{}",
+                    OPENSSH_10.replace("mlkem768x25519-sha256", "sntrup761x25519-sha512")
+                ),
+                Some(4242),
+                openssh_10("sntrup761x25519-sha512"),
+                true,
+            ),
+            (
+                // A jump client that inherited LogVerbose from the user's
+                // configuration on a release without pid tags negotiates first.
+                "the target wins over a jump host without a pid",
+                format!(
+                    "{OPENSSH_8}{}",
+                    OPENSSH_8.replace("curve25519-sha256", "sntrup761x25519-sha512@openssh.com")
+                ),
+                Some(99),
+                openssh_8("sntrup761x25519-sha512@openssh.com"),
+                true,
+            ),
+        ] {
+            let text = format!("Bad things\n{text}ssh: Could not resolve hostname x\r\n");
+            // Whole, and split across reads.
+            for size in [text.len(), 3] {
+                let mut sink = StderrSink::new(pid);
+                for chunk in text.as_bytes().chunks(size) {
+                    sink.push(chunk);
+                }
+                let kex = sink.parser.current.clone().expect(label);
+                assert_eq!(kex, expected, "{label}, reads of {size}");
+                assert_eq!(kex.is_post_quantum(), post_quantum, "{label}");
+                assert!(kex.complete(), "{label}");
+                assert_eq!(
+                    String::from_utf8(sink.finish()).unwrap(),
+                    "Bad things\nssh: Could not resolve hostname x\r\n",
+                    "{label}, reads of {size}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -495,26 +571,6 @@ debug1: kex.c:kex_choose_conf():1164: kex: client->server cipher: aes128-ctr MAC
     }
 
     #[test]
-    fn chunked_input_gives_the_same_result() {
-        let text = format!("Bad things\n{OPENSSH_10}more bad\n");
-        let mut sink = StderrSink::new(Some(4242));
-        for chunk in text.as_bytes().chunks(3) {
-            sink.push(chunk);
-        }
-        assert_eq!(
-            sink.parser
-                .current
-                .as_ref()
-                .map(|kex| kex.algorithm.as_str()),
-            Some("mlkem768x25519-sha256")
-        );
-        assert_eq!(
-            String::from_utf8(sink.finish()).unwrap(),
-            "Bad things\nmore bad\n"
-        );
-    }
-
-    #[test]
     fn untagged_and_foreign_lines_are_ignored() {
         // `-v` output, or a ProxyJump client logging at DEBUG, has no tag.
         let jump = "debug1: kex: algorithm: curve25519-sha256\n";
@@ -528,15 +584,6 @@ debug1: kex.c:kex_choose_conf():1164: kex: client->server cipher: aes128-ctr MAC
             parse(&both, Some(4242)).0.unwrap().algorithm,
             "mlkem768x25519-sha256"
         );
-    }
-
-    #[test]
-    fn re_key_replaces_the_record() {
-        let rekey = OPENSSH_10.replace("mlkem768x25519-sha256", "sntrup761x25519-sha512");
-        let (kex, _) = parse(&format!("{OPENSSH_10}{rekey}"), Some(4242));
-        let kex = kex.unwrap();
-        assert_eq!(kex.algorithm, "sntrup761x25519-sha512");
-        assert!(kex.complete());
     }
 
     #[test]
@@ -565,53 +612,6 @@ debug1: kex.c:kex_choose_conf():1164: kex: client->server cipher: aes128-ctr MAC
         let kept = sink.finish();
         assert_eq!(kept.len(), STDERR_LIMIT);
         assert!(kept.ends_with(b"e\n"));
-    }
-
-    #[test]
-    fn crlf_lines_from_win32_openssh_are_trimmed() {
-        let text = OPENSSH_8.replace('\n', "\r\n") + "ssh: Could not resolve hostname x\r\n";
-        let (kex, kept) = parse(&text, None);
-        let kex = kex.unwrap();
-        assert_eq!(kex.algorithm, "curve25519-sha256");
-        assert_eq!(kex.incoming.unwrap().name, "aes128-ctr");
-        assert_eq!(kept, "ssh: Could not resolve hostname x\r\n");
-    }
-
-    #[test]
-    fn legacy_unlabelled_cipher_lines_are_parsed() {
-        let text = "\
-debug1: kex.c:kex_choose_conf():800: kex: algorithm: diffie-hellman-group14-sha256\n\
-debug1: kex.c:kex_choose_conf():801: kex: host key algorithm: ssh-rsa\n\
-debug1: kex.c:kex_choose_conf():820: kex: server->client aes128-ctr hmac-sha1 none\n\
-debug1: kex.c:kex_choose_conf():820: kex: client->server aes256-gcm@openssh.com <implicit> none\n";
-        let kex = parse(text, None).0.unwrap();
-        assert_eq!(
-            kex.incoming,
-            Some(Cipher {
-                name: "aes128-ctr".into(),
-                mac: Some("hmac-sha1".into()),
-            })
-        );
-        assert_eq!(
-            kex.outgoing,
-            Some(Cipher {
-                name: "aes256-gcm@openssh.com".into(),
-                mac: None,
-            })
-        );
-        assert!(!kex.is_post_quantum());
-    }
-
-    #[test]
-    fn the_latest_negotiation_wins_over_a_jump_host_without_pid() {
-        // A jump client that inherited LogVerbose from the user's
-        // configuration on a release without pid tags negotiates first.
-        let jump = OPENSSH_8.to_owned();
-        let target = OPENSSH_8.replace("curve25519-sha256", "sntrup761x25519-sha512@openssh.com");
-        let kex = parse(&format!("{jump}{target}"), Some(99)).0.unwrap();
-        assert_eq!(kex.algorithm, "sntrup761x25519-sha512@openssh.com");
-        assert!(kex.is_post_quantum());
-        assert!(kex.complete());
     }
 
     /// OpenSSH 10.1+ `WarnWeakCrypto` block, exactly as written to stderr.

@@ -322,20 +322,15 @@ mod exec_tests {
 
     #[tokio::test]
     async fn capped_reader_drains_without_accumulating() {
-        let bytes = vec![7u8; 30_000];
-        let mut reader = &bytes[..];
-        let (kept, truncated) = read_capped(&mut reader, 100).await;
-        assert_eq!(kept.len(), 100);
-        assert!(truncated);
-    }
-
-    #[tokio::test]
-    async fn capped_reader_reports_clean_eof() {
-        let bytes = b"hello";
-        let mut reader = &bytes[..];
-        let (kept, truncated) = read_capped(&mut reader, 100).await;
-        assert_eq!(kept, b"hello");
-        assert!(!truncated);
+        let long = vec![7u8; 30_000];
+        for (bytes, kept, truncated) in
+            [(&long[..], &long[..100], true), (b"hello", b"hello", false)]
+        {
+            let mut reader = bytes;
+            let read = read_capped(&mut reader, 100).await;
+            assert_eq!(read, (kept.to_vec(), truncated));
+            assert!(reader.is_empty(), "the rest was not drained");
+        }
     }
 
     #[test]

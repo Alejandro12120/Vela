@@ -161,43 +161,30 @@ mod tests {
         4096 0 0 0 0 17 3 0 0 0 0 0";
 
     #[test]
-    fn parses_the_fields_a_sample_needs() {
-        assert_eq!(
-            parse_stat(STAT),
-            Some(Stat {
-                name: "ssh".into(),
-                ppid: 4100,
-                utime: 57,
-                stime: 23,
-                start: 987654,
-                rss_pages: 2048,
-            })
-        );
+    fn stat_lines_give_the_fields_a_sample_needs() {
+        let stat = |name: &str| Stat {
+            name: name.into(),
+            ppid: 4100,
+            utime: 57,
+            stime: 23,
+            start: 987654,
+            rss_pages: 2048,
+        };
+        let nested = STAT.replacen("(ssh)", "(a (b) c)", 1);
+        for (label, line, expected) in [
+            ("ssh", STAT, Some(stat("ssh"))),
+            ("spaces and parentheses", &nested, Some(stat("a (b) c"))),
+            ("truncated", "4242 (ssh) S 4100 1 2", None),
+            ("empty", "", None),
+        ] {
+            assert_eq!(parse_stat(line), expected, "{label}");
+        }
     }
 
     #[test]
-    fn names_may_hold_spaces_and_parentheses() {
-        let line = STAT.replacen("(ssh)", "(a (b) c)", 1);
-        let stat = parse_stat(&line).unwrap();
-        assert_eq!(stat.name, "a (b) c");
-        assert_eq!(stat.ppid, 4100);
-        assert_eq!(stat.rss_pages, 2048);
-    }
-
-    #[test]
-    fn truncated_lines_are_rejected() {
-        assert_eq!(parse_stat("4242 (ssh) S 4100 1 2"), None);
-        assert_eq!(parse_stat(""), None);
-    }
-
-    #[test]
-    fn statm_gives_resident_pages() {
+    fn statm_and_children_lists_are_parsed() {
         assert_eq!(parse_statm("3857 2627 2201 222 0 410 0\n"), Some(2627));
         assert_eq!(parse_statm("3857"), None);
-    }
-
-    #[test]
-    fn children_lists_split_on_whitespace() {
         assert_eq!(parse_children("12 345 \n").collect::<Vec<_>>(), [12, 345]);
         assert_eq!(parse_children("").count(), 0);
     }

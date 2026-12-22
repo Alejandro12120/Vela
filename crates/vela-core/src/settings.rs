@@ -328,252 +328,197 @@ mod tests {
     }
 
     #[test]
-    fn prereleases_default_to_off_and_round_trip() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(
-            dir.path().join("settings.toml"),
-            "terminal_colors = 'kitty'",
-        )
-        .unwrap();
-        let mut settings = Settings::load(dir.path()).unwrap();
-        assert!(!settings.include_prereleases);
-        for enabled in [true, false] {
-            settings.include_prereleases = enabled;
-            settings.save(dir.path()).unwrap();
-            assert_eq!(
-                Settings::load(dir.path()).unwrap().include_prereleases,
-                enabled
-            );
-        }
-    }
-
-    #[test]
-    fn editor_and_appearance_survive_separate_saves() {
+    fn every_setting_is_saved_beside_the_others_and_can_be_reset() {
         use crate::appearance::Scheme;
 
+        type Change = fn(&mut Settings);
+        let changes: [(&str, &str, Change); 14] = [
+            ("prereleases", "include_prereleases = true", |settings| {
+                settings.include_prereleases = true;
+            }),
+            (
+                "editor",
+                "editor = \"/Applications/Code.app\"",
+                |settings| {
+                    settings.editor = Some("/Applications/Code.app".into());
+                },
+            ),
+            (
+                "agent socket",
+                "agent_socket = \"/tmp/agent.sock\"",
+                |settings| settings.agent_socket = Some("/tmp/agent.sock".into()),
+            ),
+            (
+                "external terminal",
+                "external_terminal = \"ghostty\"",
+                |settings| settings.external_terminal = Some("ghostty".into()),
+            ),
+            (
+                "terminal configuration",
+                "terminal_config = \"alacritty\"",
+                |settings| settings.terminal_config = TerminalConfigSource::Alacritty,
+            ),
+            (
+                "no terminal configuration",
+                "terminal_config = \"none\"",
+                |settings| settings.terminal_config = TerminalConfigSource::None,
+            ),
+            (
+                "terminal colors",
+                "terminal_colors = \"imported\"",
+                |settings| settings.terminal_colors = TerminalColorSource::Imported,
+            ),
+            ("font size", "terminal_font_size = 20.0", |settings| {
+                settings.terminal_font_size = Some(20.);
+            }),
+            (
+                "copy on select",
+                "terminal_copy_on_select = true",
+                |settings| settings.terminal_copy_on_select = Some(true),
+            ),
+            (
+                "copy on select off",
+                "terminal_copy_on_select = false",
+                |settings| settings.terminal_copy_on_select = Some(false),
+            ),
+            ("scheme", "scheme = \"dark\"", |settings| {
+                settings.appearance.scheme = Scheme::Dark;
+            }),
+            ("light theme", "light_theme = \"oceano\"", |settings| {
+                settings.appearance.light_theme = "oceano".into();
+            }),
+            ("dark theme", "dark_theme = \"frambuesa\"", |settings| {
+                settings.appearance.dark_theme = "frambuesa".into();
+            }),
+            ("glass", "enabled = true", |settings| {
+                settings.appearance.glass.enabled = true;
+            }),
+        ];
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path();
-        fs::write(
-            dir.join("settings.toml"),
-            "editor = '/Applications/First.app'",
-        )
-        .unwrap();
-        let mut settings = Settings::load(dir).unwrap();
-        assert_eq!(settings.appearance, AppearanceSettings::default());
-        settings.appearance.scheme = Scheme::Dark;
-        settings.appearance.light_theme = "oceano".into();
-        settings.appearance.dark_theme = "bosque".into();
-        settings.appearance.glass.enabled = true;
-        settings.agent_socket = Some("/tmp/agente-global.sock".into());
-        settings.terminal_font_size = Some(13.);
-        settings.terminal_copy_on_select = Some(true);
-        settings.save(dir).unwrap();
-        let mut settings = Settings::load(dir).unwrap();
-        assert_eq!(settings.editor, Some("/Applications/First.app".into()));
-        let appearance = settings.appearance.clone();
-        assert_eq!(
-            settings.agent_socket,
-            Some(PathBuf::from("/tmp/agente-global.sock"))
-        );
-        assert_eq!(settings.terminal_font_size, Some(13.));
-        assert_eq!(settings.terminal_copy_on_select, Some(true));
-        settings.editor = Some("/Applications/Second.app".into());
-        settings.save(dir).unwrap();
-        let settings = Settings::load(dir).unwrap();
-        assert_eq!(settings.appearance, appearance);
-        assert_eq!(settings.editor, Some("/Applications/Second.app".into()));
-        assert_eq!(
-            settings.agent_socket,
-            Some(PathBuf::from("/tmp/agente-global.sock"))
-        );
-        assert_eq!(settings.terminal_font_size, Some(13.));
-        assert_eq!(settings.terminal_copy_on_select, Some(true));
-    }
-
-    #[test]
-    fn external_terminal_and_config_round_trip_with_legacy_color_alias() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("settings.toml");
-        let defaults = Settings::load(dir.path()).unwrap();
-        assert_eq!(defaults.external_terminal, None);
-        assert_eq!(defaults.terminal_config, TerminalConfigSource::Auto);
-        fs::write(
-            &file,
-            "external_terminal = 'removed'\nterminal_config = 'unknown'\nterminal_colors = 'kitty'",
-        )
-        .unwrap();
-        let mut settings = Settings::load(dir.path()).unwrap();
-        assert_eq!(settings.external_terminal.as_deref(), Some("removed"));
-        assert_eq!(settings.terminal_config, TerminalConfigSource::Auto);
-        assert_eq!(settings.terminal_colors, TerminalColorSource::Imported);
-        settings.external_terminal = Some("ghostty".into());
-        settings.terminal_config = TerminalConfigSource::Alacritty;
-        settings.save(dir.path()).unwrap();
-        assert_eq!(Settings::load(dir.path()).unwrap(), settings);
-        let text = fs::read_to_string(&file).unwrap();
-        assert!(text.contains("external_terminal = \"ghostty\""));
-        assert!(text.contains("terminal_config = \"alacritty\""));
-        assert!(text.contains("terminal_colors = \"imported\""));
-        settings.external_terminal = None;
-        settings.terminal_config = TerminalConfigSource::None;
-        settings.save(dir.path()).unwrap();
-        assert_eq!(Settings::load(dir.path()).unwrap(), settings);
-        assert!(
-            !fs::read_to_string(file)
-                .unwrap()
-                .contains("external_terminal")
-        );
-    }
-
-    #[test]
-    fn terminal_font_size_round_trips_and_defaults_to_none() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path();
-        assert!(Settings::load(path).unwrap().terminal_font_size.is_none());
-        Settings {
-            terminal_font_size: Some(20.),
-            ..Settings::default()
-        }
-        .save(path)
-        .unwrap();
-        assert_eq!(Settings::load(path).unwrap().terminal_font_size, Some(20.));
-    }
-
-    #[test]
-    fn terminal_colors_round_trip_as_lowercase() {
-        let dir = tempfile::tempdir().unwrap();
-        for (terminal_colors, value) in [
-            (TerminalColorSource::Theme, "theme"),
-            (TerminalColorSource::Imported, "imported"),
-        ] {
-            Settings {
-                terminal_colors,
-                ..Settings::default()
-            }
-            .save(dir.path())
-            .unwrap();
-            assert_eq!(
-                Settings::load(dir.path()).unwrap().terminal_colors,
-                terminal_colors
+        let file = dir.join("settings.toml");
+        let mut all = Settings::load(dir).unwrap();
+        assert_eq!(all, Settings::default());
+        for (label, line, change) in changes {
+            let mut settings = Settings::default();
+            change(&mut settings);
+            settings.save(dir).unwrap();
+            let text = fs::read_to_string(&file).unwrap();
+            assert!(text.lines().any(|found| found == line), "{label}: {text}");
+            assert!(
+                !text.lines().any(|line| line.starts_with("theme =")),
+                "{label} wrote the legacy theme key"
             );
-            let text = fs::read_to_string(dir.path().join("settings.toml")).unwrap();
-            assert!(text.contains(&format!("terminal_colors = \"{value}\"")));
-        }
-    }
+            assert_eq!(Settings::load(dir).unwrap(), settings, "{label}");
 
-    #[test]
-    fn older_settings_default_to_theme_terminal_colors() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("settings.toml"), "terminal_font_size = 14").unwrap();
-        assert_eq!(
-            Settings::load(dir.path()).unwrap().terminal_colors,
-            TerminalColorSource::Theme
-        );
-    }
+            // Saving one setting keeps what the earlier ones changed.
+            change(&mut all);
+            all.save(dir).unwrap();
+            assert_eq!(Settings::load(dir).unwrap(), all, "with {label}");
 
-    #[test]
-    fn older_builtin_theme_ids_and_new_fields_load_with_current_defaults() {
-        let dir = tempfile::tempdir().unwrap();
-        for appearance in [
-            "theme = 'vscp'",
-            "theme = 'vscp'\nlight_theme = 'vscp'",
-            "light_theme = 'vscp'\ndark_theme = 'vscp'",
-        ] {
-            fs::write(
-                dir.path().join("settings.toml"),
-                format!("obsolete_field = 7\n[appearance]\n{appearance}\nobsolete = true\n"),
-            )
-            .unwrap();
-            assert_eq!(Settings::load(dir.path()).unwrap(), Settings::default());
+            Settings::default().save(dir).unwrap();
+            assert!(
+                !fs::read_to_string(&file)
+                    .unwrap()
+                    .lines()
+                    .any(|found| found == line),
+                "{label} survived a reset"
+            );
+            assert_eq!(Settings::load(dir).unwrap(), Settings::default(), "{label}");
         }
-    }
-
-    #[test]
-    fn agent_socket_round_trips_and_defaults_to_none() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path();
-        assert!(Settings::load(path).unwrap().agent_socket.is_none());
-        Settings {
-            agent_socket: Some("/tmp/bitwarden.sock".into()),
-            ..Settings::default()
-        }
-        .save(path)
-        .unwrap();
-        assert_eq!(
-            Settings::load(path).unwrap().agent_socket,
-            Some(PathBuf::from("/tmp/bitwarden.sock"))
-        );
-        Settings::default().save(path).unwrap();
-        assert!(Settings::load(path).unwrap().agent_socket.is_none());
-    }
-
-    #[test]
-    fn saves_and_resets_editor_in_a_private_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path();
-        assert!(Settings::load(path).unwrap().editor.is_none());
-        let editor = PathBuf::from("/Applications/Visual Studio Code.app");
-        Settings {
-            editor: Some(editor.clone()),
-            ..Settings::default()
-        }
-        .save(path)
-        .unwrap();
-        assert_eq!(Settings::load(path).unwrap().editor, Some(editor));
         #[cfg(unix)]
         assert_eq!(
-            std::os::unix::fs::PermissionsExt::mode(
-                &fs::metadata(path.join("settings.toml"))
-                    .unwrap()
-                    .permissions()
-            ) & 0o777,
+            std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&file).unwrap().permissions())
+                & 0o777,
             0o600
         );
-        Settings::default().save(path).unwrap();
-        assert!(Settings::load(path).unwrap().editor.is_none());
     }
 
     #[test]
-    fn legacy_theme_selects_both_variants() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(
-            dir.path().join("settings.toml"),
-            "[appearance]\ntheme = 'oceano'\n",
-        )
-        .unwrap();
-        let settings = Settings::load(dir.path()).unwrap();
-        assert_eq!(settings.appearance.light_theme, "oceano");
-        assert_eq!(settings.appearance.dark_theme, "oceano");
-    }
-
-    #[test]
-    fn distinct_themes_round_trip_without_the_legacy_key() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut settings = Settings::default();
-        settings.appearance.light_theme = "oceano".into();
-        settings.appearance.dark_theme = "frambuesa".into();
-        settings.save(dir.path()).unwrap();
-        let stored = Settings::load(dir.path()).unwrap();
-        assert_eq!(stored.appearance, settings.appearance);
-        let text = fs::read_to_string(dir.path().join("settings.toml")).unwrap();
-        let stored: toml::Table = toml::from_str(&text).unwrap();
-        assert!(stored["appearance"].get("theme").is_none());
-    }
-
-    #[test]
-    fn missing_theme_ids_fall_back_to_vela() {
-        for (text, light, dark) in [
-            ("[appearance]\nscheme = 'light'", "vela", "vela"),
-            ("[appearance]\nlight_theme = 'oceano'", "oceano", "vela"),
+    fn older_files_and_values_load_with_the_current_defaults() {
+        type Change = fn(&mut Settings);
+        let cases: [(&str, &str, Change); 11] = [
             (
-                "[appearance]\ndark_theme = 'frambuesa'",
-                "vela",
-                "frambuesa",
+                "before terminal colors and prereleases",
+                "terminal_font_size = 14",
+                |settings| settings.terminal_font_size = Some(14.),
             ),
-        ] {
-            let settings: Settings = toml::from_str(text).unwrap();
-            assert_eq!(settings.appearance.light_theme, light);
-            assert_eq!(settings.appearance.dark_theme, dark);
+            (
+                "the kitty alias of imported colors",
+                "terminal_colors = 'kitty'",
+                |settings| settings.terminal_colors = TerminalColorSource::Imported,
+            ),
+            (
+                "an unknown terminal configuration",
+                "external_terminal = 'removed'\nterminal_config = 'unknown'",
+                |settings| settings.external_terminal = Some("removed".into()),
+            ),
+            (
+                "one legacy theme for both variants",
+                "[appearance]\ntheme = 'oceano'",
+                |settings| {
+                    settings.appearance.light_theme = "oceano".into();
+                    settings.appearance.dark_theme = "oceano".into();
+                },
+            ),
+            (
+                "no theme ids",
+                "[appearance]\nscheme = 'light'",
+                |settings| {
+                    settings.appearance.scheme = crate::appearance::Scheme::Light;
+                    settings.appearance.light_theme = "vela".into();
+                    settings.appearance.dark_theme = "vela".into();
+                },
+            ),
+            (
+                "only a light theme",
+                "[appearance]\nlight_theme = 'oceano'",
+                |settings| {
+                    settings.appearance.light_theme = "oceano".into();
+                    settings.appearance.dark_theme = "vela".into();
+                },
+            ),
+            (
+                "only a dark theme",
+                "[appearance]\ndark_theme = 'frambuesa'",
+                |settings| {
+                    settings.appearance.light_theme = "vela".into();
+                    settings.appearance.dark_theme = "frambuesa".into();
+                },
+            ),
+            (
+                "the vscp theme and obsolete fields",
+                "obsolete_field = 7\n[appearance]\ntheme = 'vscp'\nobsolete = true",
+                |_| {},
+            ),
+            (
+                "the vscp theme beside a light one",
+                "[appearance]\ntheme = 'vscp'\nlight_theme = 'vscp'",
+                |_| {},
+            ),
+            (
+                "the vscp theme in both variants",
+                "[appearance]\nlight_theme = 'vscp'\ndark_theme = 'vscp'",
+                |_| {},
+            ),
+            ("an empty file", "", |_| {}),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        for (label, text, change) in cases {
+            fs::write(dir.path().join("settings.toml"), text).unwrap();
+            let mut expected = Settings::default();
+            change(&mut expected);
+            assert_eq!(Settings::load(dir.path()).unwrap(), expected, "{label}");
         }
+    }
+
+    #[test]
+    fn a_save_does_not_replace_a_file_that_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.toml");
+        fs::write(&file, "editor = [").unwrap();
+        let error = Settings::default().save(dir.path()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "editor = [");
     }
 }

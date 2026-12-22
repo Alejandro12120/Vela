@@ -118,9 +118,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn short_paths_are_untouched() {
-        let path = Path::new("/tmp/corta");
-        assert_eq!(abbreviate_path(path, 52), "/tmp/corta");
+    fn long_paths_are_abbreviated_to_the_limit() {
+        assert_eq!(abbreviate_path(Path::new("/tmp/corta"), 52), "/tmp/corta");
+
+        let path = Path::new("/var/lib/una/carpeta/muy/larga/con/un/archivo.txt");
+        let result = abbreviate_path(path, 20);
+        assert!(result.contains('…'), "{result}");
+        assert!(result.chars().count() <= 20, "{result}");
+
+        #[cfg(unix)]
+        {
+            let home = std::env::home_dir().unwrap();
+            assert_eq!(
+                abbreviate_path(&home.join("carpeta/archivo.txt"), 52),
+                "~/carpeta/archivo.txt"
+            );
+            // The head and the file name stay.
+            let path = Path::new("/var/Library/Containers/grupo/.bitwarden-ssh-agent.sock");
+            let result = abbreviate_path(path, 52);
+            assert!(result.starts_with("/var/Library/Containers/…"), "{result}");
+            assert!(result.ends_with("/.bitwarden-ssh-agent.sock"), "{result}");
+            assert!(result.chars().count() <= 52, "{result}");
+        }
     }
 
     #[test]
@@ -186,32 +205,6 @@ mod tests {
             Some("/home/user")
         );
         assert!(is_remote_absolute(&joined));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn home_is_replaced_before_shortening() {
-        let home = std::env::home_dir().unwrap();
-        let path = home.join("carpeta/archivo.txt");
-        assert_eq!(abbreviate_path(&path, 52), "~/carpeta/archivo.txt");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn long_paths_keep_the_head_and_the_file_name() {
-        let path = Path::new("/var/Library/Containers/grupo/.bitwarden-ssh-agent.sock");
-        let result = abbreviate_path(path, 52);
-        assert!(result.starts_with("/var/Library/Containers/…"), "{result}");
-        assert!(result.ends_with("/.bitwarden-ssh-agent.sock"), "{result}");
-        assert!(result.chars().count() <= 52);
-    }
-
-    #[test]
-    fn non_home_paths_still_fit_the_limit() {
-        let path = Path::new("/var/lib/una/carpeta/muy/larga/con/un/archivo.txt");
-        let result = abbreviate_path(path, 20);
-        assert!(result.contains('…'));
-        assert!(result.chars().count() <= 20, "{result}");
     }
 
     #[cfg(windows)]

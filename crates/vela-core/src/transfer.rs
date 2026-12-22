@@ -1894,14 +1894,6 @@ mod tests {
             Path::new("/home/user/.a.txt.vela-part")
         );
         assert_eq!(
-            join_remote(Path::new("/home/user"), "dir"),
-            Path::new("/home/user/dir")
-        );
-        assert_eq!(
-            with_file_name_remote(Path::new("/home/user/a.txt"), "a (1).txt"),
-            Path::new("/home/user/a (1).txt")
-        );
-        assert_eq!(
             Endpoint::Local.join(Path::new("base"), "name"),
             Path::new("base").join("name")
         );

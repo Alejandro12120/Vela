@@ -318,7 +318,7 @@ fn suggestions(pane: &Pane, t: &Theme) -> Option<El> {
                     item
                 }),
         );
-    Some(
+    Some(motion::pop(
         panel
             .w(pane.path_width)
             .anchored(
@@ -328,7 +328,8 @@ fn suggestions(pane: &Pane, t: &Theme) -> Option<El> {
                 dropdown::GAP,
             )
             .anchored_flip(false),
-    )
+        -4.,
+    ))
 }
 
 fn path_bar(pane: &Pane, t: &Theme) -> El {
@@ -1314,7 +1315,7 @@ fn source_menu(pane: &Pane, picker: &Picker, t: &Theme) -> Option<El> {
                     })
                 }),
         );
-    Some(panel)
+    Some(motion::pop(panel, 4.))
 }
 
 fn list(pane: &Pane, columns: Columns, active: bool, still: bool, t: &Theme) -> El {

@@ -999,7 +999,7 @@ pub fn popover(ws: &Workspace, t: &Theme) -> Option<El> {
     for (i, row) in rows.into_iter().enumerate() {
         list = list.child(edit_row(ws, row, i, t));
     }
-    Some(motion::appear(
+    Some(motion::pop(
         col()
             .key("edit-popover")
             .anchored("edits", Side::Bottom, Align::End, 4.)
@@ -1017,7 +1017,7 @@ pub fn popover(ws: &Workspace, t: &Theme) -> Option<El> {
                     .py(8.),
             )
             .child(list),
-        3.,
+        -4.,
     ))
 }
 

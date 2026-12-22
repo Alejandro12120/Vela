@@ -3,7 +3,7 @@
 //! overlay. The panel rises 6 px. A dialog that takes another's place in the same
 //! overlay replaces it at once.
 
-use rune::{Color, El, Transition, Tx, col, el, row, text};
+use rune::{Color, Curve, Easing, El, Transition, Tx, col, el, row, text};
 
 use super::motion;
 use crate::{
@@ -111,7 +111,11 @@ pub fn backdrop(key: &str, panel: El, t: &Theme) -> El {
         .center()
         .fill(t.overlay)
         .transition(Transition::opacity())
-        .child(motion::arrive(panel, 6.))
+        .transition_motion(
+            Curve::tween(motion::BASE, Easing::EASE_OUT),
+            Curve::tween(motion::FAST, Easing::EASE_OUT),
+        )
+        .child(motion::lift(panel, 6., motion::BASE))
 }
 
 /// The scrolling dialog body: a 12 px gutter on the right for a 4 px indicator,

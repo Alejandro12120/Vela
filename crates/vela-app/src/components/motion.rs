@@ -60,10 +60,23 @@ pub fn rise(el: El, rise: f32, enter: f32, fall: f32, exit: f32) -> El {
         )
 }
 
+/// A menu or popover, from `rise` px towards what opened it. It is readable
+/// within a few frames, before what it covers can show through its text.
+pub fn pop(el: El, rise: f32) -> El {
+    self::rise(el, rise, FAST, rise, FAST)
+}
+
 /// Fades the element in from `rise` px below its place; it goes at once.
 pub fn enter(el: El, rise: f32, secs: f32) -> El {
     let from = Transition::offset(0., rise).combined(Transition::opacity());
     el.transition(only_in(from))
+        .transition_motion(Curve::tween(secs, OUT_QUINT), Curve::Instant)
+}
+
+/// Moves the element in from `rise` px below its place without fading it, for
+/// one whose container fades; it goes at once.
+pub fn lift(el: El, rise: f32, secs: f32) -> El {
+    el.transition(only_in(Transition::offset(0., rise)))
         .transition_motion(Curve::tween(secs, OUT_QUINT), Curve::Instant)
 }
 

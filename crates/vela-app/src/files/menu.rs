@@ -235,7 +235,7 @@ pub fn view(
     let scope = format!("{}/menu", pane.key());
     let key = pane.key();
     let _ = separator;
-    motion::appear(
+    motion::pop(
         col()
             .key(scope.clone())
             .role("menu")
@@ -302,7 +302,8 @@ pub fn view(
                     row
                 }
             })),
-        3.,
+        // From below, so that no item is under the pointer that opened it.
+        4.,
     )
 }
 

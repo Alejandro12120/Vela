@@ -912,7 +912,7 @@ pub fn row_menu(menu: &RowMenu, server: &Server, connection: Option<&Connection>
         }
     };
     let last = items.len() - 1;
-    motion::appear(
+    motion::pop(
         col()
             .key(MENU_KEY)
             .role("menu")
@@ -941,7 +941,8 @@ pub fn row_menu(menu: &RowMenu, server: &Server, connection: Option<&Connection>
             .children((0..last).map(item))
             .child(separator(t).key(format!("{MENU_KEY}/separator")).mx(4.))
             .child(item(last)),
-        3.,
+        // From below, so that no item is under the pointer that opened it.
+        4.,
     )
 }
 

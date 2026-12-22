@@ -1,0 +1,743 @@
+//! The live controls on Rune's headless runtime, ported from GPUI's
+//! `mcp_view/live.rs`, and the approval guard against the keyboard: Rune
+//! presses the focused control on Return in the whole window.
+
+use std::{
+    path::Path,
+    time::{Duration, Instant, SystemTime},
+};
+
+use rune::{Key, KeyEvent, Mods, Runtime};
+use tokio::sync::oneshot::{self, error::TryRecvError};
+use vela_mcp::{McpConfig, ServerMcpPolicy, config::ServerAvailability, executor::ApprovalPreview};
+use vela_mcp_host::{
+    broker::{Activity, Answer, Approval, Broker, Status},
+    text::Filter,
+};
+
+use super::{
+    live::{
+        ACTIVITY, ACTIVITY_DISMISS, ADD_REASON, AGENTS, APPROVAL, APPROVAL_GUARD, GRANTS, Grant,
+        KILL, NEXT, REASON, TARGET, TEMPORARY, TEMPORARY_COUNT, deny_key, filter_key, revoke_key,
+    },
+    tests::{private_dir, rect, settled},
+};
+use crate::{
+    App,
+    settings::nav,
+    sidebar,
+    tests::{frames, server},
+    workspace::Dialog,
+};
+
+type Reply = oneshot::Receiver<Answer>;
+
+fn config() -> McpConfig {
+    McpConfig {
+        enabled: true,
+        servers: [(
+            "srv".into(),
+            ServerMcpPolicy {
+                availability: ServerAvailability::ConnectedOnly,
+                profile_id: "supervised".into(),
+                ..Default::default()
+            },
+        )]
+        .into(),
+        ..Default::default()
+    }
+}
+
+/// A window with MCP on and its broker listening in `dir`.
+fn open(dir: &Path) -> (Runtime<App>, Broker) {
+    vela_mcp::config::save(dir, &config()).unwrap();
+    let rt = settled(dir, vec![server("srv", "API", false)]);
+    let broker = rt.state.ws.mcp_live.broker.clone();
+    assert_eq!(broker.state().config, config());
+    (rt, broker)
+}
+
+fn request_with(broker: &Broker, preview: ApprovalPreview) -> (u64, Reply) {
+    broker.preview_approval(Approval {
+        id: 0,
+        agent: "Test agent".into(),
+        server: "API".into(),
+        deadline: Instant::now() + Duration::from_secs(180),
+        rollback: true,
+        preview,
+    })
+}
+
+fn request(broker: &Broker, target: &str) -> (u64, Reply) {
+    request_with(
+        broker,
+        ApprovalPreview {
+            server_id: "srv".into(),
+            operation: "fs_write".into(),
+            paths: vec![target.to_owned()],
+            ..Default::default()
+        },
+    )
+}
+
+/// Shows what changed in the broker.
+fn show(rt: &mut Runtime<App>) {
+    rt.update(|_, _| {});
+    frames(rt, 4);
+}
+
+/// Lets the guard of the request on screen end.
+fn arm(rt: &mut Runtime<App>) {
+    show(rt);
+    rt.state.ws.mcp_live.expire_guard();
+    show(rt);
+}
+
+fn event(key: Key) -> KeyEvent {
+    KeyEvent {
+        key,
+        mods: Mods::NONE,
+    }
+}
+
+fn press(rt: &mut Runtime<App>, key: Key) {
+    rt.key(event(key.clone()));
+    frames(rt, 2);
+    rt.key_up(event(key));
+    frames(rt, 2);
+}
+
+fn space() -> Key {
+    Key::Text(" ".into())
+}
+
+fn focus(rt: &mut Runtime<App>, key: &str) {
+    let key = key.to_owned();
+    rt.update(move |_, tx| tx.focus(key, true));
+    frames(rt, 2);
+}
+
+#[track_caller]
+fn waiting(reply: &mut Reply) {
+    let answer = reply.try_recv();
+    assert!(matches!(answer, Err(TryRecvError::Empty)), "{answer:?}");
+}
+
+#[test]
+fn the_guard_lasts_as_long_as_in_gpui() {
+    assert_eq!(APPROVAL_GUARD, Duration::from_millis(700));
+}
+
+#[cfg(unix)]
+#[test]
+fn saves_publish_to_the_running_broker_and_closing_removes_the_socket() {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+
+    use crate::tests::settle;
+
+    let dir = private_dir();
+    let socket = dir.path().join("mcp.sock");
+    let mut rt = settled(dir.path(), vec![server("srv", "API", false)]);
+    assert!(!socket.exists());
+    rt.update(|s, tx| s.ws.save_mcp(false, tx, |saved| *saved = config()));
+    settle(&mut rt, |app| {
+        app.ws.mcp_live.broker.state().config == config()
+    });
+    let started = Instant::now();
+    while !socket.exists() {
+        assert!(started.elapsed() < Duration::from_secs(5), "no socket");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let metadata = std::fs::symlink_metadata(&socket).unwrap();
+    assert!(metadata.file_type().is_socket());
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+    rt.update(|s, tx| {
+        s.ws.save_mcp(false, tx, |config| {
+            config.share_ui_context = true;
+            config.approval_timeout_secs = 90;
+            config.rollback.retention_hours = 12;
+            config.servers.get_mut("srv").unwrap().availability = ServerAvailability::OnDemandAsk;
+        })
+    });
+    settle(&mut rt, |app| {
+        app.ws.mcp_live.broker.state().config.approval_timeout_secs == 90
+    });
+    let saved = vela_mcp::config::load(dir.path()).unwrap();
+    assert_eq!(rt.state.ws.mcp_live.broker.state().config, saved);
+    assert!(saved.share_ui_context);
+
+    rt.state.ws.stop_mcp();
+    assert!(!socket.exists());
+}
+
+/// Settings is modal: a request over it answers clicks, and the field being
+/// typed in keeps the focus.
+#[test]
+fn requests_show_over_settings_without_taking_the_focus() {
+    let dir = private_dir();
+    let (mut rt, broker) = open(dir.path());
+    press(&mut rt, Key::Command(','));
+    frames(&mut rt, 40);
+    focus(&mut rt, nav::SEARCH);
+    let (first, mut first_reply) =
+        request(&broker, &format!("/tmp/{}first", "archive/".repeat(400)));
+    let (second, mut second_reply) = request(&broker, "/tmp/second");
+    show(&mut rt);
+    assert!(rt.find(APPROVAL).is_some());
+    assert_eq!(rt.focused_key().as_deref(), Some(nav::SEARCH));
+
+    // The whole path is in a card that scrolls inside the window.
+    let (x, y) = rt.find(TARGET).unwrap();
+    rt.pointer_move(x, y);
+    frames(&mut rt, 60);
+    let card = rect(&rt, super::TIP);
+    assert!(card[2] <= 480. && card[3] == 350., "{card:?}");
+    assert!(card[0] >= 0. && card[0] + card[2] <= 1100., "{card:?}");
+    assert!(card[1] >= 0. && card[1] + card[3] <= 700., "{card:?}");
+    rt.pointer_move(1., 1.);
+    let started = Instant::now();
+    while rt.find(super::TIP).is_some() {
+        assert!(started.elapsed() < Duration::from_secs(5), "the card stays");
+        std::thread::sleep(Duration::from_millis(20));
+        frames(&mut rt, 4);
+    }
+
+    rt.click(NEXT);
+    show(&mut rt);
+    assert_eq!(rt.state.ws.mcp_live.selected(), Some(second));
+    arm(&mut rt);
+    rt.click(&Grant::Session.key(second, true));
+    assert!(matches!(second_reply.try_recv(), Ok(Answer::Session)));
+    arm(&mut rt);
+    rt.click(&Grant::Once.key(first, true));
+    assert!(matches!(first_reply.try_recv(), Ok(Answer::Once)));
+    show(&mut rt);
+    assert!(rt.find(APPROVAL).is_none());
+    assert_eq!(rt.focused_key().as_deref(), Some(nav::SEARCH));
+
+    let (denied, mut denied_reply) = request(&broker, "/tmp/deny");
+    let (saved, mut saved_reply) = request(&broker, "/tmp/save");
+    show(&mut rt);
+    rt.click(NEXT);
+    arm(&mut rt);
+    rt.click(&Grant::Save.key(saved, true));
+    assert!(matches!(saved_reply.try_recv(), Ok(Answer::Save)));
+    show(&mut rt);
+    rt.click(ADD_REASON);
+    frames(&mut rt, 2);
+    assert_eq!(rt.focused_key().as_deref(), Some(REASON));
+    press(&mut rt, Key::Text("Wait for maintenance".into()));
+    rt.click(&deny_key(denied));
+    assert!(
+        matches!(denied_reply.try_recv(), Ok(Answer::Deny(reason)) if reason == "Wait for maintenance")
+    );
+    assert!(broker.state().pending().is_empty());
+    assert!(rt.state.ws.settings_page.open);
+}
+
+#[test]
+fn escape_closes_the_reason_and_gives_the_focus_back() {
+    let dir = private_dir();
+    let (mut rt, broker) = open(dir.path());
+    focus(&mut rt, &sidebar::select_key("srv"));
+    let (_, mut reply) = request(&broker, "/tmp/deny");
+    show(&mut rt);
+    rt.click(ADD_REASON);
+    frames(&mut rt, 2);
+    assert_eq!(rt.focused_key().as_deref(), Some(REASON));
+    press(&mut rt, Key::Escape);
+    assert!(!rt.state.ws.mcp_live.denial_open());
+    // The click had moved it to the button, as in GPUI.
+    assert_eq!(rt.focused_key().as_deref(), Some(ADD_REASON));
+    assert!(rt.find(APPROVAL).is_some());
+    waiting(&mut reply);
+
+    // From elsewhere, Escape closes the reason before anything else.
+    rt.click(ADD_REASON);
+    frames(&mut rt, 2);
+    focus(&mut rt, &sidebar::select_key("srv"));
+    rt.state.ws.edits_popover = false;
+    press(&mut rt, Key::Escape);
+    assert!(!rt.state.ws.mcp_live.denial_open());
+    waiting(&mut reply);
+}
+
+#[test]
+fn the_selected_request_and_its_reason_stay_when_an_earlier_one_leaves() {
+    let dir = private_dir();
+    let (mut rt, broker) = open(dir.path());
+    let (first, _first) = request(&broker, "/tmp/a");
+    let (second, mut second_reply) = request(&broker, "/tmp/b");
+    let (third, mut third_reply) = request(&broker, "/tmp/c");
+    show(&mut rt);
+    rt.click(NEXT);
+    show(&mut rt);
+    rt.click(ADD_REASON);
+    frames(&mut rt, 2);
+    press(&mut rt, Key::Text("Wait".into()));
+
+    broker.answer(first, Answer::Deny(String::new()));
+    show(&mut rt);
+    assert_eq!(rt.state.ws.mcp_live.selected(), Some(second));
+    assert_eq!(rt.state.ws.mcp_live.reason().unwrap().text, "Wait");
+    rt.click(&deny_key(second));
+    assert!(matches!(second_reply.try_recv(), Ok(Answer::Deny(reason)) if reason == "Wait"));
+    show(&mut rt);
+    waiting(&mut third_reply);
+    assert_eq!(rt.state.ws.mcp_live.selected(), Some(third));
+    assert!(!rt.state.ws.mcp_live.denial_open());
+}
+
+#[test]
+fn grants_ignore_clicks_during_the_guard_and_deny_does_not() {
+    let dir = private_dir();
+    let (mut rt, broker) = open(dir.path());
+    let (first, mut first_reply) = request(&broker, "/tmp/first");
+    let (second, mut second_reply) = request(&broker, "/tmp/second");
+    let (third, mut third_reply) = request(&broker, "/tmp/third");
+    show(&mut rt);
+    for grant in [Grant::Once, Grant::Session, Grant::Save] {
+        assert!(rt.find(&grant.key(first, true)).is_none());
+        rt.click(&grant.key(first, false));
+    }
+    waiting(&mut first_reply);
+    arm(&mut rt);
+    rt.click(&Grant::Once.key(first, true));
+    assert!(matches!(first_reply.try_recv(), Ok(Answer::Once)));
+
+    // The next request starts guarded again, in the same place.
+    show(&mut rt);
+    rt.click(&Grant::Once.key(second, false));
+    waiting(&mut second_reply);
+    arm(&mut rt);
+    // So does the one that Next brings into view.
+    rt.click(NEXT);
+    show(&mut rt);
+    rt.click(&Grant::Once.key(third, false));
+    waiting(&mut third_reply);
+    arm(&mut rt);
+    rt.click(&Grant::Once.key(third, true));
+    assert!(matches!(third_reply.try_recv(), Ok(Answer::Once)));
+
+    show(&mut rt);
+    rt.click(&deny_key(second));
+    assert!(matches!(second_reply.try_recv(), Ok(Answer::Deny(reason)) if reason.is_empty()));
+    assert!(broker.state().pending().is_empty());
+}
+
+/// The handler itself refuses, whatever calls it.
+#[test]
+fn a_grant_checks_the_guard_and_the_request_on_screen() {
+    let dir = private_dir();
+    let (mut rt, broker) = open(dir.path());
+    let (first, mut first_reply) = request(&broker, "/tmp/first");
+    let (second, mut second_reply) = request(&broker, "/tmp/second");
+    // Before it was ever drawn.
+    rt.update(move |s, tx| s.ws.grant_approval(first, Grant::Once, tx));
+    waiting(&mut first_reply);
+    show(&mut rt);
+    rt.update(move |s, tx| s.ws.grant_approval(first, Grant::Once, tx));
+    waiting(&mut first_reply);
+    arm(&mut rt);
+    rt.update(move |s, tx| s.ws.grant_approval(second, Grant::Once, tx));
+    waiting(&mut second_reply);
+    rt.update(move |s, tx| s.ws.grant_approval(first, Grant::Once, tx));
+    assert!(matches!(first_reply.try_recv(), Ok(Answer::Once)));
+}
+
+#[test]
+fn return_and_space_approve_nothing_when_a_request_appears() {
+    let dir = private_dir();
+    let (mut rt, broker) = open(dir.path());
+    let (id, mut reply) = request(&broker, "/tmp/enter");
+    show(&mut rt);
+    for armed in [false, true] {
+        if armed {
+            arm(&mut rt);
+        }
+        // Nothing has the focus, and a request never takes it.
+        for key in [Key::Enter, space()] {
+            press(&mut rt, key.clone());
+            for _ in 0..5 {
+                rt.repeat_key(event(key.clone()));
+                frames(&mut rt, 1);
+            }
+            rt.key_up(event(key));
+            frames(&mut rt, 2);
+        }
+        waiting(&mut reply);
+        assert_eq!(rt.focused_key(), None);
+    }
+    // The guarded buttons don't take the focus either.
+    let (second, mut second_reply) = request(&broker, "/tmp/second");
+    rt.click(&deny_key(id));
+    show(&mut rt);
+    for grant in [Grant::Once, Grant::Session, Grant::Save] {
+        let key = grant.key(second, false);
+        focus(&mut rt, &key);
+        assert_ne!(rt.focused_key(), Some(key));
+        press(&mut rt, Key::Enter);
+        press(&mut rt, space());
+    }
+    waiting(&mut second_reply);
+}
+
+/// Rune hands the focus of a control that goes away to a neighbour. While a
+/// request shows, it must not reach one of its buttons.
+#[test]
+fn the_focus_of_a_control_that_goes_away_does_not_reach_a_request() {
+    let dir = private_dir();
+    let (mut rt, broker) = open(dir.path());
+    let (first, mut first_reply) = request(&broker, "/tmp/first");
+    let (_, _second) = request(&broker, "/tmp/second");
+    arm(&mut rt);
+    // Next goes when the queue has one request left.
+    focus(&mut rt, NEXT);
+    let queue = broker.state().pending();
+    broker.answer(queue[1].id, Answer::Deny(String::new()));
+    show(&mut rt);
+    assert!(rt.find(NEXT).is_none());
+    assert_eq!(rt.focused_key(), None);
+    // A control outside the request goes away.
+    rt.state.ws.config_error = None;
+    focus(&mut rt, &sidebar::select_key("srv"));
+    rt.state.ws.servers.clear();
+    show(&mut rt);
+    assert_eq!(rt.focused_key(), None);
+    for key in [Key::Enter, space()] {
+        press(&mut rt, key);
+    }
+    waiting(&mut first_reply);
+    // Nor does it leave a request that was just answered for what is behind.
+    let deny = deny_key(first);
+    focus(&mut rt, &deny);
+    press(&mut rt, Key::Enter);
+    assert!(matches!(first_reply.try_recv(), Ok(Answer::Deny(_))));
+    show(&mut rt);
+    assert!(rt.find(APPROVAL).is_none());
+    assert_eq!(rt.focused_key(), None);
+}
+
+/// Return and Space stay down while requests change under them.
+#[test]
+fn a_held_key_does_not_approve_the_request_that_replaces_another() {
+    let dir = private_dir();
+    let (mut rt, broker) = open(dir.path());
+    for key in [Key::Enter, space()] {
+        let (first, mut first_reply) = request(&broker, "/tmp/first");
+        let (second, mut second_reply) = request(&broker, "/tmp/second");
+        arm(&mut rt);
+        focus(&mut rt, &Grant::Once.key(first, true));
+        if key == Key::Enter {
+            // Return approves the first on key-down…
+            rt.key(event(key.clone()));
+            frames(&mut rt, 2);
+            assert!(matches!(first_reply.try_recv(), Ok(Answer::Once)));
+        } else {
+            // …and Space on key-up, which comes after the first has gone.
+            rt.key(event(key.clone()));
+            frames(&mut rt, 1);
+            broker.answer(first, Answer::Deny(String::new()));
+        }
+        show(&mut rt);
+        assert_eq!(rt.state.ws.mcp_live.selected(), Some(second));
+        for _ in 0..5 {
+            rt.repeat_key(event(key.clone()));
+            frames(&mut rt, 1);
+        }
+        arm(&mut rt);
+        for _ in 0..5 {
+            rt.repeat_key(event(key.clone()));
+            frames(&mut rt, 1);
+        }
+        rt.key_up(event(key.clone()));
+        frames(&mut rt, 2);
+        waiting(&mut second_reply);
+        // Nor does a fresh press: the focus left with the first request.
+        press(&mut rt, key);
+        waiting(&mut second_reply);
+        rt.click(&deny_key(second));
+        show(&mut rt);
+    }
+}
+
+#[test]
+fn a_mouse_press_does_not_reach_across_the_guard_or_another_request() {
+    let dir = private_dir();
+    let (mut rt, broker) = open(dir.path());
+    let (first, mut first_reply) = request(&broker, "/tmp/first");
+    show(&mut rt);
+    frames(&mut rt, 20);
+    // Down during the guard, up after it.
+    let (x, y) = rt.find(&Grant::Once.key(first, false)).unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    arm(&mut rt);
+    rt.pointer_up(x, y);
+    frames(&mut rt, 2);
+    waiting(&mut first_reply);
+
+    // Down on one request, up on the next, after its guard.
+    let (second, mut second_reply) = request(&broker, "/tmp/second");
+    show(&mut rt);
+    let (x, y) = rt.find(&Grant::Once.key(first, true)).unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    broker.answer(first, Answer::Deny(String::new()));
+    arm(&mut rt);
+    assert_eq!(rt.find(&Grant::Once.key(second, true)), Some((x, y)));
+    rt.pointer_up(x, y);
+    frames(&mut rt, 2);
+    waiting(&mut second_reply);
+}
+
+#[test]
+fn a_dialog_hides_the_request_and_the_guard_starts_over_after_it() {
+    let dir = private_dir();
+    let (mut rt, broker) = open(dir.path());
+    let (id, mut reply) = request(&broker, "/tmp/first");
+    arm(&mut rt);
+    assert!(rt.state.ws.mcp_live.armed(id));
+    for mcp in [false, true] {
+        if mcp {
+            rt.update(|s, tx| s.ws.open_mcp_server("srv".into(), tx));
+        } else {
+            rt.update(|s, tx| s.ws.open_dialog(Dialog::Delete("srv".into()), tx));
+        }
+        show(&mut rt);
+        assert!(rt.find(APPROVAL).is_none());
+        rt.update(move |s, tx| s.ws.grant_approval(id, Grant::Once, tx));
+        waiting(&mut reply);
+        // Closing the dialog answers nothing.
+        press(&mut rt, Key::Escape);
+        show(&mut rt);
+        assert!(!rt.state.ws.mcp.is_open() && rt.state.ws.dialog.is_none());
+        assert!(rt.find(&Grant::Once.key(id, false)).is_some());
+        waiting(&mut reply);
+        arm(&mut rt);
+    }
+}
+
+/// Requests that end without an answer (a timeout, an agent that leaves or
+/// the MCP switch) leave the screen; none of it allows them.
+#[test]
+fn requests_that_end_by_themselves_leave_the_screen() {
+    let dir = private_dir();
+    let (mut rt, broker) = open(dir.path());
+    let (first, mut first_reply) = request(&broker, "/tmp/first");
+    let (second, mut second_reply) = request(&broker, "/tmp/second");
+    arm(&mut rt);
+    let key = Grant::Once.key(first, true);
+    focus(&mut rt, &key);
+    broker.kill();
+    show(&mut rt);
+    assert!(rt.find(APPROVAL).is_none());
+    press(&mut rt, Key::Enter);
+    rt.update(move |s, tx| {
+        for id in [first, second] {
+            s.ws.grant_approval(id, Grant::Once, tx);
+        }
+    });
+    for reply in [&mut first_reply, &mut second_reply] {
+        assert!(matches!(reply.try_recv(), Err(TryRecvError::Closed)));
+    }
+
+    let (_, mut reply) = request(&broker, "/tmp/third");
+    show(&mut rt);
+    assert!(rt.find(APPROVAL).is_some());
+    let mut off = config();
+    off.enabled = false;
+    broker.configure(off);
+    show(&mut rt);
+    assert!(rt.find(APPROVAL).is_none());
+    assert!(!matches!(
+        reply.try_recv(),
+        Ok(Answer::Once | Answer::Session | Answer::Save)
+    ));
+}
+
+#[test]
+fn return_outside_the_reason_does_nothing_and_inside_it_denies() {
+    let dir = private_dir();
+    let (mut rt, broker) = open(dir.path());
+    let (_, mut reply) = request(&broker, "/tmp/enter");
+    arm(&mut rt);
+    press(&mut rt, Key::Enter);
+    waiting(&mut reply);
+    rt.click(ADD_REASON);
+    frames(&mut rt, 2);
+    press(&mut rt, Key::Text("Not now".into()));
+    press(&mut rt, Key::Enter);
+    assert!(matches!(reply.try_recv(), Ok(Answer::Deny(reason)) if reason == "Not now"));
+}
+
+/// The complete command wraps inside the box, however long a word is.
+#[test]
+fn a_command_shows_whole() {
+    let dir = private_dir();
+    let (mut rt, broker) = open(dir.path());
+    let command = format!("echo {} && sudo rm -r /srv/last", "x".repeat(3000));
+    let (id, _reply) = request_with(
+        &broker,
+        ApprovalPreview {
+            server_id: "srv".into(),
+            operation: "exec_command".into(),
+            command: Some(command.clone()),
+            warnings: (0..12).map(|index| format!("Warning {index}")).collect(),
+            ..Default::default()
+        },
+    );
+    show(&mut rt);
+    let code = rect(&rt, &format!("{}/{id}", super::live::CODE));
+    let line = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.text.as_deref() == Some(command.as_str()))
+        .expect("the whole command");
+    assert!(line.rect[0] >= code[0] && line.rect[0] + line.rect[2] <= code[0] + code[2]);
+    assert!(line.rect[3] > 144. && code[3] <= 144., "it scrolls");
+    assert!(!line.text_cut);
+    // Every warning, as well.
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("Warning 11"))
+    );
+}
+
+#[test]
+fn deny_sits_apart_and_the_grants_stay_together_when_they_wrap() {
+    let dir = private_dir();
+    let (mut rt, broker) = open(dir.path());
+    let (id, _reply) = request(&broker, "/tmp/layout");
+    show(&mut rt);
+    frames(&mut rt, 20);
+    let grants = |rt: &Runtime<App>| {
+        [Grant::Save, Grant::Session, Grant::Once].map(|grant| rect(rt, &grant.key(id, false)))
+    };
+    let (deny, panel) = (rect(&rt, &deny_key(id)), rect(&rt, APPROVAL));
+    let [save, session, once] = grants(&rt);
+    assert_eq!((deny[3], once[3]), (28., 28.));
+    assert!(save[0] - (deny[0] + deny[2]) >= 12., "{deny:?} {save:?}");
+    assert_eq!(deny[1], save[1]);
+    assert!(save[0] + save[2] + 6. <= session[0] + 0.5);
+    assert!(session[0] + session[2] + 6. <= once[0] + 0.5);
+    assert!(once[0] + once[2] <= panel[0] + panel[2]);
+
+    rt.set_viewport((420., 700.), 1.);
+    show(&mut rt);
+    frames(&mut rt, 20);
+    let (deny, panel, group) = (
+        rect(&rt, &deny_key(id)),
+        rect(&rt, APPROVAL),
+        rect(&rt, GRANTS),
+    );
+    let [save, _, once] = grants(&rt);
+    let right = panel[0] + panel[2];
+    assert!(save[1] >= deny[1] + deny[3], "{deny:?} {save:?}");
+    assert!(once[0] + once[2] <= right && right - (once[0] + once[2]) < 16.);
+    assert!(group[0] >= panel[0]);
+}
+
+#[test]
+fn the_activity_popover_filters_and_revokes_and_disconnects() {
+    let dir = private_dir();
+    let (mut rt, broker) = open(dir.path());
+    let (_, mut pending) = request(&broker, "/tmp/kill");
+    broker.record(Activity {
+        id: 23,
+        time: SystemTime::now(),
+        agent: "Test agent".into(),
+        server: "API".into(),
+        server_id: Some("srv".into()),
+        identity: None,
+        operation: "fs_patch".into(),
+        target: "/tmp/file".into(),
+        status: Status::Blocked,
+        detail: "Some edits haven’t been uploaded.".into(),
+        backup_id: None,
+        restoring: false,
+    });
+    show(&mut rt);
+    rt.click(AGENTS);
+    show(&mut rt);
+    assert!(rt.find(ACTIVITY).is_some());
+    let row = super::live::activity_key(23);
+    assert!(rt.find(&row).is_some());
+    rt.click(filter_key(Filter::Approved));
+    show(&mut rt);
+    assert!(rt.find(&row).is_none());
+    rt.click(filter_key(Filter::Blocked));
+    show(&mut rt);
+    assert!(rt.find(&row).is_some());
+    assert!(broker.state().conflict.is_some());
+    assert!(rt.find(super::live::CONFLICT).is_some());
+
+    assert!(rt.find(TEMPORARY).is_none());
+    assert!(rt.find(TEMPORARY_COUNT).is_none());
+    let grant = |action: &str, scope: serde_json::Value, minutes: u64| {
+        broker.state().jit.grant_scoped_allow(
+            "srv",
+            action,
+            format!("exact:{scope}"),
+            SystemTime::now() + Duration::from_secs(minutes * 60),
+        )
+    };
+    let write = grant(
+        "fs_write",
+        serde_json::json!([["/srv/api/a.toml"], null, null]),
+        14,
+    );
+    let command = grant(
+        "exec_command",
+        serde_json::json!([["/srv"], "systemctl reload nginx", null]),
+        5,
+    );
+    show(&mut rt);
+    assert!(rt.find(TEMPORARY).is_some());
+    assert!(rt.find(TEMPORARY_COUNT).is_some());
+    rt.click(&revoke_key(command));
+    let active: Vec<_> = broker
+        .state()
+        .jit
+        .active(SystemTime::now())
+        .iter()
+        .map(|grant| grant.id)
+        .collect();
+    assert_eq!(active, [write]);
+    show(&mut rt);
+    rt.click(&revoke_key(write));
+    show(&mut rt);
+    assert_eq!(broker.state().jit.active_count(SystemTime::now()), 0);
+    assert!(rt.find(TEMPORARY).is_none());
+    assert!(rt.find(TEMPORARY_COUNT).is_none());
+
+    grant(
+        "fs_write",
+        serde_json::json!([["/srv/api/b.toml"], null, null]),
+        14,
+    );
+    show(&mut rt);
+    rt.click(KILL);
+    assert!(matches!(pending.try_recv(), Err(TryRecvError::Closed)));
+    assert_eq!(broker.state().jit.active_count(SystemTime::now()), 0);
+    assert!(
+        broker
+            .state()
+            .history
+            .iter()
+            .any(|row| row.operation == "Disconnect Agents")
+    );
+
+    // Escape or a click outside closes it.
+    press(&mut rt, Key::Escape);
+    assert!(rt.find(ACTIVITY).is_none());
+    rt.click(AGENTS);
+    show(&mut rt);
+    assert!(rt.find(ACTIVITY_DISMISS).is_some());
+    rt.pointer_move(20., 500.);
+    rt.pointer_down(20., 500.);
+    rt.pointer_up(20., 500.);
+    show(&mut rt);
+    assert!(rt.find(ACTIVITY).is_none());
+}

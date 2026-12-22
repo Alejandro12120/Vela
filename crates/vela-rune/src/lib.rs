@@ -12,6 +12,7 @@ pub mod fonts;
 pub mod form;
 pub mod icons;
 pub mod keys;
+pub mod mcp;
 pub mod security;
 pub mod server_icons;
 pub mod settings;
@@ -144,7 +145,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     root = root
         .children(settings::view(ws, &t))
-        .children(dialogs::view(ws, &t));
+        // Above Settings, so requests can be answered there too.
+        .children(mcp::live::view(ws, &t, cx))
+        .children(dialogs::view(ws, &t))
+        .children(mcp::view(ws, &t));
     if let Some(menu) = &ws.row_menu
         && let Some(server) = ws.servers.iter().find(|server| server.id == menu.id)
     {
@@ -152,10 +156,11 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             menu,
             server,
             ws.connections.get(&menu.id),
+            ws.mcp_header_status(&menu.id).is_visible(),
             &t,
         ));
     }
-    root
+    root.children(mcp::menu(ws, &t)).children(mcp::tip(ws, &t))
 }
 
 fn setup(s: &mut App, waker: Waker) {
@@ -260,7 +265,7 @@ fn trace_key(s: &mut App, event: &KeyEvent, _: &mut Tx) -> bool {
 /// +2 switch views, +S toggles the sidebar, +, opens Settings and Escape
 /// ends a drag or closes the row menu.
 fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.ws.dialog.is_some() {
+    if s.ws.dialog.is_some() || s.ws.mcp.is_open() {
         return false;
     }
     match &event.key {
@@ -301,8 +306,17 @@ pub fn run() {
         .with_state(app)
         .on_ime(on_ime)
         .on_key_capture(trace_key)
-        .on_close(|s: &mut App, _: &mut Tx| s.ws.files_quit())
+        .on_close(|s: &mut App, _: &mut Tx| {
+            s.ws.stop_mcp();
+            s.ws.files_quit();
+        })
         .on_clipboard_change(|s: &mut App, tx: &mut Tx| s.ws.clipboard_changed(tx))
+        .on_focus(|s: &mut App, focused, _: &mut Tx| {
+            s.ws.window_active = focused;
+            if files::native_drag::NATIVE_DRAG && !focused {
+                s.ws.files_blurred();
+            }
+        })
         .app_id("vela")
         .transparent(transparent)
         .on_frame_presented(move |_| {
@@ -314,13 +328,6 @@ pub fn run() {
                 );
             }
         });
-    if files::native_drag::NATIVE_DRAG {
-        window = window.on_focus(|s: &mut App, focused, _: &mut Tx| {
-            if !focused {
-                s.ws.files_blurred();
-            }
-        });
-    }
     if cfg!(target_os = "linux") {
         window = window.wheel_line(WHEEL_NOTCH);
     }

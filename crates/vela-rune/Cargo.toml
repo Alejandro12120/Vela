@@ -19,6 +19,10 @@ path = "src/main.rs"
 rune = { git = "https://github.com/anomalyco/rune", rev = "0951b59a20b3854b6524756eb75f7ff0229d651c" }
 vela-core = { path = "../vela-core" }
 vela-terminal = { path = "../vela-terminal" }
+# The MCP server, its CLI, and the broker and models both apps share.
+vela-mcp = { path = "../vela-mcp" }
+vela-mcp-host = { path = "../vela-mcp-host" }
+tokio = { version = "=1.54.1", features = ["rt", "sync", "time", "macros"] }
 # The terminal grid and launching, at the versions vela-app pins.
 alacritty_terminal = { version = "=0.26.0", default-features = false }
 async-process = "=2.5.0"
@@ -31,8 +35,10 @@ tempfile = "=3.27.0"
 # (`Runtime::focused_key`).
 rune-runtime = { git = "https://github.com/anomalyco/rune", rev = "0951b59a20b3854b6524756eb75f7ff0229d651c", features = ["test-helpers"] }
 vela-core = { path = "../vela-core", features = ["dev"] }
+vela-mcp-host = { path = "../vela-mcp-host", features = ["test-support"] }
+serde_json = "=1.0.154"
 # Drives the socket-pair SFTP session of the tests, as in vela-app.
 tokio = { version = "=1.54.1", features = ["rt", "net"] }
 
 [features]
-dev = ["vela-core/dev"]
+dev = ["vela-core/dev", "vela-mcp/dev", "vela-mcp-host/dev"]

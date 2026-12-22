@@ -700,11 +700,22 @@ pub fn view(dialog: &PermissionsDialog, server: &str, t: &Theme) -> El {
     body = body.child(advanced_section(dialog, server, t));
     let escape = server.to_owned();
     let confirm = server.to_owned();
+    let scrolled = server.to_owned();
     modal::overlay(
         "permissions-dialog",
         "Permissions",
         None,
-        scroll_body(dialog, server, body, t),
+        modal::scroll_body(
+            "permissions-scroll",
+            body,
+            dialog.scroll,
+            t,
+            move |s: &mut App, scroll| {
+                if let Some(dialog) = dialog_mut(s, &scrolled) {
+                    dialog.scroll = scroll;
+                }
+            },
+        ),
         footer(dialog, server, t),
         t,
         true,
@@ -717,59 +728,6 @@ pub fn view(dialog: &PermissionsDialog, server: &str, t: &Theme) -> El {
         }
         false
     })
-}
-
-/// GPUI's scrolling dialog body: a 12 px gutter on the right for a 4 px
-/// indicator, which shows while the body overflows, with 12 px fades over the
-/// edges that hide content, and 16 px under the last section.
-fn scroll_body(dialog: &PermissionsDialog, server: &str, body: El, t: &Theme) -> El {
-    let server = server.to_owned();
-    let scroller = col()
-        .key("permissions-scroll")
-        .shrink()
-        .min_h(0.)
-        .pr(12.)
-        .scroll(rune::ScrollSpec::default())
-        .on_scroll_offset_state(move |s: &mut App, pos: rune::ScrollPos, _: &mut Tx| {
-            if let Some(dialog) = dialog_mut(s, &server) {
-                dialog.scroll = [pos.offset[1], pos.max[1], pos.viewport[1]];
-            }
-        })
-        .child(col().w_full().pb(16.).child(body));
-    let mut region = col().w_full().shrink().min_h(0.).child(scroller);
-    let [offset, overflow, height] = dialog.scroll;
-    if overflow > 0. && height > 0. {
-        let offset = offset.clamp(0., overflow);
-        let clear = Theme::fade(t.raised, 0.);
-        let fade = 12f32.min(height / 2.);
-        // The fades go first so the bar draws over them, as GPUI leaves the
-        // bar out of its fades.
-        let mut indicator = el()
-            .absolute(0., 0.)
-            .w_full()
-            .h_full()
-            .inert()
-            .a11y_hidden();
-        if offset > 0. {
-            indicator = indicator.child(
-                el().absolute(0., 0.)
-                    .w_full()
-                    .h(fade)
-                    .gradient(t.raised, clear),
-            );
-        }
-        if offset < overflow {
-            indicator = indicator.child(
-                el().absolute(0., height - fade)
-                    .w_full()
-                    .h(fade)
-                    .gradient(clear, t.raised),
-            );
-        }
-        indicator = indicator.children(modal::scroll_bar(dialog.scroll, t));
-        region = region.child(indicator);
-    }
-    region
 }
 
 /// A 16 px box: an accent fill with a check or a dash, or an empty outline.

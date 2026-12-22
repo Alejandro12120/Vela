@@ -128,6 +128,19 @@ pub fn settings_search() -> Option<String> {
     value("VELA_DEV_SETTINGS_SEARCH")
 }
 
+/// `VELA_DEV_MCP_VIEW=harnesses|server:<display name>|profile:<id>`.
+pub fn mcp_view() -> Option<String> {
+    value("VELA_DEV_MCP_VIEW")
+}
+
+pub fn mcp_advanced() -> bool {
+    value("VELA_DEV_MCP_ADVANCED").as_deref() == Some("1")
+}
+
+pub fn mcp_diff() -> Option<String> {
+    value("VELA_DEV_MCP_DIFF")
+}
+
 pub fn agent_edit() -> bool {
     value("VELA_DEV_AGENT_EDIT").as_deref() == Some("1")
 }

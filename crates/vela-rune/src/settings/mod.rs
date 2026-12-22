@@ -200,7 +200,7 @@ impl Workspace {
 
     /// Cmd/Ctrl+, and the sidebar's gear: opens Settings, or closes it.
     pub fn open_settings(&mut self, tx: &mut Tx) {
-        if self.dir.is_none() || self.dialog.is_some() || self.quitting {
+        if self.dir.is_none() || self.dialog.is_some() || self.mcp.is_open() || self.quitting {
             return;
         }
         if self.settings_page.open {
@@ -220,6 +220,8 @@ impl Workspace {
         self.scan_edit_copies();
         self.scan_editors();
         self.resolve_terminal_family();
+        self.scan_mcp_harnesses();
+        self.load_mcp();
         self.sync_statistics();
     }
 
@@ -229,6 +231,8 @@ impl Workspace {
         let page = &mut self.settings_page;
         page.open = false;
         page.menu = None;
+        self.mcp.select = None;
+        let page = &mut self.settings_page;
         page.editor_menu_pending = false;
         page.agent_input = None;
         page.focused = None;
@@ -246,6 +250,7 @@ impl Workspace {
         page.editor_menu_pending = false;
         // The menu belongs to the page that just went away.
         page.menu = None;
+        self.mcp.select = None;
         page.scroll = [0.; 3];
         tx.scroll_to_instant(SCROLL, 0., 0.);
         self.sync_statistics();
@@ -255,6 +260,9 @@ impl Workspace {
     /// modals of their own and answer Escape before this. Escape clears the
     /// search before Settings closes; a click on the backdrop does not.
     pub fn dismiss_settings_layer(&mut self, escape: bool, tx: &mut Tx) {
+        if escape && self.close_mcp_denial(tx) {
+            return;
+        }
         if self.close_theme_editor(tx) {
             return;
         }
@@ -840,7 +848,7 @@ fn content(ws: &Workspace, layout: Layout, t: &Theme) -> El {
         Section::Editor => pages::editor(ws, t),
         Section::Terminal => pages::terminal(ws, t),
         Section::Updates => pages::updates(ws, t),
-        Section::Mcp => pages::mcp(t),
+        Section::Mcp => crate::mcp::settings::page(ws, t),
         Section::Statistics => statistics::view(ws, t),
     }
     .key(format!("settings/page/{}", page.switches));

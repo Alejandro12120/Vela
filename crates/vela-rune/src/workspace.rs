@@ -140,6 +140,7 @@ pub enum Event {
     Settings(crate::settings::Event),
     /// A terminal's PTY redrew or its session changed.
     Terminal,
+    Mcp(Box<crate::mcp::Event>),
     ExternalTerminals(Vec<crate::external_terminal::Installed>),
     /// The imported terminal configuration, read for this generation.
     TerminalConfig(u64, Box<vela_terminal::imported::ImportedConfig>),
@@ -212,6 +213,10 @@ pub struct Workspace {
     pub left_menu: Option<String>,
     pub finder: crate::files::finder::SharedFinder,
     pub edits: crate::files::edits::Edits,
+    pub mcp: crate::mcp::McpView,
+    pub mcp_live: crate::mcp::live::Live,
+    /// The window has the system's focus.
+    pub window_active: bool,
 }
 
 /// The socket used when a server does not set its own: the global setting
@@ -361,6 +366,9 @@ impl Workspace {
             edits,
             terminals_shared,
             scratch: TextEdit::default(),
+            mcp: Default::default(),
+            mcp_live: Default::default(),
+            window_active: true,
         }
     }
 
@@ -409,6 +417,7 @@ impl Workspace {
         }
         changed |= self.poll_terminals(tx);
         changed |= self.poll_files(tx);
+        changed |= self.poll_mcp(tx);
         // Timers (the cancel delay, the agent unlock hint) only need a redraw.
         changed |= self.pending_timer();
         changed
@@ -549,6 +558,7 @@ impl Workspace {
             Event::Relaunch(target) => self.relaunch(&target, tx),
             Event::Settings(event) => self.settings_event(event, tx),
             Event::Terminal => {}
+            Event::Mcp(event) => self.mcp_event(*event, tx),
             Event::ExternalTerminals(installed) => {
                 self.terminals_shared.external.installed = installed;
                 self.refresh_terminal_menu();
@@ -609,7 +619,7 @@ impl Workspace {
         self.apply_dev_hooks(tx);
     }
 
-    fn find(&self, name: &str) -> Option<String> {
+    pub(crate) fn find(&self, name: &str) -> Option<String> {
         self.servers
             .iter()
             .find(|server| server.display_name() == name)
@@ -718,6 +728,8 @@ impl Workspace {
             self.show_next_prompt(tx);
         }
         self.dev_open_settings(tx);
+        self.load_mcp();
+        self.dev_open_mcp(tx);
     }
 
     pub fn spec_for(&self, server: &Server) -> ConnectionSpec {
@@ -1004,6 +1016,7 @@ impl Workspace {
             }
             RowAction::Pin => self.toggle_pin(&id),
             RowAction::Edit => self.open_form(Some(&id), tx),
+            RowAction::Mcp => self.open_mcp_server(id, tx),
             RowAction::Duplicate => self.open_duplicate_form(&id, tx),
             RowAction::Delete => self.open_delete(id, tx),
         }
@@ -1246,8 +1259,8 @@ impl Workspace {
         self.show_next_prompt(tx);
     }
 
-    fn show_next_prompt(&mut self, tx: &mut Tx) {
-        if self.dialog.is_some() {
+    pub(crate) fn show_next_prompt(&mut self, tx: &mut Tx) {
+        if self.dialog.is_some() || self.mcp.is_open() {
             return;
         }
         while let Some(request) = self.prompts.pop_front() {
@@ -1587,8 +1600,10 @@ impl Workspace {
         self.dialog = None;
         self.prompts.clear();
         self.connections.clear();
+        let mcp = self.mcp_live.stop();
         let client = self.client.clone();
         self.inbox.spawn("shutdown", move || {
+            let _ = mcp.recv();
             if let Some(client) = client {
                 block_on(client.shutdown());
             }
@@ -1607,9 +1622,12 @@ impl Workspace {
 
     // ----- Keys -----
 
-    /// Escape outside dialogs: ends a drag, then closes the row menu and the
-    /// Edits popover.
+    /// Escape outside dialogs: closes the denial reason, ends a drag, then
+    /// closes the row menu and the Edits and Agents popovers.
     pub fn escape(&mut self, tx: &mut Tx) -> bool {
+        if self.close_mcp_denial(tx) {
+            return true;
+        }
         if self.reorder.is_some() {
             self.finish_reorder(false);
             return true;
@@ -1618,10 +1636,7 @@ impl Workspace {
             self.dismiss_row_menu(tx);
             return true;
         }
-        if self.edits_popover {
-            self.edits_popover = false;
-            return true;
-        }
-        false
+        let edits = std::mem::take(&mut self.edits_popover);
+        self.dismiss_mcp_activity() || edits
     }
 }

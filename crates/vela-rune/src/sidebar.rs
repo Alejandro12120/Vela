@@ -246,6 +246,7 @@ pub enum RowAction {
     Session,
     Pin,
     Edit,
+    Mcp,
     Duplicate,
     Delete,
 }
@@ -788,13 +789,20 @@ fn row_drag(id: String) -> impl Fn(&mut App, &mut Drag, &mut Tx) + 'static {
 }
 
 /// The floating menu opened by right-clicking a server row.
-pub fn row_menu(menu: &RowMenu, server: &Server, connection: Option<&Connection>, t: &Theme) -> El {
+/// The menu of a server's row. MCP access is on it while MCP is on.
+pub fn row_menu(
+    menu: &RowMenu,
+    server: &Server,
+    connection: Option<&Connection>,
+    mcp: bool,
+    t: &Theme,
+) -> El {
     let connected = matches!(connection, Some(Connection::Connected { .. }));
     let working = matches!(
         connection,
         Some(Connection::Connecting { .. } | Connection::Disconnecting)
     );
-    let items: [(RowAction, IconName, &'static str, bool, bool); 5] = [
+    let mut items: Vec<(RowAction, IconName, &'static str, bool, bool)> = vec![
         (
             RowAction::Session,
             if connected {
@@ -818,6 +826,7 @@ pub fn row_menu(menu: &RowMenu, server: &Server, connection: Option<&Connection>
             false,
         ),
         (RowAction::Edit, IconName::Pencil, "Edit…", !working, false),
+        (RowAction::Mcp, IconName::Shield, "MCP Access…", true, false),
         (
             RowAction::Duplicate,
             IconName::Copy,
@@ -833,6 +842,7 @@ pub fn row_menu(menu: &RowMenu, server: &Server, connection: Option<&Connection>
             true,
         ),
     ];
+    items.retain(|(action, ..)| mcp || !matches!(action, RowAction::Mcp));
     let item = |index: usize| {
         let (action, name, label, enabled, danger) = items[index];
         let item = menu_item(

@@ -966,16 +966,3 @@ pub fn updates(ws: &Workspace, t: &Theme) -> El {
         t,
     ))
 }
-
-/// The page keeps its place in the nav until phase F5 ports its contents.
-pub fn mcp(t: &Theme) -> El {
-    section().child(group(
-        vec![row_with(
-            "MCP",
-            Some("Not available in this preview of the new interface yet."),
-            el(),
-            t,
-        )],
-        t,
-    ))
-}

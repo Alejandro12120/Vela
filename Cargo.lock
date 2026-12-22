@@ -7026,9 +7026,12 @@ dependencies = [
  "libc",
  "rune",
  "rune-runtime",
+ "serde_json",
  "tempfile",
  "tokio",
  "vela-core",
+ "vela-mcp",
+ "vela-mcp-host",
  "vela-terminal",
 ]
 

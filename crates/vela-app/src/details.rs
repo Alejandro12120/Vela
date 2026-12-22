@@ -201,6 +201,7 @@ fn mcp_actions(
     (agents.is_some() || access.is_some()).then(|| {
         row()
             .key("mcp-actions")
+            .child_exit(Transition::none())
             .items_center()
             .gap(4.)
             .children(agents)
@@ -227,6 +228,7 @@ fn action(id: &str, label: &'static str, t: &Theme) -> El {
 
 fn spinner_row(key: &'static str, label: &str, t: &Theme) -> El {
     row()
+        .key(format!("{key}/row"))
         .items_center()
         .gap(8.)
         .child(motion::spin(icon(IconName::Spinner).color(t.secondary_text)).key(key))
@@ -274,6 +276,7 @@ fn error_banner(ws: &Workspace, id: &str, error: &Error, t: &Theme) -> El {
     let (message, extra, changed, can_edit) = error_message(error);
     let mut banner = col()
         .key("error-banner")
+        .child_exit(Transition::none())
         .w_full()
         .padding(12.)
         .radius(8.)
@@ -281,6 +284,7 @@ fn error_banner(ws: &Workspace, id: &str, error: &Error, t: &Theme) -> El {
         .gap(8.)
         .child(
             row()
+                .key("error-message")
                 .items_start()
                 .gap(8.)
                 .child(sized(IconName::Error, 15.).color(t.danger).mt(1.5))
@@ -305,7 +309,7 @@ fn error_banner(ws: &Workspace, id: &str, error: &Error, t: &Theme) -> El {
             "Show SSH Details"
         };
         banner = banner.child(
-            row()
+            arriving(ws, row())
                 .key("stderr")
                 .role("button")
                 .label(label)
@@ -334,13 +338,19 @@ fn error_banner(ws: &Workspace, id: &str, error: &Error, t: &Theme) -> El {
                 .on_press(|s: &mut App| s.ws.show_stderr = !s.ws.show_stderr),
         );
         if show {
-            banner = banner.child(technical_text(stderr, t));
+            banner = banner.child(arriving(ws, technical_text(stderr, t)).key("stderr-details"));
         }
     }
-    let mut actions = row().items_center().gap(8.).child(action(id, "Retry", t));
+    let mut actions = row()
+        .key("error-actions")
+        .child_exit(Transition::none())
+        .items_center()
+        .gap(8.)
+        .child(action(id, "Retry", t));
     if can_edit {
         let edit_id = id.to_owned();
-        actions = actions.child(
+        actions = actions.child(arriving(
+            ws,
             icon_text_button(
                 "edit-server",
                 IconName::Pencil,
@@ -350,9 +360,10 @@ fn error_banner(ws: &Workspace, id: &str, error: &Error, t: &Theme) -> El {
                 t,
             )
             .on_press(move |s: &mut App, tx: &mut Tx| s.ws.open_form(Some(&edit_id), tx)),
-        );
+        ));
     }
     col()
+        .key("error")
         .w_full()
         .gap(12.)
         .items_start()
@@ -373,30 +384,59 @@ pub fn background(ws: &Workspace, t: &Theme) -> Color {
     }
 }
 
+/// The page of the selected server. The connected page and the one before
+/// connecting have a key each, so a change between them drops the old page at
+/// once. The new one fades in over the panel or, on glass, is whole from the
+/// first frame, for the reasons given in [`body`].
 pub fn view(ws: &Workspace, t: &Theme, cx: &mut Cx<App>) -> El {
-    if let Some(server) = ws.selected_server()
-        && let Some(Connection::Connected { .. }) = ws.connections.get(&server.id)
-    {
-        return connected(ws, server, t, cx);
+    let (key, page) = match ws.selected_server() {
+        Some(server)
+            if matches!(
+                ws.connections.get(&server.id),
+                Some(Connection::Connected { .. })
+            ) =>
+        {
+            ("page/session", connected(ws, server, t, cx))
+        }
+        _ => ("page/details", unconnected(ws, t)),
+    };
+    let mut main = el().key("main").grow(1.).shrink().min_w(0.).h_full();
+    if !t.glassy {
+        main = main.fill(t.panel);
     }
-    let mut panel = col()
-        .key("main")
-        .grow(1.)
-        .shrink()
-        .min_w(0.)
-        .h_full()
-        .padding(24.)
-        .fill(if t.glassy {
-            t.chrome(t.background)
-        } else {
-            t.panel
-        });
+    main.child(motion::replace(
+        key,
+        page.w_full().h_full(),
+        ws.environment.get().reduced_motion || t.glassy,
+    ))
+}
+
+/// The server before connecting, or the hint while none is selected. Its parts
+/// have keys and go at once, so one that comes or goes above another never
+/// leaves a fading copy where the other now is.
+/// A part of the page before connecting. It fades in, except under Reduce
+/// Motion, where Rune would still fade it.
+fn arriving(ws: &Workspace, el: El) -> El {
+    if ws.environment.get().reduced_motion {
+        motion::fade_in(el, 0., true)
+    } else {
+        el
+    }
+}
+
+fn unconnected(ws: &Workspace, t: &Theme) -> El {
+    let part = |el| arriving(ws, el);
+    let mut panel = col().padding(24.).child_exit(Transition::none());
+    if t.glassy {
+        panel = panel.fill(t.chrome(t.background));
+    }
     if !ws.sidebar_visible {
         panel = panel.child(sidebar_button(ws, t));
     }
     if let Some(error) = ws.config_error {
         panel = panel.child(
             text(error)
+                .key("config-error")
                 .font(type_::BODY)
                 .color(t.danger)
                 .wrap()
@@ -415,17 +455,19 @@ pub fn view(ws: &Workspace, t: &Theme, cx: &mut Cx<App>) -> El {
             "Connect to a server to get started"
         };
         if ws.config_error.is_none() {
-            panel = panel.child(
-                el().grow(1.)
+            panel = panel.child(part(
+                el().key("details-hint")
+                    .grow(1.)
                     .w_full()
                     .center()
                     .child(text(hint).font(type_::BODY).color(t.secondary_text)),
-            );
+            ));
         }
         return panel;
     };
     let id = &server.id;
     let header = row()
+        .key("details-header")
         .w_full()
         .items_start()
         .justify_between()
@@ -452,18 +494,20 @@ pub fn view(ws: &Workspace, t: &Theme, cx: &mut Cx<App>) -> El {
             row()
                 .items_center()
                 .gap(12.)
+                .child_exit(Transition::none())
                 .children(mcp_actions(ws, id, agents, MCP_LABEL_MAX, t))
                 .child(edits_button(ws, t)),
         );
     let mut details = col()
         .key("details")
+        .child_exit(Transition::none())
         .w_full()
         .mt(8.)
         .gap(12.)
         .items_start()
         .child(header);
     if let Some(warning) = ws.warnings.get(id) {
-        details = details.child(motion::appear(
+        details = details.child(part(motion::appear(
             text(warning.clone())
                 .key("ssh-warning")
                 .font(type_::BODY)
@@ -474,14 +518,15 @@ pub fn view(ws: &Workspace, t: &Theme, cx: &mut Cx<App>) -> El {
                 .radius(8.)
                 .fill(t.warning_bg),
             -4.,
-        ));
+        )));
     }
     details = match ws.connections.get(id) {
         Some(connection @ Connection::Connecting { attempt, .. }) => {
-            let mut state = details.child(spinner_row("connecting-spinner", "Connecting…", t));
+            let mut state =
+                details.child(part(spinner_row("connecting-spinner", "Connecting…", t)));
             if connection.can_cancel() {
                 let server_id = id.clone();
-                state = state.child(motion::appear(
+                state = state.child(part(motion::appear(
                     icon_text_button(
                         "cancel-connect",
                         IconName::Close,
@@ -493,23 +538,26 @@ pub fn view(ws: &Workspace, t: &Theme, cx: &mut Cx<App>) -> El {
                     .key(format!("cancel-connect/{attempt}"))
                     .on_press(move |s: &mut App, tx: &mut Tx| s.ws.cancel_connect(&server_id, tx)),
                     4.,
-                ));
+                )));
             }
             state
         }
-        Some(Connection::Disconnecting) => {
-            details.child(spinner_row("disconnecting-spinner", "Disconnecting…", t))
-        }
+        Some(Connection::Disconnecting) => details.child(part(spinner_row(
+            "disconnecting-spinner",
+            "Disconnecting…",
+            t,
+        ))),
         Some(Connection::Connected { .. }) => details,
-        Some(Connection::Error(error)) => details.child(error_banner(ws, id, error, t)),
-        None if ws.client.is_some() => details.child(action(id, "Connect", t)),
-        None => details.child(
+        Some(Connection::Error(error)) => details.child(part(error_banner(ws, id, error, t))),
+        None if ws.client.is_some() => details.child(part(action(id, "Connect", t))),
+        None => details.child(part(
             text("Couldn't start the SSH client.")
+                .key("client-error")
                 .font(type_::BODY)
                 .color(t.danger),
-        ),
+        )),
     };
-    panel.child(details)
+    panel.child(part(details))
 }
 
 fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El {
@@ -657,7 +705,11 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
         .clip_rounded(0.)
         .child(edits_button(ws, t));
     if let Some(label) = terminal_label {
-        let mut group = row().key("terminal-actions").items_center().gap(4.);
+        let mut group = row()
+            .key("terminal-actions")
+            .child_exit(Transition::none())
+            .items_center()
+            .gap(4.);
         if show_new_terminal {
             group = group.child(
                 icon_button(
@@ -693,6 +745,7 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
     }
     let mut actions = row()
         .key("session-actions")
+        .child_exit(Transition::none())
         .items_center()
         .gap(12.)
         .children(mcp_actions(ws, &server.id, agents, layout.mcp_label_max, t))
@@ -711,15 +764,18 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
     if t.glassy {
         header = header.fill(t.chrome(t.panel));
     }
-    let mut session = col()
-        .key("main")
+    // What is under the header belongs to this server: another server's rows
+    // and tabs replace it at once. The header stays, for its widths to spring
+    // to the new names.
+    let mut content = col()
+        .key(format!("session-content/{}", server.id))
+        .child_exit(Transition::none())
         .grow(1.)
         .shrink()
-        .min_w(0.)
-        .h_full()
-        .child(header);
+        .min_h(0.)
+        .w_full();
     if current == SessionView::Terminal {
-        session = session.children(crate::terminal::tabs::strip(&server.id, terminals, t));
+        content = content.children(crate::terminal::tabs::strip(&server.id, terminals, t));
     }
     let files_view = || {
         crate::files::view::view(
@@ -732,7 +788,7 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
             t,
         )
     };
-    session = session
+    content = content
         .child(body(&server.id, current, terminals, files_view, still, t))
         .child(crate::files::edits::status(ws, &server.id, t))
         .child(crate::files::transfers::strip(
@@ -741,10 +797,9 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
             files.width,
             t,
         ));
-    if !t.glassy {
-        session = session.fill(t.panel);
-    }
-    session
+    col()
+        .child(header)
+        .child(motion::fade_in(content, motion::FAST, true))
 }
 
 /// A labelled header button that becomes a 26 px icon button with a tooltip
@@ -781,18 +836,17 @@ fn body(
                 .key("session-terminal")
                 .w_full()
                 .h_full()
-                .children(terminals.active().map(|pane| pane.view(server, t))),
+                // One tab replaces another at once, as one view the other.
+                .children(
+                    terminals
+                        .active()
+                        .map(|pane| motion::fade_in(pane.view(server, t), motion::FAST, true)),
+                ),
         ),
     };
     if !t.glassy {
         view = view.fill(t.panel);
     }
-    // One fade for the whole view: what it holds would add its own.
-    let view = el()
-        .key(key)
-        .w_full()
-        .h_full()
-        .child(view.mount_whole().transition(Transition::none()));
     el().key("session-body")
         .grow(1.)
         .shrink()
@@ -800,9 +854,9 @@ fn body(
         .min_w(0.)
         .w_full()
         .clip_rounded(0.)
-        .child(motion::fade_in(
+        .child(motion::replace(
+            key,
             view,
-            motion::FAST,
             still || t.glassy || !terminals.switched,
         ))
 }

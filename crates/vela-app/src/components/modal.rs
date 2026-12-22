@@ -1,6 +1,7 @@
 //! The dialog: a 448 px panel with 16 px padding and 12 px gaps on the raised
 //! surface, a medium 16 px title with an optional 18 px lead icon, over a faded
-//! overlay. The panel rises 6 px.
+//! overlay. The panel rises 6 px. A dialog that takes another's place in the same
+//! overlay replaces it at once.
 
 use rune::{Color, El, Transition, Tx, col, el, row, text};
 
@@ -54,6 +55,7 @@ pub fn panel<S: 'static>(
 ) -> El {
     col()
         .key(key)
+        .child_exit(Transition::none())
         .role("dialog")
         .label(title)
         .modal_tx(dismiss_on_backdrop, dismiss)
@@ -70,11 +72,13 @@ pub fn panel<S: 'static>(
         .child(
             row()
                 .key(format!("{key}/title"))
+                .child_exit(Transition::none())
                 .gap(8.)
                 .items_center()
-                .children(lead.map(|(name, color)| sized(name, 18.).color(color)))
+                .children(lead.map(|(name, color)| sized(name, 18.).key("lead").color(color)))
                 .child(
                     text(title)
+                        .key("text")
                         .font(type_::TITLE)
                         .color(t.text)
                         .shrink()
@@ -86,16 +90,20 @@ pub fn panel<S: 'static>(
         .child(
             col()
                 .key(format!("{key}/body"))
+                .child_exit(Transition::none())
                 .shrink()
                 .min_h(0.)
                 .child(body),
         )
-        .child(footer)
+        .child(footer.key(format!("{key}/footer")))
 }
 
-/// The faded overlay over the window, with `panel` centred on it.
+/// The faded overlay over the window, with `panel` centred on it. Dialogs that
+/// share the part of `key` before its slash share the overlay, so it stays while
+/// one follows another.
 pub fn backdrop(key: &str, panel: El, t: &Theme) -> El {
-    el().key(format!("{key}/backdrop"))
+    let family = key.split('/').next().unwrap_or(key);
+    el().key(format!("{family}/backdrop"))
         .absolute(0., 0.)
         .w_full()
         .h_full()
@@ -103,7 +111,7 @@ pub fn backdrop(key: &str, panel: El, t: &Theme) -> El {
         .center()
         .fill(t.overlay)
         .transition(Transition::opacity())
-        .child(motion::appear(panel, 6.))
+        .child(motion::arrive(panel, 6.))
 }
 
 /// The scrolling dialog body: a 12 px gutter on the right for a 4 px indicator,
@@ -126,7 +134,14 @@ pub fn scroll_body<S: 'static>(
         .on_scroll_offset_state(move |s: &mut S, pos: rune::ScrollPos, _: &mut Tx| {
             on_scroll(s, [pos.offset[1], pos.max[1], pos.viewport[1]]);
         })
-        .child(col().w_full().pb(16.).child(body));
+        .child(
+            col()
+                .key(format!("{key}/content"))
+                .child_exit(Transition::none())
+                .w_full()
+                .pb(16.)
+                .child(body),
+        );
     let mut region = col().w_full().shrink().min_h(0.).child(scroller);
     let [offset, overflow, height] = scroll;
     if overflow > 0. && height > 0. {
@@ -135,6 +150,7 @@ pub fn scroll_body<S: 'static>(
         let fade = 12f32.min(height / 2.);
         // The fades go first so the bar draws over them.
         let mut indicator = el()
+            .key(format!("{key}/indicator"))
             .absolute(0., 0.)
             .w_full()
             .h_full()
@@ -142,7 +158,8 @@ pub fn scroll_body<S: 'static>(
             .a11y_hidden();
         if offset > 0. {
             indicator = indicator.child(
-                el().absolute(0., 0.)
+                el().key("top")
+                    .absolute(0., 0.)
                     .w_full()
                     .h(fade)
                     .gradient(t.raised, clear),
@@ -150,7 +167,8 @@ pub fn scroll_body<S: 'static>(
         }
         if offset < overflow {
             indicator = indicator.child(
-                el().absolute(0., height - fade)
+                el().key("bottom")
+                    .absolute(0., height - fade)
                     .w_full()
                     .h(fade)
                     .gradient(clear, t.raised),
@@ -177,7 +195,8 @@ pub fn scroll_bar(scroll: [f32; 3], t: &Theme) -> Option<El> {
     let thumb = (height * (height / (height + overflow))).clamp(20f32.min(height), height);
     let top = (height - thumb) * (offset.clamp(0., overflow) / overflow);
     Some(
-        el().pin(None, Some(0.), Some(0.), Some(0.))
+        el().key("bar")
+            .pin(None, Some(0.), Some(0.), Some(0.))
             .w(4.)
             .inert()
             .a11y_hidden()

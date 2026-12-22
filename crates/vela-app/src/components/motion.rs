@@ -1,7 +1,7 @@
 //! Shared motion constants and helpers: short transitions that never delay
 //! input. Rune renders the end state under Reduce Motion.
 
-use rune::{Curve, Easing, El, LoopSpec, Spring, SpringPair, Transition};
+use rune::{Curve, Easing, El, LoopSpec, Spring, SpringPair, Transition, el};
 
 /// Colour and opacity, in seconds.
 pub const FAST: f32 = 0.12;
@@ -30,6 +30,22 @@ pub fn appear(el: El, rise: f32) -> El {
     el.transition(Transition::offset(0., rise).combined(Transition::opacity()))
 }
 
+/// [`appear`] for a part of a view, which goes at once: what was around it
+/// already stands in its place.
+pub fn arrive(el: El, rise: f32) -> El {
+    el.transition(only_in(
+        Transition::offset(0., rise).combined(Transition::opacity()),
+    ))
+}
+
+/// `from` on the way in, and nothing on the way out. `Transition::asymmetric`
+/// takes its springs from the way in, so with `Transition::none()` for the way
+/// out the element would still fade.
+pub fn only_in(from: Transition) -> Transition {
+    Transition::asymmetric(from, Transition::none())
+        .springs(SpringPair::new(from.springs.enter, Spring::NONE))
+}
+
 /// The "ease out quint" curve.
 const OUT_QUINT: Easing = Easing::cubic(0.22, 1., 0.36, 1.);
 
@@ -47,8 +63,8 @@ pub fn rise(el: El, rise: f32, enter: f32, fall: f32, exit: f32) -> El {
 /// Fades the element in from `rise` px below its place; it goes at once.
 pub fn enter(el: El, rise: f32, secs: f32) -> El {
     let from = Transition::offset(0., rise).combined(Transition::opacity());
-    el.transition(Transition::asymmetric(from, Transition::none()))
-        .transition_motion(Curve::tween(secs, OUT_QUINT), Curve::tween(secs, OUT_QUINT))
+    el.transition(only_in(from))
+        .transition_motion(Curve::tween(secs, OUT_QUINT), Curve::Instant)
 }
 
 /// Fades the element in over `secs` without moving it; it goes at once. Rune
@@ -65,6 +81,16 @@ pub fn fade_in(el: El, secs: f32, still: bool) -> El {
             Transition::opacity().springs(SpringPair::new(Spring::new(secs, 0.), Spring::NONE)),
         )
     }
+}
+
+/// `view` in the full-size place `key`, for views that take turns there: the
+/// one shown before goes at once and this one fades in, or is whole from the
+/// first frame when `still`. It is one fade for the whole view, since what the
+/// view holds would add its own.
+pub fn replace(key: &str, view: El, still: bool) -> El {
+    let view = view.mount_whole().transition(Transition::none());
+    let place = el().key(key.to_owned()).w_full().h_full().child(view);
+    fade_in(place, FAST, still)
 }
 
 /// Fades the element in and out without moving it.

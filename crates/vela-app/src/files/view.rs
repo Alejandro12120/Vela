@@ -563,19 +563,26 @@ fn header(pane: &Pane, columns: Columns, sort: FileSort, layout: &FileLayout, t:
     let left = pane.left;
     let resizing = layout.drag.is_some();
     let cell = |column: SortColumn, label: &'static str| {
-        let mut content = row().h_full().min_w(0.).items_center().gap(4.).child(
-            text(label)
-                .font(type_::META_MEDIUM)
-                .color(t.secondary_text)
-                .shrink()
-                .min_w(0.)
-                .truncate(),
-        );
+        let mut content = row()
+            .child_exit(rune::Transition::none())
+            .h_full()
+            .min_w(0.)
+            .items_center()
+            .gap(4.)
+            .child(
+                text(label)
+                    .key("label")
+                    .font(type_::META_MEDIUM)
+                    .color(t.secondary_text)
+                    .shrink()
+                    .min_w(0.)
+                    .truncate(),
+            );
         if column == SortColumn::Size {
             content = content.justify_end();
         }
         if sort.column == column {
-            content = content.child(sort_chevron(sort.descending, t));
+            content = content.child(sort_chevron(sort.descending, t).key("sort"));
         }
         let mut cell = el()
             .key(format!("{}/header/{label}", pane.key()))
@@ -614,6 +621,7 @@ fn header(pane: &Pane, columns: Columns, sort: FileSort, layout: &FileLayout, t:
     };
     let mut header = row()
         .key(format!("{}/headers", pane.key()))
+        .child_exit(rune::Transition::none())
         .items_center()
         .w_full()
         .h(ROW_HEIGHT)
@@ -808,15 +816,28 @@ fn drag_source(
     }
 }
 
-/// A row's children all carry keys, since drop decorations and a rename come
-/// and go between them (see [`overlay`]).
+/// Tells the line under an opened folder, which reads "Loading…" or an error,
+/// from the folder's own row: both have the folder's path.
+const STATUS_ROW: &str = "//status";
+
+fn row_element_key(pane: &Pane, row: &super::tree::Row) -> String {
+    let mut key = pane.row_key(row.path());
+    if row.entry().is_none() {
+        key.push_str(STATUS_ROW);
+    }
+    key
+}
+
+/// A row's children all carry keys and go at once, since drop decorations, a
+/// rename and the columns come and go between them (see [`overlay`]).
 fn row_view(pane: &Pane, index: usize, style: &RowStyle) -> El {
     let t = &style.theme;
     let columns = style.columns;
     let row_data = &pane.tree.rows[index];
     let offset = row_data.depth.min(9) as f32 * 14.;
     let base = row()
-        .key(pane.row_key(row_data.path()))
+        .key(row_element_key(pane, row_data))
+        .child_exit(rune::Transition::none())
         .items_center()
         .w_full()
         .h(ROW_HEIGHT)
@@ -919,12 +940,13 @@ fn row_view(pane: &Pane, index: usize, style: &RowStyle) -> El {
         .rename
         .as_ref()
         .filter(|rename| rename.path == path.as_ref());
-    let mut name_cell = el().ml(4.).min_w(0.);
+    let mut name_cell = el().ml(4.).min_w(0.).child_exit(rune::Transition::none());
     if let Some(edit) = editing {
         name_cell = name_cell.grow(1.).child(rename_field(pane, edit, t));
     } else {
         name_cell = name_cell.shrink().child(
             text(name)
+                .key("name")
                 .font(type_::BODY)
                 .color(if cut { t.secondary_text } else { t.text })
                 .truncate(),
@@ -1128,6 +1150,7 @@ fn footer(pane: &Pane, picker: Option<&Picker>, t: &Theme) -> El {
     let selected = pane.tree.selected.len();
     let mut footer = row()
         .key(format!("{}/footer", pane.key()))
+        .child_exit(rune::Transition::none())
         .h(28.)
         .items_center()
         .gap(8.)
@@ -1143,6 +1166,7 @@ fn footer(pane: &Pane, picker: Option<&Picker>, t: &Theme) -> El {
         Some(picker) => footer.child(picker_view(pane, picker, t)),
         None => footer.child(
             text("Remote")
+                .key("source")
                 .font(type_::META_MEDIUM)
                 .color(t.secondary_text),
         ),
@@ -1157,6 +1181,7 @@ fn footer(pane: &Pane, picker: Option<&Picker>, t: &Theme) -> El {
         };
         footer = footer.child(
             text(summary)
+                .key("summary")
                 .font(type_::META)
                 .color(t.secondary_text)
                 .shrink()
@@ -1164,7 +1189,12 @@ fn footer(pane: &Pane, picker: Option<&Picker>, t: &Theme) -> El {
                 .truncate(),
         );
         if pane.location.is_some() {
-            footer = footer.child(text("· Loading…").font(type_::META).color(t.secondary_text));
+            footer = footer.child(
+                text("· Loading…")
+                    .key("loading")
+                    .font(type_::META)
+                    .color(t.secondary_text),
+            );
         }
     }
     footer
@@ -1276,7 +1306,14 @@ fn list(pane: &Pane, columns: Columns, still: bool, t: &Theme) -> El {
             move |s: &App, i| {
                 s.ws.file_pane(id)
                     .and_then(|pane| pane.tree.rows.get(i))
-                    .map_or("".into(), |row| row.path().to_string_lossy())
+                    .map_or("".into(), |row| {
+                        let path = row.path().to_string_lossy();
+                        if row.entry().is_some() {
+                            path
+                        } else {
+                            format!("{path}{STATUS_ROW}").into()
+                        }
+                    })
             },
             move |s: &App, i| match s.ws.file_pane(id) {
                 Some(pane) if i < pane.tree.rows.len() => row_view(pane, i, &style),
@@ -1375,6 +1412,7 @@ fn list(pane: &Pane, columns: Columns, still: bool, t: &Theme) -> El {
         list = list.child(
             text("Empty folder")
                 .key("empty")
+                .transition(motion::only_in(rune::Transition::opacity()))
                 .font(type_::META)
                 .color(t.secondary_text)
                 .absolute(8., 8.)
@@ -1433,15 +1471,23 @@ pub fn pane_view(
         });
     if pane.left_waiting {
         return view
-            .child(el().grow(1.).w_full().center().child(motion::spin(
-                icon(IconName::Spinner).color(t.secondary_text),
-            )))
+            .child_exit(rune::Transition::none())
+            .child(
+                el().key(format!("{}/waiting", pane.key()))
+                    .transition(rune::Transition::none())
+                    .grow(1.)
+                    .w_full()
+                    .center()
+                    .child(motion::spin(
+                        icon(IconName::Spinner).color(t.secondary_text),
+                    )),
+            )
             .child(footer(pane, picker, t));
     }
     let columns = Columns::of(pane, layout);
     view = view.child(toolbar(pane, t));
     if let Some(error) = &pane.path_error {
-        view = view.child(motion::appear(
+        view = view.child(motion::arrive(
             text(error.as_str())
                 .key(format!("{}/path-error", pane.key()))
                 .font(type_::META)

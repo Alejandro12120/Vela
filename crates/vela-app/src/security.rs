@@ -194,6 +194,7 @@ pub fn card(security: &Security, t: &Theme) -> El {
         .a11y_hidden()
         .child(
             text(security.title())
+                .key("title")
                 .font(type_::META_MEDIUM)
                 .color(t.text),
         );
@@ -201,6 +202,7 @@ pub fn card(security: &Security, t: &Theme) -> El {
         card =
             card.child(
                 row()
+                    .key("rows")
                     .mt(6.)
                     .gap(12.)
                     .child(col().gap(2.).children(
@@ -224,6 +226,7 @@ pub fn card(security: &Security, t: &Theme) -> El {
     if let Some(note) = security.note() {
         card = card.child(
             text(note)
+                .key("note")
                 .font(type_::META)
                 .color(t.secondary_text)
                 .mt(6.)

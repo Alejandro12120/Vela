@@ -1,7 +1,7 @@
 //! The workspace dialogs: the server form, Remove Server, the askpass prompts
 //! (password, passphrase, other, unknown host key) and the update confirmation.
 
-use rune::{El, Key, Tx, col, text, text_input};
+use rune::{El, Key, Transition, Tx, col, text, text_input};
 use vela_core::askpass;
 
 use crate::{
@@ -130,7 +130,7 @@ pub fn view(ws: &Workspace, t: &Theme) -> Option<El> {
         Dialog::Edit(_) => return None,
         Dialog::Prompt(prompt) => {
             let destination = &prompt.request.destination;
-            let body = col().gap(8.).child(
+            let body = col().key("prompt/host-key").gap(8.).child(
                 text(destination.clone())
                     .font(type_::BODY)
                     .color(t.secondary_text),
@@ -159,7 +159,11 @@ pub fn view(ws: &Workspace, t: &Theme) -> Option<El> {
                         ),
                     };
                     // The destination appears in the title only.
-                    let mut body = col().gap(8.).child(
+                    let mut body = col()
+                        .key("prompt/answer")
+                        .gap(8.)
+                        .child_exit(Transition::none())
+                        .child(
                         text(label.to_owned())
                             .font(type_::BODY)
                             .color(t.text)
@@ -191,7 +195,7 @@ pub fn view(ws: &Workspace, t: &Theme) -> Option<El> {
                         body = body.child(field);
                     }
                     if matches!(kind, askpass::Kind::Password) && prompt.rejected {
-                        body = body.child(form::error_text("The server rejected the password.", t));
+                        body = body.child(form::error_text("The server rejected the password.", t).key("prompt/rejected"));
                     }
                     (
                         format!("{kind_name} · {destination}"),

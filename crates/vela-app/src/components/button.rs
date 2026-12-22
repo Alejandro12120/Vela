@@ -5,7 +5,7 @@
 //! fills. Keyboard focus draws an accent ring just outside the pill, after Tab
 //! only.
 
-use rune::{Color, El, row, text};
+use rune::{Color, El, Transition, row, text};
 
 use crate::{
     icons::{IconName, icon, sized},
@@ -96,6 +96,7 @@ impl ButtonStyle for El {
 pub fn shell(key: impl Into<String>, variant: Variant, t: &Theme) -> El {
     let base = row()
         .key(key.into())
+        .child_exit(Transition::none())
         .role("button")
         .focusable(true)
         .h(30.)
@@ -116,6 +117,7 @@ pub fn shell(key: impl Into<String>, variant: Variant, t: &Theme) -> El {
 pub fn button(key: impl Into<String>, label: &str, variant: Variant, t: &Theme) -> El {
     shell(key, variant, t).label(label).child(
         text(label)
+            .key("label")
             .font(type_::BODY_MEDIUM)
             .color(text_color(variant, t))
             .a11y_hidden(),
@@ -149,9 +151,10 @@ pub fn icon_text_button(
     shell(key, variant, t)
         .gap(6.)
         .label(label)
-        .child(icon(name).color(color))
+        .child(icon(name).key("icon").color(color))
         .child(
             text(label)
+                .key("label")
                 .font(type_::BODY_MEDIUM)
                 .color(color)
                 .a11y_hidden(),
@@ -184,8 +187,9 @@ pub fn header(
 pub fn header_label(name: IconName, label: &str, variant: Variant, t: &Theme) -> [El; 2] {
     let color = text_color(variant, t);
     [
-        icon(name).color(color),
+        icon(name).key("icon").color(color),
         text(label)
+            .key("label")
             .font(type_::BODY_MEDIUM)
             .color(color)
             .a11y_hidden(),
@@ -220,6 +224,7 @@ pub fn small_icon_text_button(
 
 fn small_text(label: &str, variant: Variant, t: &Theme) -> El {
     text(label)
+        .key("label")
         .font(type_::META_MEDIUM)
         .color(text_color(variant, t))
         .a11y_hidden()

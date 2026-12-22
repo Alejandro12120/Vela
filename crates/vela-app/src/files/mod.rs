@@ -236,18 +236,14 @@ impl Files {
             changed = true;
         }
         for pane in self.panes_mut() {
+            let waiting = pane.spring.is_some();
             if let Some(left) = pane.spring_tick(tx) {
                 tx.wake_after(left);
             }
+            // The folder may have sprung open.
+            changed |= waiting && pane.spring.is_none();
             if pane.marquee_frame(tx) {
                 tx.wake_after(Duration::from_millis(16));
-                changed = true;
-            }
-            if pane
-                .expansion
-                .as_ref()
-                .is_some_and(|expansion| expansion.since.elapsed() < pane::FADE_WINDOW)
-            {
                 changed = true;
             }
             pane.update_drop_decoration();

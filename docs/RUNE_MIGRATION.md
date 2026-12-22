@@ -287,6 +287,10 @@ pin name.
     returns true. Views no longer read a clock while building; Rune's
     transitions end on their own. What a view holds has Rune's default fade
     too, so an instant entrance also needs `El::mount_whole`.
+  - A file row's drop highlight and its contents have keys. Rune matches
+    children without one by position, so inserting the highlight ahead of the
+    name made every column look new, and the old ones faded out where they no
+    longer belonged.
   - Measured against GPUI `vela` (release, 1100 × 700, loopback fixture,
     one run each, the same remote zsh where `cat` is `bat`):
 

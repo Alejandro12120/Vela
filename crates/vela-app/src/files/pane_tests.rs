@@ -1535,3 +1535,126 @@ fn resizing_a_column_never_sorts_by_its_header() {
     assert_eq!(rt.state.ws.files_layout.settings.left.widths.size, before);
     assert_eq!(left(rt).tree.sort, sort);
 }
+
+// Drops.
+
+/// Fails when anything in a pane's list is leaving, or when a row's name is
+/// drawn anywhere but at its own place.
+fn assert_no_ghosts(rt: &Runtime<App>, left_pane: bool, when: &str) {
+    let pane = if left_pane { left(rt) } else { right(rt) };
+    let elements = rt.elements();
+    let list = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some(pane.list_key().as_str()))
+        .unwrap();
+    let inside = |e: &rune::ElementInfo| e.path.starts_with(&list.path);
+    let ghosts: Vec<_> = elements
+        .iter()
+        .filter(|e| inside(e) && e.exiting && e.opacity > 0.)
+        .map(|e| (e.path.as_str(), e.text.as_deref(), e.rect))
+        .collect();
+    assert!(ghosts.is_empty(), "{when}: {ghosts:#?}");
+    for (index, row) in pane.tree.rows.iter().enumerate() {
+        let name = row.path().file_name().unwrap().to_str().unwrap();
+        let drawn: Vec<_> = elements
+            .iter()
+            .filter(|e| inside(e) && e.text.as_deref() == Some(name))
+            .map(|e| e.rect)
+            .collect();
+        assert_eq!(drawn.len(), 1, "{when}: {name} at {drawn:?}");
+        let top = list.rect[1] + index as f32 * ROW_HEIGHT - pane.scroll_y;
+        let [x, y, ..] = drawn[0];
+        assert!(
+            y >= top - 0.5 && y < top + ROW_HEIGHT,
+            "{when}: {name} at y {y}, row {top}"
+        );
+        assert!(x < list.rect[0] + 120., "{when}: {name} at x {x}");
+    }
+}
+
+/// A folder like the reported one, a second one and a file.
+fn drop_tree() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["cmd", "internal", "scripts", "web"] {
+        fs::create_dir_all(dir.path().join("app").join(name)).unwrap();
+    }
+    fs::create_dir(dir.path().join("other")).unwrap();
+    fs::write(dir.path().join("zero.txt"), "").unwrap();
+    dir
+}
+
+/// Every frame of a fast sweep in and out of folders, for one that is
+/// closed, springs open under the pointer and stays open.
+#[test]
+fn a_fast_drag_over_folders_leaves_no_copies() {
+    let dir = drop_tree();
+    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    let file = row_point(rt, "zero.txt", 60.);
+    let app = row_point(rt, "app", 60.);
+    let other = row_point(rt, "other", 60.);
+    let below = (file.0, file.1 + 200.);
+    drag(rt, file, (0., 60.));
+    assert!(left(rt).dragging);
+    let sweep = |rt: &mut Runtime<App>, when: &str| {
+        for (x, y) in [app, below, app, other, file, app, other, below, app, below] {
+            rt.pointer_move(x, y);
+            for _ in 0..3 {
+                rt.frame(1. / 60.);
+                assert_no_ghosts(rt, true, when);
+            }
+        }
+        for _ in 0..20 {
+            rt.frame(1. / 60.);
+            assert_no_ghosts(rt, true, when);
+        }
+    };
+    sweep(rt, "closed");
+    // Rest on the folder until it springs open, then leave at once.
+    rt.pointer_move(app.0, app.1);
+    settle(rt, |app| {
+        let rows = &files_of(app).local.tree.rows;
+        rows.iter()
+            .any(|row| row.path().ends_with("app/web") && row.entry().is_some())
+    });
+    assert_no_ghosts(rt, true, "sprung open");
+    sweep(rt, "open");
+    rt.cancel_pointer();
+    frames(rt, 2);
+    assert_no_ghosts(rt, true, "cancelled");
+    assert!(dir.path().join("zero.txt").exists());
+}
+
+/// The same for files dragged in from another app.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_fast_drag_from_outside_leaves_no_copies() {
+    let (local, remote) = (tempfile::tempdir().unwrap(), drop_tree());
+    fs::write(local.path().join("in.txt"), "").unwrap();
+    let Some(mut fixture) = open(local.path(), remote.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    let at = |rt: &Runtime<App>, name: &str| {
+        let key = right(rt).row_key(&remote.path().join(name));
+        rt.find(&format!("{key}/name")).unwrap()
+    };
+    let (app, other) = (at(rt, "app"), at(rt, "other"));
+    let below = (app.0, app.1 + 200.);
+    let paths = vec![local.path().join("in.txt")];
+    let mut entered = false;
+    for point in [app, below, app, other, below, other, app, below] {
+        rt.drag_files(paths.clone(), Some(point));
+        for _ in 0..3 {
+            rt.frame(1. / 60.);
+            assert_no_ghosts(rt, false, "from outside");
+        }
+        entered |= right(rt).external_hover.is_some();
+    }
+    assert!(entered, "the pane saw the drag");
+    rt.drag_files_leave();
+    frames(rt, 2);
+    assert_no_ghosts(rt, false, "left");
+}

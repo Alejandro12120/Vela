@@ -635,12 +635,17 @@ fn header(pane: &Pane, columns: Columns, sort: FileSort, layout: &FileLayout, t:
     external_drop_zone(pane, header, None, "header", t)
 }
 
+/// How long the rows of an opened folder take to appear, in seconds.
+const ROW_FADE: f32 = 0.3;
+
 struct RowStyle {
     theme: Theme,
     columns: Columns,
     active: bool,
     now: CalendarDay,
     cut: Option<Rc<std::collections::HashSet<PathBuf>>>,
+    /// Reduce Motion is on.
+    still: bool,
 }
 
 fn metadata(
@@ -650,8 +655,9 @@ fn metadata(
     t: &Theme,
 ) -> Vec<El> {
     let w = columns.widths;
-    let cell = |value: &str, width: f32| {
+    let cell = |key: &'static str, value: &str, width: f32| {
         text(value)
+            .key(key)
             .font(type_::META)
             .color(t.secondary_text)
             .w(width)
@@ -660,7 +666,7 @@ fn metadata(
     let mut cells = Vec::new();
     if columns.size {
         cells.push(
-            cell(&child.size_text, w.size)
+            cell("size", &child.size_text, w.size)
                 .align(rune::Align::End)
                 .font_features([(*b"tnum", 1)]),
         );
@@ -670,13 +676,15 @@ fn metadata(
             .mtime_parts
             .as_ref()
             .map_or_else(|| "—".to_owned(), |date| date.text(now).to_string());
-        cells.push(cell(&date, w.modified));
+        cells.push(cell("modified", &date, w.modified));
     }
     if columns.permissions {
-        cells.push(cell(&child.permissions_text, w.permissions).font(type_::MONO_META));
+        cells.push(
+            cell("permissions", &child.permissions_text, w.permissions).font(type_::MONO_META),
+        );
     }
     if columns.owner {
-        cells.push(cell(&child.owner_text, w.owner));
+        cells.push(cell("owner", &child.owner_text, w.owner));
     }
     cells
 }
@@ -800,6 +808,8 @@ fn drag_source(
     }
 }
 
+/// A row's children all carry keys, since drop decorations and a rename come
+/// and go between them (see [`overlay`]).
 fn row_view(pane: &Pane, index: usize, style: &RowStyle) -> El {
     let t = &style.theme;
     let columns = style.columns;
@@ -841,7 +851,7 @@ fn row_view(pane: &Pane, index: usize, style: &RowStyle) -> El {
             if *expanded {
                 slice = slice.fill(t.accent.alpha(t.accent.a * 0.2));
             }
-            (Some(slice.inert()), index == *row)
+            (Some(overlay(slice, "drop-block")), index == *row)
         }
         _ => (None, false),
     };
@@ -854,6 +864,7 @@ fn row_view(pane: &Pane, index: usize, style: &RowStyle) -> El {
         let inset = if columns.size { 18. } else { 4. };
         return base.children(decoration).child(
             text(label)
+                .key("message")
                 .font(type_::META)
                 .color(color)
                 .min_w(0.)
@@ -882,18 +893,11 @@ fn row_view(pane: &Pane, index: usize, style: &RowStyle) -> El {
     let id = pane.id;
     let mut disclosure = row().w(18.).h_full().items_center();
     if expandable {
-        let toggled = pane.toggled.as_ref().is_some_and(|(toggled, state, at)| {
-            toggled == &path && *state == expanded && at.elapsed().as_secs_f32() < motion::FAST * 2.
-        });
         let chevron = motion::chevron(
             sized(IconName::ChevronRight, 14.).color(t.secondary_text),
             expanded,
-        );
-        let chevron = if toggled {
-            chevron
-        } else {
-            chevron.transition(rune::Transition::none())
-        };
+        )
+        .transition(rune::Transition::none());
         let disclose = path.clone();
         disclosure = disclosure
             .key(format!("{}/disclose", pane.row_key(&path)))
@@ -982,10 +986,12 @@ fn row_view(pane: &Pane, index: usize, style: &RowStyle) -> El {
     element = element.children(decoration);
     if target_folder {
         element = element.child(
-            el().pin(Some(4.), Some(2.), Some(4.), Some(2.))
-                .radius(6.)
-                .fill(t.text_selection)
-                .inert(),
+            overlay(
+                el().pin(Some(4.), Some(2.), Some(4.), Some(2.)),
+                "drop-folder",
+            )
+            .radius(6.)
+            .fill(t.text_selection),
         );
     }
     if pane
@@ -997,6 +1003,7 @@ fn row_view(pane: &Pane, index: usize, style: &RowStyle) -> El {
     }
     element = element.child(
         row()
+            .key("content")
             .grow(1.)
             .shrink()
             .min_w(0.)
@@ -1011,7 +1018,13 @@ fn row_view(pane: &Pane, index: usize, style: &RowStyle) -> El {
         element = element.children(metadata(columns, child, style.now, t));
     }
     if let Some(error) = editing.and_then(|edit| edit.error) {
-        element = element.child(text(error).font(type_::META).color(t.danger).truncate());
+        element = element.child(
+            text(error)
+                .key("error")
+                .font(type_::META)
+                .color(t.danger)
+                .truncate(),
+        );
     }
     if row_handle {
         let (drag, label) = file_drag(pane, &path, name);
@@ -1028,6 +1041,7 @@ fn row_view(pane: &Pane, index: usize, style: &RowStyle) -> El {
             },
         );
     }
+    // Only the build that adds a row reads this; a row always leaves at once.
     let fading = pane.expansion.as_ref().is_some_and(|expansion| {
         expansion.since.elapsed() < FADE_WINDOW
             && path.starts_with(&expansion.folder)
@@ -1038,10 +1052,18 @@ fn row_view(pane: &Pane, index: usize, style: &RowStyle) -> El {
     }
     // Border slices must remain opaque while a spring-loaded branch appears.
     if fading && decoration_free(pane, index) {
-        motion::fade(element)
+        motion::fade_in(element, ROW_FADE, style.still)
     } else {
         element.transition(rune::Transition::none())
     }
+}
+
+/// A drop decoration drawn over a row or the list. The key keeps it from
+/// taking the identity of the content beside it: Rune matches unkeyed children
+/// by position, so inserting one before them would leave a displaced copy of
+/// each fading out. It comes and goes at once.
+fn overlay(el: El, key: &'static str) -> El {
+    el.key(key).inert().transition(rune::Transition::none())
 }
 
 fn decoration_free(pane: &Pane, index: usize) -> bool {
@@ -1234,7 +1256,7 @@ fn picker_view(pane: &Pane, picker: &Picker, t: &Theme) -> El {
     wrapper
 }
 
-fn list(pane: &Pane, columns: Columns, t: &Theme) -> El {
+fn list(pane: &Pane, columns: Columns, still: bool, t: &Theme) -> El {
     let id = pane.id;
     let style = Rc::new(RowStyle {
         theme: *t,
@@ -1242,6 +1264,7 @@ fn list(pane: &Pane, columns: Columns, t: &Theme) -> El {
         active: pane.active,
         now: SystemTime::now().into(),
         cut: pane.cut_rows(),
+        still,
     });
     let rows = col()
         .key(format!("{}/rows", pane.key()))
@@ -1339,7 +1362,8 @@ fn list(pane: &Pane, columns: Columns, t: &Theme) -> El {
     }
     if let Some([x, y, w, h]) = pane.marquee_rect() {
         list = list.child(
-            el().absolute(x, y)
+            el().key("marquee")
+                .absolute(x, y)
                 .w(w)
                 .h(h)
                 .fill(t.accent.alpha(t.accent.a * 0.12))
@@ -1350,6 +1374,7 @@ fn list(pane: &Pane, columns: Columns, t: &Theme) -> El {
     if pane.tree.rows.is_empty() {
         list = list.child(
             text("Empty folder")
+                .key("empty")
                 .font(type_::META)
                 .color(t.secondary_text)
                 .absolute(8., 8.)
@@ -1362,11 +1387,13 @@ fn list(pane: &Pane, columns: Columns, t: &Theme) -> El {
         .is_some_and(|drop| drop.target == DropKind::Root);
     if root_drop {
         list = list.child(
-            el().pin(Some(2.), Some(2.), Some(2.), Some(2.))
-                .radius(6.)
-                .border(2., t.accent)
-                .fill(t.accent.alpha(t.accent.a * 0.2))
-                .inert(),
+            overlay(
+                el().pin(Some(2.), Some(2.), Some(2.), Some(2.)),
+                "drop-root",
+            )
+            .radius(6.)
+            .border(2., t.accent)
+            .fill(t.accent.alpha(t.accent.a * 0.2)),
         );
     }
     external_drop_zone(pane, list, None, "list", t)
@@ -1378,6 +1405,7 @@ pub fn pane_view(
     layout: &FileLayout,
     picker: Option<&Picker>,
     external: Option<&crate::external_terminal::Installed>,
+    still: bool,
     t: &Theme,
 ) -> El {
     let id = pane.id;
@@ -1433,7 +1461,7 @@ pub fn pane_view(
             layout,
             t,
         ))
-        .child(list(pane, columns, t))
+        .child(list(pane, columns, still, t))
         .children(suggestions(pane, t));
     if let Some(menu) = &pane.menu {
         view = view.child(super::menu::view(pane, menu, external, t));
@@ -1472,6 +1500,7 @@ pub fn view(
     layout: &FileLayout,
     picker: &Picker,
     external: Option<&crate::external_terminal::Installed>,
+    still: bool,
     t: &Theme,
 ) -> El {
     let ratio = layout.settings.effective_ratio(files.width);
@@ -1498,7 +1527,7 @@ pub fn view(
                 .h_full()
                 .min_w(0.)
                 .border_sides([0., 1., 0., 0.], t.border)
-                .child(pane_view(left, layout, Some(picker), external, t)),
+                .child(pane_view(left, layout, Some(picker), external, still, t)),
         )
         .child(
             el().key("file-pane-right")
@@ -1506,7 +1535,7 @@ pub fn view(
                 .shrink()
                 .h_full()
                 .min_w(0.)
-                .child(pane_view(&files.remote, layout, None, external, t)),
+                .child(pane_view(&files.remote, layout, None, external, still, t)),
         )
         .child(
             handle(

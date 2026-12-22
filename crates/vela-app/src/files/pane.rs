@@ -156,8 +156,6 @@ pub struct Pane {
     pub menu: Option<Menu>,
     branch_generation: u64,
     branch_revisions: HashMap<Arc<Path>, u64>,
-    /// The last folder toggled, so only its chevron turns. Rows drawn later start turned.
-    pub toggled: Option<(Arc<Path>, bool, Instant)>,
     /// The last folder expanded by the user. Rows below it fade in while this is fresh.
     pub expansion: Option<Expansion>,
     pub finder: super::finder::PaneFinder,
@@ -234,7 +232,6 @@ impl Pane {
             menu: None,
             branch_generation: 0,
             branch_revisions: HashMap::new(),
-            toggled: None,
             expansion: None,
             finder: Default::default(),
             finder_shared,
@@ -778,7 +775,6 @@ impl Pane {
     }
 
     pub fn set_expanded(&mut self, path: Arc<Path>, expanded: bool, tx: &mut Tx) {
-        self.toggled = Some((path.clone(), expanded, Instant::now()));
         // Collapsing is instant. Expanding fades the new rows in.
         self.expansion = expanded.then(|| Expansion {
             folder: path.clone(),
@@ -792,7 +788,6 @@ impl Pane {
             self.scroll_to_cursor(tx);
         }
         self.report_rows();
-        tx.wake_after(Duration::from_millis(250));
     }
 
     pub fn step(&mut self, down: bool, mode: Selection, tx: &mut Tx) {

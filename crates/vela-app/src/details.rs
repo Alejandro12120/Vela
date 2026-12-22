@@ -701,6 +701,7 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
     if current == SessionView::Terminal {
         session = session.children(crate::terminal::tabs::strip(&server.id, terminals, t));
     }
+    let still = ws.environment.get().reduced_motion;
     let files_view = || {
         crate::files::view::view(
             files,
@@ -708,18 +709,12 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
             &ws.files_layout,
             &ws.left_picker(&server.id),
             ws.terminals_shared.external.selected(),
+            still,
             t,
         )
     };
     session = session
-        .child(body(
-            &server.id,
-            current,
-            terminals,
-            files_view,
-            ws.environment.get().reduced_motion,
-            t,
-        ))
+        .child(body(&server.id, current, terminals, files_view, still, t))
         .child(crate::files::edits::status(ws, &server.id, t))
         .child(crate::files::transfers::strip(
             &files.transfers,

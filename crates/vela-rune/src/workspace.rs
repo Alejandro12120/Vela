@@ -348,7 +348,7 @@ impl Workspace {
             quitting: false,
             connect_attempts: 0,
             key_requests: 0,
-            inbox: Inbox::default(),
+            inbox,
             files_layout: crate::files::layout::FileLayout {
                 settings: files_settings,
                 ..Default::default()

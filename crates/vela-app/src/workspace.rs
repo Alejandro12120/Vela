@@ -398,11 +398,10 @@ impl Workspace {
         }
     }
 
-    /// A workspace with servers already loaded, for tests.
+    /// A workspace that shows servers from the first frame, for tests.
     #[cfg(test)]
     pub fn with_servers(dir: PathBuf, servers: Vec<Server>) -> Self {
         let mut ws = Self::new(None, Settings::default());
-        ws.loading = false;
         ws.selected = servers.first().map(|server| server.id.clone());
         ws.dir = Some(dir);
         ws.servers = servers;
@@ -1018,6 +1017,7 @@ impl Workspace {
             id: id.to_owned(),
             x,
             y,
+            mcp: self.mcp_header_status(id).is_visible(),
         });
         tx.focus_when_shown(format!("{}/0", sidebar::MENU_KEY), false);
     }

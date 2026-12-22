@@ -255,6 +255,10 @@ pub struct RowMenu {
     pub id: String,
     pub x: f32,
     pub y: f32,
+    /// Whether MCP was on when the menu opened. mcp.toml may finish loading
+    /// while the menu is open, and an item that goes then would leave another
+    /// one, such as Delete, under a press on its neighbour.
+    pub mcp: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -830,13 +834,7 @@ fn row_drag(id: String) -> impl Fn(&mut App, &mut Drag, &mut Tx) + 'static {
 
 /// The floating menu opened by right-clicking a server row.
 /// The menu of a server's row. MCP access is on it while MCP is on.
-pub fn row_menu(
-    menu: &RowMenu,
-    server: &Server,
-    connection: Option<&Connection>,
-    mcp: bool,
-    t: &Theme,
-) -> El {
+pub fn row_menu(menu: &RowMenu, server: &Server, connection: Option<&Connection>, t: &Theme) -> El {
     let connected = matches!(connection, Some(Connection::Connected { .. }));
     let working = matches!(
         connection,
@@ -882,7 +880,7 @@ pub fn row_menu(
             true,
         ),
     ];
-    items.retain(|(action, ..)| mcp || !matches!(action, RowAction::Mcp));
+    items.retain(|(action, ..)| menu.mcp || !matches!(action, RowAction::Mcp));
     let item = |index: usize| {
         let (action, name, label, enabled, danger) = items[index];
         let item = menu_item(

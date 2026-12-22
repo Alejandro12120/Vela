@@ -242,7 +242,6 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
             menu,
             server,
             ws.connections.get(&menu.id),
-            ws.mcp_header_status(&menu.id).is_visible(),
             &t,
         ));
     }

@@ -53,8 +53,11 @@ pub(crate) fn runtime_sized(dir: &Path, servers: Vec<Server>, width: f32) -> Run
     );
     rt.enable_key_warnings();
     rt.frame(0.);
-    // The startup load lands the same servers.
-    settle(&mut rt, |app| !app.ws.loading);
+    // The startup load lands the same servers and then reads mcp.toml. Later
+    // it would change the window in the middle of a test.
+    settle(&mut rt, |app| {
+        !app.ws.loading && app.ws.mcp.snapshot.is_some()
+    });
     rt
 }
 
@@ -617,6 +620,31 @@ fn editing_keeps_the_place_and_pin_and_duplicating_appends_a_copy() {
     assert_ne!(copy.id, "a");
     assert_eq!(copy.icon.as_deref(), Some("router"));
     assert!(!copy.pinned);
+}
+
+/// mcp.toml may be read while the menu is open. With MCP off its item would
+/// go, and the press on "Duplicate…" would reach "Delete…".
+#[test]
+fn an_open_row_menu_keeps_its_items_while_mcp_loads() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = three(dir.path());
+    let snapshot = rt.state.ws.mcp.snapshot.take().unwrap();
+    assert!(!snapshot.config.enabled);
+    let (x, y) = rt.find(&sidebar::select_key("a")).unwrap();
+    rt.window_secondary_down(x, y);
+    rt.window_secondary_up(x, y);
+    frames(&mut rt, 30);
+    let [x, y, w, h] = rt.find_by_role("menuitem", "Duplicate…").unwrap().rect;
+    rt.pointer_down(x + w / 2., y + h / 2.);
+    let loaded = crate::mcp::Event::Loaded(Ok(snapshot));
+    let inbox = &rt.state.ws.inbox;
+    inbox.push(crate::workspace::Event::Mcp(Box::new(loaded)));
+    frames(&mut rt, 2);
+    assert!(rt.state.ws.mcp.snapshot.is_some());
+    assert!(rt.find_by_role("menuitem", "MCP Access…").is_ok());
+    rt.pointer_up(x + w / 2., y + h / 2.);
+    frames(&mut rt, 2);
+    assert!(matches!(&rt.state.ws.dialog, Some(Dialog::Form(form)) if form.id.is_none()));
 }
 
 fn with_connection(connection: Connection) -> (tempfile::TempDir, Runtime<App>) {

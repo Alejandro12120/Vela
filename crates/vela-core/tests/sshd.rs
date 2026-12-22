@@ -991,6 +991,7 @@ async fn another_instance_keeps_its_connection_until_it_dies() {
         .prefix("vela-c-")
         .tempdir_in("/tmp")
         .unwrap();
+    fs::set_permissions(control.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let client = client();
     let mut spec = fixture.spec("b.pub");
     spec.server_id = Some("server".into());

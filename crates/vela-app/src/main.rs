@@ -20,8 +20,6 @@ mod form;
 mod icons;
 mod keybindings;
 mod left_pane;
-mod mcp_broker;
-mod mcp_model;
 mod move_paths;
 mod pane;
 #[cfg(target_os = "linux")]

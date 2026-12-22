@@ -27,7 +27,7 @@ const MAX_HISTORY: usize = 200;
 const SESSION_DURATION: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Status {
+pub enum Status {
     Auto,
     Approved,
     Blocked,
@@ -39,7 +39,7 @@ pub(super) enum Status {
 }
 
 #[derive(Clone)]
-pub(super) struct Activity {
+pub struct Activity {
     pub id: u64,
     pub time: SystemTime,
     pub agent: String,
@@ -54,7 +54,7 @@ pub(super) struct Activity {
     pub restoring: bool,
 }
 
-pub(super) struct Approval {
+pub struct Approval {
     pub id: u64,
     pub agent: String,
     pub server: String,
@@ -64,16 +64,16 @@ pub(super) struct Approval {
 }
 
 #[derive(Debug)]
-pub(super) enum Answer {
+pub enum Answer {
     Once,
     Session,
     Save,
     Deny(String),
 }
 
-pub(super) type Reply<T> = oneshot::Sender<T>;
+pub type Reply<T> = oneshot::Sender<T>;
 
-pub(super) enum UiRequest {
+pub enum UiRequest {
     Backend(Reply<Backend>),
     Connect(String, Reply<Option<Session>>),
     Approval(Arc<Approval>),
@@ -82,7 +82,7 @@ pub(super) enum UiRequest {
 }
 
 #[derive(Clone, Default)]
-pub(super) struct Backend {
+pub struct Backend {
     pub servers: Vec<(String, ServerIdentity)>,
     pub labels: HashMap<String, String>,
     pub sessions: HashMap<String, Session>,
@@ -125,7 +125,7 @@ impl McpBackend for Backend {
 }
 
 #[derive(Default)]
-pub(super) struct State {
+pub struct State {
     pub config: McpConfig,
     pub agents: HashMap<u64, String>,
     pub history: VecDeque<Activity>,
@@ -148,7 +148,7 @@ impl State {
 }
 
 #[derive(Clone)]
-pub(super) struct Broker {
+pub struct Broker {
     state: Arc<Mutex<State>>,
     updates: watch::Sender<()>,
     cuts: watch::Sender<()>,
@@ -195,7 +195,7 @@ impl Broker {
         self.changed();
     }
 
-    #[cfg(any(test, feature = "dev"))]
+    #[cfg(any(test, feature = "dev", feature = "test-support"))]
     pub fn preview_approval(&self, mut item: Approval) -> (u64, oneshot::Receiver<Answer>) {
         let (reply, receiver) = oneshot::channel();
         let mut state = self.state();
@@ -363,11 +363,11 @@ impl Broker {
     }
 }
 
-pub(super) struct Worker {
+pub struct Worker {
     enabled: watch::Sender<bool>,
     done: oneshot::Receiver<()>,
     pub runtime: Handle,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     test_runtime: Option<Runtime>,
 }
 
@@ -389,7 +389,7 @@ impl Worker {
         Ok(worker)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start_for_gpui_test(
         broker: Broker,
         path: PathBuf,
@@ -418,7 +418,7 @@ impl Worker {
                 enabled,
                 done,
                 runtime: runtime.handle().clone(),
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 test_runtime: None,
             },
             control,
@@ -436,7 +436,7 @@ impl Worker {
 
     pub async fn shutdown(self) {
         drop(self.enabled);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(runtime) = self.test_runtime {
             let _ = runtime.block_on(self.done);
             return;

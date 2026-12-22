@@ -1,8 +1,8 @@
 use gpui::ClipboardItem;
-use vela_mcp::harness::{self, HarnessError};
+use vela_mcp::harness;
 
 use super::*;
-use crate::mcp_model::{DiffLine, classify_diff_line, harness_error, harness_result, harness_row};
+use vela_mcp_host::model::{DiffLine, classify_diff_line, harness_row};
 
 impl Workspace {
     pub(super) fn open_mcp_harnesses(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -124,21 +124,12 @@ impl Workspace {
         let (Some(action), Some(scan)) = (self.mcp.pending.get(id), &self.mcp.scan) else {
             return;
         };
-        let (env, cmd) = (scan.env.clone(), scan.command.clone());
+        let scan = scan.clone();
         self.mcp.diff = Some((id, None));
         self.mcp.diff_scroll = gpui::ScrollHandle::new();
-        let task = cx.background_executor().spawn(async move {
-            action.run(id, &env, &cmd, true).map_or_else(
-                |error| harness_error(&error),
-                |report| {
-                    if report.diff.is_empty() {
-                        "The configuration already includes this change.".into()
-                    } else {
-                        report.diff
-                    }
-                },
-            )
-        });
+        let task = cx
+            .background_executor()
+            .spawn(async move { scan.preview(id, action) });
         cx.spawn_in(window, async move |this, cx| {
             let diff = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -169,29 +160,9 @@ impl Workspace {
         let pending = self.mcp.pending.ordered();
         self.mcp.applying = true;
         self.mcp.results.clear();
-        let task = cx.background_executor().spawn(async move {
-            let results = pending
-                .into_iter()
-                .map(|(id, action)| {
-                    let observed = harness::detect(id, &scan.env, &scan.command);
-                    let result = match scan.statuses.iter().find(|(candidate, _)| *candidate == id)
-                    {
-                        Some((_, before)) if *before == observed => {
-                            action.run(id, &scan.env, &scan.command, false)
-                        }
-                        _ => Err(HarnessError::ConcurrentModification {
-                            config_path: harness_row(&observed)
-                                .path
-                                .unwrap_or(scan.command.program())
-                                .to_owned(),
-                        }),
-                    };
-                    (id, harness_result(result, &scan))
-                })
-                .collect();
-            let statuses = harness::detect_all(&scan.env, &scan.command);
-            (results, HarnessScan { statuses, ..scan })
-        });
+        let task = cx
+            .background_executor()
+            .spawn(async move { scan.apply(pending) });
         cx.spawn_in(window, async move |this, cx| {
             let (results, scan) = task.await;
             let _ = this.update(cx, |this, cx| {

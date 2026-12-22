@@ -2,26 +2,28 @@ use std::{
     future::{Future, pending},
     path::PathBuf,
     sync::Arc,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime},
 };
 
 use gpui::{Focusable, Task, point};
 use tokio::sync::{mpsc, oneshot};
 use vela_core::Session;
-#[cfg(any(test, feature = "dev"))]
-use vela_mcp::executor::ApprovalPreview;
 use vela_mcp::{ServerIdentity, config::ServerAvailability, ipc::socket_path};
 
 use super::*;
 use crate::{
     components::button::{icon_text_button, small_icon_text_button},
     file_workspace::{HEADER_BUTTON_CHROME, header_text_width},
-    mcp_broker::{Activity, Answer, Approval, Backend, Broker, Reply, Status, UiRequest, Worker},
-    mcp_model::{
+    workspace::Connection,
+};
+use vela_mcp_host::{
+    broker::{Activity, Answer, Approval, Backend, Broker, Reply, Status, UiRequest, Worker},
+    model::{
         DiffLine, OperationKind, approval_text, classify_diff_line, decode_scope, operation_line,
         scope_label,
     },
-    workspace::Connection,
+    notify::notify_approval,
+    text::{Filter, countdown, local_time, middle, short, warning_label},
 };
 
 #[derive(Default)]
@@ -59,29 +61,6 @@ impl Live {
             if let Some(worker) = worker {
                 worker.shutdown().await;
             }
-        }
-    }
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Filter {
-    #[default]
-    All,
-    Approved,
-    Blocked,
-    Rollback,
-}
-
-impl Filter {
-    fn matches(self, row: &Activity) -> bool {
-        match self {
-            Self::All => true,
-            Self::Approved => matches!(
-                row.status,
-                Status::Auto | Status::Approved | Status::Reverted
-            ),
-            Self::Blocked => matches!(row.status, Status::Blocked | Status::Denied),
-            Self::Rollback => row.backup_id.is_some(),
         }
     }
 }
@@ -956,7 +935,7 @@ impl Workspace {
 
     fn agent_activity(
         &self,
-        state: &crate::mcp_broker::State,
+        state: &vela_mcp_host::broker::State,
         theme: Theme,
         window: &Window,
         cx: &Context<Self>,
@@ -1080,7 +1059,7 @@ impl Workspace {
 
     fn temporary_approvals(
         &self,
-        state: &crate::mcp_broker::State,
+        state: &vela_mcp_host::broker::State,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
@@ -1455,179 +1434,13 @@ fn code_box(id: u64, code: &str, diff: bool, theme: Theme) -> Stateful<Div> {
         .children(content)
 }
 
-fn warning_label(warning: &str) -> String {
-    let label = if warning.starts_with("OutOfScopePath") {
-        let reason = warning
-            .rsplit_once(r#", reason: ""#)
-            .and_then(|(_, reason)| reason.strip_suffix(r#"" }"#));
-        match reason {
-            Some(vela_mcp::path::EMPTY_REMOTE_SCOPE_REASON) => "No allowed folders on this server",
-            Some(vela_mcp::path::EMPTY_LOCAL_SCOPE_REASON) => "No allowed local folders",
-            _ => "Path outside allowed folders",
-        }
-    } else if warning.contains("ContainsSudo") {
-        "Uses sudo"
-    } else if warning.contains("ShellChaining") {
-        "Chains shell commands"
-    } else if warning.contains("Redirection") {
-        "Redirects input or output"
-    } else if warning.contains("Subshell") {
-        "Subshell"
-    } else if warning.starts_with("FileExceedsRollbackLimit") {
-        "Exceeds the backup limit"
-    } else {
-        warning
-    };
-    short(label, 48)
-}
-
-#[test]
-fn long_paths_keep_their_start_and_end() {
-    assert_eq!(middle("/srv/short", 64), "/srv/short");
-    let path = format!("/home/{}final-name.tar.gz", "directory/".repeat(30));
-    let shown = middle(&path, 64);
-    assert_eq!(shown.chars().count(), 64);
-    assert!(shown.starts_with("/home/directory/"));
-    assert!(shown.ends_with("final-name.tar.gz"));
-    assert!(shown.contains('…'));
-}
-
-#[test]
-fn out_of_scope_warning_explains_an_empty_folder_scope() {
-    use vela_mcp::path::{PathAccess, check_local_path, check_remote_path};
-
-    let path = "/home/ContainsSudo";
-    let local_path = if cfg!(windows) {
-        r"C:\Users\ContainsSudo"
-    } else {
-        path
-    };
-    let warning = |access| {
-        let PathAccess::OutsideScope { reason } = access else {
-            panic!("expected an out of scope path");
-        };
-        format!(
-            "{:?}",
-            vela_mcp::PolicyWarning::OutOfScopePath {
-                path: path.into(),
-                reason,
-            }
-        )
-    };
-    assert_eq!(
-        warning_label(&warning(check_remote_path(path, None, &[], &[]))),
-        "No allowed folders on this server"
-    );
-    assert_eq!(
-        warning_label(&warning(check_local_path(
-            local_path,
-            None,
-            None,
-            None,
-            &[]
-        ))),
-        "No allowed local folders"
-    );
-    assert_eq!(
-        warning_label(&warning(check_remote_path(
-            path,
-            None,
-            &["/srv/**".into()],
-            &[]
-        ))),
-        "Path outside allowed folders"
-    );
-}
-
-fn countdown(duration: Duration) -> String {
-    let seconds = duration.as_secs();
-    format!("{}:{:02}", seconds / 60, seconds % 60)
-}
-
-fn local_time(time: SystemTime) -> String {
-    let seconds = time
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as libc::time_t;
-    let mut time = std::mem::MaybeUninit::<libc::tm>::uninit();
-    // SAFETY: localtime_r writes a tm to a valid out pointer on success.
-    unsafe {
-        #[cfg(unix)]
-        let failed = libc::localtime_r(&seconds, time.as_mut_ptr()).is_null();
-        #[cfg(windows)]
-        let failed = libc::localtime_s(time.as_mut_ptr(), &seconds) != 0;
-        if failed {
-            return "—".into();
-        }
-        let time = time.assume_init();
-        format!("{:02}:{:02}:{:02}", time.tm_hour, time.tm_min, time.tm_sec)
-    }
-}
-
-/// Keeps the start and the end of a long path, where the destination and the
-/// file name are, and elides the middle.
-fn middle(value: &str, max: usize) -> String {
-    let count = value.chars().count();
-    if count <= max {
-        return value.to_owned();
-    }
-    let tail = max * 11 / 20;
-    let head = max - tail - 1;
-    let start: String = value.chars().take(head).collect();
-    let end: String = value.chars().skip(count - tail).collect();
-    format!("{start}…{end}")
-}
-
-fn short(value: &str, max: usize) -> String {
-    let mut chars = value.chars();
-    let mut output: String = chars
-        .by_ref()
-        .take(max)
-        .map(|character| {
-            if character.is_control()
-                || matches!(character, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-            {
-                ' '
-            } else {
-                character
-            }
-        })
-        .collect();
-    if chars.next().is_some() {
-        output.push('…');
-    }
-    output
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn notify_approval(item: &Approval) {
-    // Keep command text, paths, diffs and reasons in Vela.
-    let body = format!(
-        "{} requests {} on {}",
-        short(&item.agent, 50),
-        short(&item.preview.operation, 40),
-        short(&item.server, 50)
-    );
-    #[cfg(target_os = "linux")]
-    let body = body
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    let _ = notify_rust::Notification::new()
-        .summary("Vela · MCP Approval")
-        .body(&body)
-        .show();
-}
-
 #[cfg(feature = "dev")]
 impl Workspace {
     fn dev_mcp_live(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
-        let mode = std::env::var("VELA_DEV_MCP_LIVE").unwrap_or_default();
-        if !matches!(
-            mode.as_str(),
-            "patch" | "exec" | "upload" | "guard" | "delete" | "conflict" | "activity"
-        ) || crate::dev::uses_default_config()
-        {
+        let Some(mode) = vela_mcp_host::preview::requested() else {
+            return false;
+        };
+        if crate::dev::uses_default_config() {
             return false;
         }
         if self.mcp_live.preview.is_some() {
@@ -1636,208 +1449,22 @@ impl Workspace {
         let Some(server) = self.servers.first() else {
             return false;
         };
-        let name = server.display_name().to_owned();
-        let id = server.id.clone();
         let live = &mut self.mcp_live;
-        let mut config = McpConfig {
-            enabled: true,
-            ..Default::default()
-        };
-        config.servers.insert(
-            id.clone(),
-            ServerMcpPolicy {
-                availability: ServerAvailability::ConnectedOnly,
-                profile_id: "supervised".into(),
-                ..Default::default()
-            },
-        );
-        live.broker.configure(config);
-        {
-            let mut state = live.broker.state();
-            state.agents.insert(1, "Claude Code".into());
-            state.agents.insert(2, "Codex".into());
-        }
-        let mut pending = Vec::new();
-        let now = SystemTime::now();
-        if mode == "guard" {
-            live.hold_guard = true;
-        }
-        if matches!(mode.as_str(), "upload" | "guard") {
-            let paths: Vec<String> = vec![
-                "/home/alejandro/Documents/HomeAssistant/backups/2026-11-28/attachments/9e47c3a2d90e4e42a4639df1047ec8f7/nightly-backup/home-assistant-configuration.tar.gz".into(),
-                "/srv/homeassistant/imports/maintenance/2026-11-28/configuration/archive/awaiting-validation/nightly-backup/home-assistant-configuration.tar.gz".into(),
-            ];
-            let warnings = paths
-                .iter()
-                .zip([
-                    vela_mcp::path::EMPTY_LOCAL_SCOPE_REASON,
-                    vela_mcp::path::EMPTY_REMOTE_SCOPE_REASON,
-                ])
-                .map(|(path, reason)| {
-                    format!(
-                        "{:?}",
-                        vela_mcp::PolicyWarning::OutOfScopePath {
-                            path: path.clone(),
-                            reason: reason.into(),
-                        }
-                    )
-                })
-                .collect();
-            let (_, receive) = live.broker.preview_approval(Approval {
-                id: 0,
-                agent: "Claude Code".into(),
-                server: name.clone(),
-                preview: ApprovalPreview {
-                    operation: "transfer_upload".into(),
-                    server_id: id.clone(),
-                    paths,
-                    agent_reason: Some("Upload the Home Assistant configuration archive.".into()),
-                    warnings,
-                    ..Default::default()
-                },
-                deadline: Instant::now() + Duration::from_secs(180),
-                rollback: false,
+        let preview =
+            vela_mcp_host::preview::fill(&live.broker, &mode, &server.id, server.display_name());
+        live.hold_guard = preview.hold_guard;
+        live.popover |= preview.popover;
+        if let Some((request, reason)) = preview.denial {
+            live.selected = Some(request);
+            let input = cx.new(|cx| {
+                TextInput::new(reason, "Optional reason for the agent", "", false, cx).compact()
             });
-            pending.push(receive);
+            live.denial = Some((request, input, window.focused(cx)));
         }
-        if mode == "delete" {
-            let (_, receive) = live.broker.preview_approval(Approval {
-                id: 0,
-                agent: "Claude Code".into(),
-                server: name.clone(),
-                preview: ApprovalPreview {
-                    operation: "fs_delete".into(),
-                    server_id: id.clone(),
-                    paths: vec!["/home/dev/projects/api/build".into()],
-                    scope_parameter: Some("recursivo".into()),
-                    agent_reason: Some("Remove the stale build output before rebuilding.".into()),
-                    ..Default::default()
-                },
-                deadline: Instant::now() + Duration::from_secs(180),
-                rollback: false,
-            });
-            pending.push(receive);
-        }
-        if matches!(mode.as_str(), "patch" | "exec") {
-            let deadline = Instant::now() + Duration::from_secs(180);
-            for (agent, preview) in [
-                ("Claude Code", ApprovalPreview {
-                    operation: "fs_patch".into(),
-                    server_id: id.clone(),
-                    paths: vec!["/etc/nginx/sites-available/api.conf".into()],
-                    agent_reason: Some("Increase proxy_read_timeout to 60 seconds to prevent 504 errors.".into()),
-                    unified_diff: Some("@@ -1,3 +1,3 @@\n location /api/ {\n-    proxy_read_timeout 15s;\n+    proxy_read_timeout 60s;\n }\n".into()),
-                    ..Default::default()
-                }),
-                ("Codex", ApprovalPreview {
-                    operation: "exec_command".into(),
-                    server_id: id.clone(),
-                    paths: vec!["/etc/nginx".into()],
-                    command: Some("sudo nginx -t && sudo systemctl reload nginx".into()),
-                    agent_reason: Some("Validate the configuration and reload Nginx.".into()),
-                    warnings: vec!["ContainsSudo".into(), "ShellChaining".into()],
-                    ..Default::default()
-                }),
-            ] {
-                let (request, receive) = live.broker.preview_approval(Approval {
-                    id: 0, agent: agent.into(), server: name.clone(), preview, deadline, rollback: true,
-                });
-                pending.push(receive);
-                if mode == "exec" && agent == "Codex" {
-                    live.selected = Some(request);
-                    let input = cx.new(|cx| TextInput::new("Validate the syntax first", "Optional reason for the agent", "", false, cx).compact());
-                    live.denial = Some((request, input, window.focused(cx)));
-                }
-            }
-        }
-        if matches!(mode.as_str(), "exec" | "activity") {
-            let mut state = live.broker.state();
-            for (action, scope, minutes) in [
-                (
-                    "fs_write",
-                    serde_json::json!([["/srv/api/config.toml"], null, null]),
-                    14,
-                ),
-                (
-                    "exec_command",
-                    serde_json::json!([
-                        ["/etc/nginx"],
-                        "sudo nginx -t && sudo systemctl reload nginx",
-                        null
-                    ]),
-                    4,
-                ),
-            ] {
-                state.jit.grant_scoped_allow(
-                    &id,
-                    action,
-                    format!("exact:{scope}"),
-                    now + Duration::from_secs(minutes * 60 + 35),
-                );
-            }
-        }
-        if mode == "activity" {
-            live.popover = true;
-        }
-        if matches!(mode.as_str(), "conflict" | "activity") {
-            for (index, agent, operation, target, status, detail, backup) in [
-                (
-                    1,
-                    "Codex",
-                    "exec_command",
-                    "nginx -t",
-                    Status::Auto,
-                    "Exit code 0",
-                    None,
-                ),
-                (
-                    2,
-                    "Claude Code",
-                    "fs_write",
-                    "/srv/api/config.toml",
-                    Status::Blocked,
-                    "Some edits haven’t been uploaded.",
-                    None,
-                ),
-                (
-                    3,
-                    "Claude Code",
-                    "fs_patch",
-                    "/etc/nginx/sites-available/api.conf",
-                    Status::Approved,
-                    "4.2 KB backup",
-                    Some("preview"),
-                ),
-            ] {
-                live.broker.record(Activity {
-                    id: index,
-                    time: now - Duration::from_secs(70 - index * 15),
-                    agent: agent.to_owned(),
-                    server: name.clone(),
-                    server_id: Some(id.clone()),
-                    identity: None,
-                    operation: operation.to_owned(),
-                    target: target.to_owned(),
-                    status,
-                    detail: detail.to_owned(),
-                    backup_id: backup.map(str::to_owned),
-                    restoring: false,
-                });
-            }
-            let mut state = live.broker.state();
-            if mode == "activity" {
-                state.conflict = None;
-            } else if let Some((expiry, _)) = &mut state.conflict {
-                *expiry = Instant::now() + Duration::from_secs(180);
-            }
-        }
-        live.preview = Some(pending);
+        live.preview = Some(preview.pending);
         true
     }
 }
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn notify_approval(_: &Approval) {}
 
 #[cfg(test)]
 mod tests {
@@ -1849,6 +1476,8 @@ mod tests {
 
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
     use vela_core::{Auth, config::Server};
+
+    use vela_mcp::executor::ApprovalPreview;
 
     use super::*;
 

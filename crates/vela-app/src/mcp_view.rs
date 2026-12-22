@@ -22,8 +22,8 @@ use gpui::{
     px,
 };
 use vela_mcp::{
-    McpConfig, PermissionProfile, ROLLBACK_DIR_NAME, RollbackStore, ServerAvailability,
-    ServerMcpPolicy, config::ConfigSnapshot, harness::HarnessId, presets, rollback::RollbackUsage,
+    McpConfig, PermissionProfile, ROLLBACK_DIR_NAME, RollbackStore, ServerMcpPolicy,
+    config::ConfigSnapshot, harness::HarnessId, presets, rollback::RollbackUsage,
 };
 
 use super::{Theme, Variant, Workspace, button};
@@ -35,8 +35,8 @@ use crate::{
     },
     context_menu::Tooltip,
     icons::{IconName, icon},
-    mcp_model::{Change, HarnessScan, PendingChanges, Tone},
 };
+use vela_mcp_host::model::{Change, HarnessScan, McpHeaderStatus, PendingChanges, Tone};
 
 pub(super) struct McpView {
     snapshot: Option<ConfigSnapshot>,
@@ -230,7 +230,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
         close_after: bool,
-        reply: Option<crate::mcp_broker::Reply<io::Result<()>>>,
+        reply: Option<vela_mcp_host::broker::Reply<io::Result<()>>>,
         change: impl FnOnce(&mut McpConfig),
     ) {
         let (Some(dir), Some(snapshot)) = (self.dir.clone(), self.mcp.snapshot.clone()) else {
@@ -857,65 +857,6 @@ fn technical_sentence(
         )
 }
 
-pub(super) enum McpHeaderStatus {
-    Profile(String),
-    GloballyOff,
-    ServerOff,
-    ProfileUnavailable,
-    ConfigUnavailable,
-}
-
-impl McpHeaderStatus {
-    fn for_server(config: Option<&McpConfig>, id: &str) -> Self {
-        let Some(config) = config else {
-            return Self::ConfigUnavailable;
-        };
-        if !config.enabled {
-            return Self::GloballyOff;
-        }
-        let Some(policy) = config.servers.get(id) else {
-            return Self::ServerOff;
-        };
-        if policy.availability == ServerAvailability::Disabled {
-            return Self::ServerOff;
-        }
-        presets::resolve_profile(config, &policy.profile_id)
-            .map(|profile| Self::Profile(profile.name))
-            .unwrap_or(Self::ProfileUnavailable)
-    }
-
-    pub(super) fn is_visible(&self) -> bool {
-        !matches!(self, Self::GloballyOff)
-    }
-
-    fn label(&self) -> &str {
-        match self {
-            Self::Profile(name) => name,
-            _ => "Off",
-        }
-    }
-
-    pub(super) fn button_label(&self) -> String {
-        format!("MCP: {}", self.label())
-    }
-
-    fn is_off(&self) -> bool {
-        !matches!(self, Self::Profile(_))
-    }
-
-    fn tooltip(&self) -> String {
-        match self {
-            Self::Profile(name) => format!("MCP access for this server: {name} profile"),
-            Self::GloballyOff => "MCP server is turned off in Settings".into(),
-            Self::ServerOff => "MCP is off for this server".into(),
-            Self::ProfileUnavailable => {
-                "MCP permission profile for this server is unavailable".into()
-            }
-            Self::ConfigUnavailable => "MCP settings are unavailable".into(),
-        }
-    }
-}
-
 fn heading(text: impl Into<SharedString>) -> Div {
     div().font_weight(FontWeight::MEDIUM).child(text.into())
 }
@@ -1004,84 +945,6 @@ mod tests {
     use super::*;
     use gpui::{Modifiers, TestAppContext, VisualTestContext, point, size};
     use vela_core::{Auth, config::Server};
-
-    const SERVER: &str = "server";
-
-    fn config(availability: ServerAvailability, profile_id: &str) -> McpConfig {
-        McpConfig {
-            enabled: true,
-            servers: [(
-                SERVER.into(),
-                ServerMcpPolicy {
-                    availability,
-                    profile_id: profile_id.into(),
-                    ..Default::default()
-                },
-            )]
-            .into(),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn header_uses_the_builtin_and_full_custom_profile_names() {
-        let mut config = config(ServerAvailability::ConnectedOnly, "readonly");
-        let status = McpHeaderStatus::for_server(Some(&config), SERVER);
-        assert_eq!(status.label(), "Read Only");
-        assert_eq!(
-            status.tooltip(),
-            "MCP access for this server: Read Only profile"
-        );
-        assert!(!status.is_off());
-
-        let name = "Read Only Access for the Production Infrastructure Team";
-        config.profiles.push(PermissionProfile {
-            id: "custom".into(),
-            name: name.into(),
-            ..Default::default()
-        });
-        config.servers.get_mut(SERVER).unwrap().profile_id = "custom".into();
-        let status = McpHeaderStatus::for_server(Some(&config), SERVER);
-        assert_eq!(status.label(), name);
-        assert_eq!(
-            status.tooltip(),
-            format!("MCP access for this server: {name} profile")
-        );
-        assert!(!status.is_off());
-    }
-
-    #[test]
-    fn header_hides_only_globally_off_and_keeps_inactive_signals() {
-        let disabled = config(ServerAvailability::Disabled, "readonly");
-        let globally_off = McpConfig {
-            enabled: false,
-            ..disabled.clone()
-        };
-        let no_policy = McpConfig {
-            enabled: true,
-            ..Default::default()
-        };
-        let missing_profile = config(ServerAvailability::ConnectedOnly, "missing");
-        for (config, tooltip) in [
-            (Some(&globally_off), "MCP server is turned off in Settings"),
-            (Some(&disabled), "MCP is off for this server"),
-            (Some(&no_policy), "MCP is off for this server"),
-            (
-                Some(&missing_profile),
-                "MCP permission profile for this server is unavailable",
-            ),
-            (None, "MCP settings are unavailable"),
-        ] {
-            let status = McpHeaderStatus::for_server(config, SERVER);
-            assert_eq!(status.label(), "Off");
-            assert_eq!(status.tooltip(), tooltip);
-            assert!(status.is_off());
-            assert_eq!(
-                status.is_visible(),
-                tooltip != "MCP server is turned off in Settings"
-            );
-        }
-    }
 
     fn press(cx: &mut VisualTestContext, key: &'static str) {
         cx.simulate_keystrokes(key);

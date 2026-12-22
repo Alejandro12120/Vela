@@ -1,4 +1,4 @@
-//! Modelos de la interfaz MCP independientes de GPUI.
+//! What the MCP views show, independent of any UI toolkit.
 
 use std::{borrow::Cow, collections::HashMap, io, path::Path};
 
@@ -400,6 +400,9 @@ fn sanitize(error: &str) -> String {
         .collect()
 }
 
+/// What applying a change to each harness led to.
+pub type HarnessResults = HashMap<HarnessId, (String, Tone)>;
+
 #[derive(Clone)]
 pub struct HarnessScan {
     pub env: HarnessEnv,
@@ -419,6 +422,45 @@ impl HarnessScan {
             statuses,
             development_program,
         })
+    }
+
+    /// The dry run of one change: its diff, or what stands in for it. Blocks.
+    pub fn preview(&self, id: HarnessId, action: Change) -> String {
+        action.run(id, &self.env, &self.command, true).map_or_else(
+            |error| harness_error(&error),
+            |report| {
+                if report.diff.is_empty() {
+                    "The configuration already includes this change.".into()
+                } else {
+                    report.diff
+                }
+            },
+        )
+    }
+
+    /// Makes the marked changes and detects every harness again. A harness that
+    /// changed since this scan is left alone. Blocks.
+    pub fn apply(self, pending: Vec<(HarnessId, Change)>) -> (HarnessResults, Self) {
+        let results = pending
+            .into_iter()
+            .map(|(id, action)| {
+                let observed = harness::detect(id, &self.env, &self.command);
+                let result = match self.statuses.iter().find(|(candidate, _)| *candidate == id) {
+                    Some((_, before)) if *before == observed => {
+                        action.run(id, &self.env, &self.command, false)
+                    }
+                    _ => Err(HarnessError::ConcurrentModification {
+                        config_path: harness_row(&observed)
+                            .path
+                            .unwrap_or(self.command.program())
+                            .to_owned(),
+                    }),
+                };
+                (id, harness_result(result, &self))
+            })
+            .collect();
+        let statuses = harness::detect_all(&self.env, &self.command);
+        (results, Self { statuses, ..self })
     }
 
     pub fn connected_summary(&self) -> String {
@@ -483,6 +525,10 @@ impl PendingChanges {
         if self.0.remove(&id).is_none() {
             self.0.insert(id, action);
         }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 
     pub fn len(&self) -> usize {
@@ -657,6 +703,67 @@ pub fn rollback_limits(
             retention_hours,
         },
     )
+}
+
+/// What the MCP button in a server's header says.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum McpHeaderStatus {
+    Profile(String),
+    GloballyOff,
+    ServerOff,
+    ProfileUnavailable,
+    ConfigUnavailable,
+}
+
+impl McpHeaderStatus {
+    pub fn for_server(config: Option<&McpConfig>, id: &str) -> Self {
+        let Some(config) = config else {
+            return Self::ConfigUnavailable;
+        };
+        if !config.enabled {
+            return Self::GloballyOff;
+        }
+        let Some(policy) = config.servers.get(id) else {
+            return Self::ServerOff;
+        };
+        if policy.availability == ServerAvailability::Disabled {
+            return Self::ServerOff;
+        }
+        presets::resolve_profile(config, &policy.profile_id)
+            .map(|profile| Self::Profile(profile.name))
+            .unwrap_or(Self::ProfileUnavailable)
+    }
+
+    pub fn is_visible(&self) -> bool {
+        !matches!(self, Self::GloballyOff)
+    }
+
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Profile(name) => name,
+            _ => "Off",
+        }
+    }
+
+    pub fn button_label(&self) -> String {
+        format!("MCP: {}", self.label())
+    }
+
+    pub fn is_off(&self) -> bool {
+        !matches!(self, Self::Profile(_))
+    }
+
+    pub fn tooltip(&self) -> String {
+        match self {
+            Self::Profile(name) => format!("MCP access for this server: {name} profile"),
+            Self::GloballyOff => "MCP server is turned off in Settings".into(),
+            Self::ServerOff => "MCP is off for this server".into(),
+            Self::ProfileUnavailable => {
+                "MCP permission profile for this server is unavailable".into()
+            }
+            Self::ConfigUnavailable => "MCP settings are unavailable".into(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1181,5 +1288,83 @@ mod tests {
             &EvalContext::default(),
         );
         assert_eq!(deny.matched_rule, "/srv/private/**");
+    }
+
+    const SERVER: &str = "server";
+
+    fn config(availability: ServerAvailability, profile_id: &str) -> McpConfig {
+        McpConfig {
+            enabled: true,
+            servers: [(
+                SERVER.into(),
+                ServerMcpPolicy {
+                    availability,
+                    profile_id: profile_id.into(),
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn header_uses_the_builtin_and_full_custom_profile_names() {
+        let mut config = config(ServerAvailability::ConnectedOnly, "readonly");
+        let status = McpHeaderStatus::for_server(Some(&config), SERVER);
+        assert_eq!(status.label(), "Read Only");
+        assert_eq!(
+            status.tooltip(),
+            "MCP access for this server: Read Only profile"
+        );
+        assert!(!status.is_off());
+
+        let name = "Read Only Access for the Production Infrastructure Team";
+        config.profiles.push(PermissionProfile {
+            id: "custom".into(),
+            name: name.into(),
+            ..Default::default()
+        });
+        config.servers.get_mut(SERVER).unwrap().profile_id = "custom".into();
+        let status = McpHeaderStatus::for_server(Some(&config), SERVER);
+        assert_eq!(status.label(), name);
+        assert_eq!(
+            status.tooltip(),
+            format!("MCP access for this server: {name} profile")
+        );
+        assert!(!status.is_off());
+    }
+
+    #[test]
+    fn header_hides_only_globally_off_and_keeps_inactive_signals() {
+        let disabled = config(ServerAvailability::Disabled, "readonly");
+        let globally_off = McpConfig {
+            enabled: false,
+            ..disabled.clone()
+        };
+        let no_policy = McpConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let missing_profile = config(ServerAvailability::ConnectedOnly, "missing");
+        for (config, tooltip) in [
+            (Some(&globally_off), "MCP server is turned off in Settings"),
+            (Some(&disabled), "MCP is off for this server"),
+            (Some(&no_policy), "MCP is off for this server"),
+            (
+                Some(&missing_profile),
+                "MCP permission profile for this server is unavailable",
+            ),
+            (None, "MCP settings are unavailable"),
+        ] {
+            let status = McpHeaderStatus::for_server(config, SERVER);
+            assert_eq!(status.label(), "Off");
+            assert_eq!(status.tooltip(), tooltip);
+            assert!(status.is_off());
+            assert_eq!(
+                status.is_visible(),
+                tooltip != "MCP server is turned off in Settings"
+            );
+        }
     }
 }

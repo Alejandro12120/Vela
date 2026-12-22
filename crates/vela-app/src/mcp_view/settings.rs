@@ -4,8 +4,10 @@ use super::*;
 use crate::{
     components::{segmented::segmented, switch::switch_with_state},
     file_metadata::format_size,
-    mcp_model::{decision_label, profile_summary, profile_usage, rollback_limits, simulation_tone},
     workspace::settings_view::{section, settings_group, settings_row, subtitle},
+};
+use vela_mcp_host::model::{
+    decision_label, profile_summary, profile_usage, rollback_limits, simulation_tone,
 };
 
 const MIB: u64 = 1024 * 1024;

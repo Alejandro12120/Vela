@@ -6943,7 +6943,6 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "libc",
- "notify-rust",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
@@ -6954,6 +6953,7 @@ dependencies = [
  "unicode-segmentation",
  "vela-core",
  "vela-mcp",
+ "vela-mcp-host",
  "vela-terminal",
  "winresource",
  "wl-clipboard-rs",
@@ -7002,6 +7002,19 @@ dependencies = [
  "toml_edit 0.25.19+spec-1.1.0",
  "vela-core",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "vela-mcp-host"
+version = "0.2.1"
+dependencies = [
+ "libc",
+ "notify-rust",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "vela-core",
+ "vela-mcp",
 ]
 
 [[package]]

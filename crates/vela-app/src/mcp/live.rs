@@ -10,7 +10,9 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use rune::{Color, Cx, El, Key, Side, TextEdit, TextStyle, Transition, Tx, col, el, row, text};
+use rune::{
+    Color, Cx, El, Key, Side, Spring, TextEdit, TextStyle, Transition, Tx, col, el, row, text,
+};
 use tokio::sync::{mpsc, oneshot};
 use vela_core::Session;
 use vela_mcp::{ServerIdentity, config::ServerAvailability};
@@ -152,6 +154,8 @@ pub struct Live {
     denial: Option<Denial>,
     /// The request the last frame drew.
     drawn: Cell<Option<u64>>,
+    /// Another request was on screen just before that one.
+    replaced: Cell<bool>,
     /// The request on screen, for the guard.
     shown: Option<u64>,
     /// Whether the grant buttons of `shown` respond yet.
@@ -718,6 +722,7 @@ pub fn view(ws: &Workspace, t: &Theme, cx: &mut Cx<App>) -> Option<El> {
     let drawn = queue.get(index).map(|item| item.id).filter(|_| !hidden);
     let before = live.drawn.replace(drawn);
     if before != drawn {
+        live.replaced.set(before.is_some());
         // The guard counts from this frame.
         ws.inbox.push(workspace::Event::Tick);
     }
@@ -733,7 +738,7 @@ pub fn view(ws: &Workspace, t: &Theme, cx: &mut Cx<App>) -> Option<El> {
     let window = ws.environment.get();
     let approval = queue
         .get(index)
-        .map(|_| approval(ws, &queue, index, window.width, t));
+        .map(|_| approval(ws, &queue, index, live.replaced.get(), window.width, t));
     let state = live.broker.state();
     let conflict = state
         .conflict
@@ -788,7 +793,18 @@ pub fn view(ws: &Workspace, t: &Theme, cx: &mut Cx<App>) -> Option<El> {
     })
 }
 
-fn approval(ws: &Workspace, queue: &[Arc<Approval>], index: usize, window: f32, t: &Theme) -> El {
+/// The request on screen. What shows its data hangs from keys with its id, so
+/// that Rune never takes it for a part of another request: what the request
+/// before it drew goes in the same frame. One that `replaced` another is whole
+/// from its first frame.
+fn approval(
+    ws: &Workspace,
+    queue: &[Arc<Approval>],
+    index: usize,
+    replaced: bool,
+    window: f32,
+    t: &Theme,
+) -> El {
     let live = &ws.mcp_live;
     let item = &queue[index];
     let id = item.id;
@@ -817,6 +833,14 @@ fn approval(ws: &Workspace, queue: &[Arc<Approval>], index: usize, window: f32, 
     } else {
         "Vela backs up the existing file if it’s within the size limit."
     };
+    let of_request = |el: El, part: &str| {
+        let el = el.key(format!("{APPROVAL}/{part}/{id}"));
+        if replaced {
+            el.mount_whole().transition(Transition::none())
+        } else {
+            el
+        }
+    };
     let width = window.min(600.) - 24.;
     let mut panel = panel(APPROVAL, width, t)
         .role("group")
@@ -824,24 +848,25 @@ fn approval(ws: &Workspace, queue: &[Arc<Approval>], index: usize, window: f32, 
         .pin(None, None, Some(12.), Some(12.))
         .padding(12.)
         .gap(8.)
-        .child(approval_header(item, queue, index, t))
-        .child(
-            row()
-                .key(OPERATION)
-                .items_center()
-                .gap(8.)
-                .min_w(0.)
-                .child(icon(operation_icon(operation.kind)).color(tone))
-                .child(
-                    text(operation.text)
-                        .font(type_::BODY_MEDIUM)
-                        .color(tone)
-                        .min_w(0.)
-                        .grow(1.)
-                        .shrink()
-                        .truncate(),
-                ),
-        );
+        .child_exit(Transition::none())
+        .child(approval_header(item, queue, index, of_request, t));
+    let mut request = col().w_full().min_w(0.).gap(8.).child(
+        row()
+            .key(OPERATION)
+            .items_center()
+            .gap(8.)
+            .min_w(0.)
+            .child(icon(operation_icon(operation.kind)).color(tone))
+            .child(
+                text(operation.text)
+                    .font(type_::BODY_MEDIUM)
+                    .color(tone)
+                    .min_w(0.)
+                    .grow(1.)
+                    .shrink()
+                    .truncate(),
+            ),
+    );
     if !text_of.targets.is_empty() {
         let targets = col().children(text_of.targets.iter().map(|line| {
             row()
@@ -862,14 +887,14 @@ fn approval(ws: &Workspace, queue: &[Arc<Approval>], index: usize, window: f32, 
                         .truncate(),
                 )
         }));
-        panel = panel.child(if full_text.is_empty() {
+        request = request.child(if full_text.is_empty() {
             targets.key(TARGET)
         } else {
             with_tip(targets, TARGET, full_text.clone(), Side::Top)
         });
     }
     if !preview.warnings.is_empty() {
-        panel = panel.child(
+        request = request.child(
             row()
                 .flex_wrap()
                 .gap(4.)
@@ -884,7 +909,7 @@ fn approval(ws: &Workspace, queue: &[Arc<Approval>], index: usize, window: f32, 
         );
     }
     if let Some(reason) = &preview.agent_reason {
-        panel = panel.child(
+        request = request.child(
             text(format!("“{}”", short(reason, 200)))
                 .font(type_::BODY)
                 .color(t.secondary_text)
@@ -893,12 +918,12 @@ fn approval(ws: &Workspace, queue: &[Arc<Approval>], index: usize, window: f32, 
     }
     let diff = preview.unified_diff.as_deref();
     if diff.is_some_and(|diff| diff.lines().nth(160).is_some()) {
-        panel = panel.child(muted("Showing the first 160 lines.", t).color(t.warning));
+        request = request.child(muted("Showing the first 160 lines.", t).color(t.warning));
     }
     if let Some(diff) = diff {
-        panel = panel.child(code_box(diff, true, t).key(format!("{CODE}/{id}")));
+        request = request.child(code_box(diff, true, t).key(format!("{CODE}/{id}")));
     } else if let Some(command) = text_of.command.as_deref() {
-        panel = panel.child(with_tip(
+        request = request.child(with_tip(
             code_box(command, false, t),
             format!("{CODE}/{id}"),
             full_text,
@@ -906,20 +931,18 @@ fn approval(ws: &Workspace, queue: &[Arc<Approval>], index: usize, window: f32, 
         ));
     }
     let left = item.deadline.saturating_duration_since(Instant::now());
-    panel = panel
-        .child(
-            row()
-                .items_center()
-                .justify_between()
-                .gap(8.)
-                .child(muted(note, t).shrink())
-                .child(
-                    text(format!("Expires in {}", countdown(left)))
-                        .font(type_::MONO_META)
-                        .color(t.secondary_text),
-                ),
-        )
-        .child(reason(ws, id, t));
+    request = request.child(
+        row()
+            .items_center()
+            .justify_between()
+            .gap(8.)
+            .child(muted(note, t).shrink())
+            .child(
+                text(format!("Expires in {}", countdown(left)))
+                    .font(type_::MONO_META)
+                    .color(t.secondary_text),
+            ),
+    );
     let armed = live.armed(id);
     let buttons: &[&str] = if can_grant {
         &["Always Allow", "Allow This for 15 Min", "Allow Once"]
@@ -974,34 +997,50 @@ fn approval(ws: &Workspace, queue: &[Arc<Approval>], index: usize, window: f32, 
     // Deny on the leading edge; the grants, which differ in lifetime, are
     // grouped on the trailing edge. When they don't fit one row, the group
     // wraps whole to a second row.
-    panel.child(
-        row()
-            .flex_wrap()
-            .items_center()
-            .gaps(8., 12.)
-            .child(
-                approval_button(deny_key(id), IconName::Close, "Deny", t.danger, t)
-                    .on_press(move |s: &mut App, tx: &mut Tx| s.ws.deny_approval(id, tx)),
-            )
-            .child(grants),
-    )
+    let actions = row()
+        .flex_wrap()
+        .items_center()
+        .gaps(8., 12.)
+        .child(
+            approval_button(deny_key(id), IconName::Close, "Deny", t.danger, t)
+                .on_press(move |s: &mut App, tx: &mut Tx| s.ws.deny_approval(id, tx)),
+        )
+        .child(grants);
+    // Nor do the panel and the controls that every request shares slide from
+    // the shape of the request before.
+    if replaced && !armed {
+        panel = panel.motion(Spring::NONE);
+    }
+    panel
+        .child(of_request(request, "request"))
+        .child(reason(ws, id, t))
+        .child(of_request(actions, "actions"))
 }
 
-fn approval_header(item: &Approval, queue: &[Arc<Approval>], index: usize, t: &Theme) -> El {
+fn approval_header(
+    item: &Approval,
+    queue: &[Arc<Approval>],
+    index: usize,
+    of_request: impl Fn(El, &str) -> El,
+    t: &Theme,
+) -> El {
     let count = queue.len();
     let header = row()
+        .key("mcp-approval-header")
+        .child_exit(Transition::none())
         .items_center()
         .gap(8.)
         .min_w(0.)
         .child(icon(IconName::Activity).color(t.warning))
-        .child(
+        .child(of_request(
             text(short(&item.agent, 80))
                 .font(type_::BODY_MEDIUM)
                 .color(t.text)
                 .max_w(160.)
                 .truncate(),
-        )
-        .child(
+            "agent",
+        ))
+        .child(of_request(
             text(format!("on {}", short(&item.server, 60)))
                 .font(type_::BODY)
                 .color(t.secondary_text)
@@ -1009,7 +1048,8 @@ fn approval_header(item: &Approval, queue: &[Arc<Approval>], index: usize, t: &T
                 .grow(1.)
                 .shrink()
                 .truncate(),
-        );
+            "server",
+        ));
     if count < 2 {
         return header;
     }
@@ -1026,6 +1066,7 @@ fn approval_header(item: &Approval, queue: &[Arc<Approval>], index: usize, t: &T
     };
     header.child(
         row()
+            .key("mcp-approval-steps")
             .items_center()
             .gap(4.)
             .child(step(
@@ -1102,6 +1143,7 @@ fn reason(ws: &Workspace, id: u64, t: &Theme) -> El {
         _ => false,
     });
     row()
+        .key(format!("{APPROVAL}/reason/{id}"))
         .items_center()
         .gap(8.)
         .child(focused_field(field, REASON))

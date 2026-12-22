@@ -607,36 +607,40 @@ fn with_tip(el: El, key: impl Into<String>, value: String, side: Side) -> El {
 pub fn tip(ws: &Workspace, t: &Theme) -> Option<El> {
     let tip = ws.mcp.tip.as_ref()?;
     let window = ws.environment.get();
-    Some(
-        col()
-            .key(TIP)
-            .role("tooltip")
-            .anchored(tip.anchor.clone(), tip.side, Align::Start, 2.)
-            .modal_exempt(true)
-            .enter_delay(0.5)
-            .max_w((window.width - 16.).min(480.))
-            .max_h(window.height * 0.5)
-            .px(8.)
-            .py(4.)
-            .gap(4.)
-            .radius(6.)
-            .border(1., t.border)
-            .fill(t.raised)
-            .hit()
-            .scroll(rune::ScrollSpec::default())
-            .on_hover_change(|s: &mut App, over, tx: &mut Tx| {
-                if let Some(tip) = &mut s.ws.mcp.tip {
-                    tip.over_card = over;
-                    Workspace::tip_left(tip, tx);
-                }
-            })
-            .children(tip.text.lines().map(|line| {
-                text(line.to_owned())
-                    .font(type_::MONO_META)
-                    .color(t.text)
-                    .wrap_anywhere()
-            })),
-    )
+    let card = col()
+        .key(TIP)
+        .role("tooltip")
+        .anchored(tip.anchor.clone(), tip.side, Align::Start, 2.)
+        .modal_exempt(true)
+        .enter_delay(0.5)
+        .max_w((window.width - 16.).min(480.))
+        .max_h(window.height * 0.5)
+        .px(8.)
+        .py(4.)
+        .gap(4.)
+        .radius(6.)
+        .border(1., t.border)
+        .fill(t.raised)
+        .hit()
+        .scroll(rune::ScrollSpec::default())
+        .on_hover_change(|s: &mut App, over, tx: &mut Tx| {
+            if let Some(tip) = &mut s.ws.mcp.tip {
+                tip.over_card = over;
+                Workspace::tip_left(tip, tx);
+            }
+        })
+        .children(tip.text.lines().map(|line| {
+            text(line.to_owned())
+                .font(type_::MONO_META)
+                .color(t.text)
+                .wrap_anywhere()
+        }));
+    // The text of an MCP request must not fade out over the next request.
+    Some(if tip.anchor.starts_with(live::APPROVAL) {
+        card.transition(motion::only_in(Transition::opacity()))
+    } else {
+        card
+    })
 }
 
 /// The server header's MCP button, with the label at most `label_max` wide.

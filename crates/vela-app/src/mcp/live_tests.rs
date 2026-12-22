@@ -742,3 +742,250 @@ fn the_activity_popover_filters_and_revokes_and_disconnects() {
     show(&mut rt);
     assert!(rt.find(ACTIVITY).is_none());
 }
+
+// ----- One request after another -----
+
+/// A request with every part, whose texts all carry `mark`.
+fn full(mark: &str) -> Approval {
+    let diff: String = (0..170).map(|n| format!("+{mark} line {n}\n")).collect();
+    Approval {
+        id: 0,
+        agent: format!("{mark} agent"),
+        server: format!("{mark} server"),
+        deadline: Instant::now() + Duration::from_secs(180),
+        rollback: true,
+        preview: ApprovalPreview {
+            server_id: "srv".into(),
+            operation: "fs_patch".into(),
+            paths: vec![format!("/srv/{mark}.conf")],
+            unified_diff: Some(diff),
+            warnings: vec![format!("{mark} warning"), "ContainsSudo".into()],
+            agent_reason: Some(format!("{mark} reason")),
+            ..Default::default()
+        },
+    }
+}
+
+/// A request with only what it cannot do without.
+fn bare(mark: &str) -> Approval {
+    let full = full(mark);
+    Approval {
+        preview: ApprovalPreview {
+            server_id: "srv".into(),
+            operation: "fs_delete".into(),
+            paths: full.preview.paths,
+            ..Default::default()
+        },
+        ..full
+    }
+}
+
+/// What is drawn or takes part in the layout, in every layer.
+fn present(rt: &Runtime<App>) -> Vec<rune::ElementInfo> {
+    let elements = rt.elements();
+    let seen = |e: &&rune::ElementInfo| !e.exiting || e.opacity > 0.;
+    elements.iter().filter(seen).cloned().collect()
+}
+
+/// Checks the first frames after `gone` left: nothing drawn is of it, in the
+/// panel or over it, while `next` is whole.
+#[track_caller]
+fn only(rt: &mut Runtime<App>, change: &str, gone: (u64, &str), next: (u64, &str), whole: bool) {
+    rt.frame(0.);
+    for frame in 0..20 {
+        let drawn = present(rt);
+        let old = drawn.iter().find(|e| {
+            let of_id = |key: &str| {
+                key.starts_with("mcp-") && key.split('/').any(|part| part == gone.0.to_string())
+            };
+            e.text.as_ref().is_some_and(|text| text.contains(gone.1))
+                || e.key.as_deref().is_some_and(of_id)
+        });
+        assert!(old.is_none(), "{change}, frame {frame}: {old:?}");
+        let panel = format!("/{APPROVAL}/");
+        let leaving = drawn.iter().find(|e| e.exiting && e.path.contains(&panel));
+        assert!(leaving.is_none(), "{change}, frame {frame}: {leaving:?}");
+        for part in ["agent", "server", ".conf"] {
+            let shown = drawn.iter().find(|e| {
+                let text = e.text.as_deref().unwrap_or_default();
+                text.contains(next.1) && text.contains(part)
+            });
+            let shown = shown.unwrap_or_else(|| panic!("{change}, frame {frame}: no {part}"));
+            assert!(!whole || shown.opacity == 1., "{change}: {shown:?}");
+        }
+        let mut moving = drawn.iter().filter(|e| {
+            let within = e.path.contains(&panel) || e.key.as_deref() == Some(APPROVAL);
+            within && e.rect != e.target
+        });
+        let moving = moving.next().filter(|_| whole);
+        assert!(moving.is_none(), "{change}, frame {frame}: {moving:?}");
+        rt.frame(1. / 60.);
+    }
+}
+
+/// Whatever ends a request, the next one never shows any of it: no text, no
+/// button and no hover card, not even fading.
+#[test]
+fn nothing_of_a_request_shows_with_the_next_one() {
+    let dir = private_dir();
+    let (mut rt, broker) = open(dir.path());
+    for (from, to) in [
+        (full as fn(&str) -> Approval, bare as fn(&str) -> Approval),
+        (bare, full),
+        (full, full),
+    ] {
+        for change in ["next", "previous", "denied", "granted", "ended", "armed"] {
+            let (first, _reply) = broker.preview_approval(from("alpha"));
+            let (second, _second_reply) = broker.preview_approval(to("beta"));
+            show(&mut rt);
+            if change == "armed" {
+                // While the buttons of the guard still give way to the others.
+                rt.state.ws.mcp_live.expire_guard();
+                rt.update(|_, _| {});
+                rt.frame(1. / 60.);
+            } else {
+                arm(&mut rt);
+                frames(&mut rt, 30);
+            }
+            assert_eq!(rt.state.ws.mcp_live.selected(), Some(first));
+            if change != "armed" {
+                rt.click(ADD_REASON);
+                press(&mut rt, Key::Text("alpha note".into()));
+                rt.frame(1.);
+            }
+            match change {
+                "next" => rt.click(NEXT),
+                "previous" => rt.click(super::live::PREVIOUS),
+                "denied" => rt.click(&deny_key(first)),
+                "granted" | "armed" => rt.click(&Grant::Once.key(first, true)),
+                _ => {
+                    broker.answer(first, Answer::Deny(String::new()));
+                    rt.update(|_, tx| tx.animated());
+                }
+            }
+            only(&mut rt, change, (first, "alpha"), (second, "beta"), true);
+            assert_eq!(rt.state.ws.mcp_live.selected(), Some(second));
+            for id in [first, second] {
+                broker.answer(id, Answer::Deny(String::new()));
+            }
+            show(&mut rt);
+            frames(&mut rt, 60);
+            assert!(rt.find(APPROVAL).is_none());
+        }
+    }
+}
+
+/// The panel fades when the last request ends. One that arrives meanwhile
+/// does not bring the ended one back.
+#[test]
+fn a_request_that_arrives_while_the_panel_leaves_shows_alone() {
+    let dir = private_dir();
+    let (mut rt, broker) = open(dir.path());
+    for frame in 0..8 {
+        let (first, _reply) = broker.preview_approval(full("alpha"));
+        arm(&mut rt);
+        frames(&mut rt, 30);
+        rt.click(&deny_key(first));
+        frames(&mut rt, frame);
+        let (second, _second_reply) = broker.preview_approval(bare("beta"));
+        rt.update(|_, tx| tx.animated());
+        only(
+            &mut rt,
+            &format!("{frame} frames later"),
+            (first, "alpha"),
+            (second, "beta"),
+            false,
+        );
+        broker.answer(second, Answer::Deny(String::new()));
+        show(&mut rt);
+        frames(&mut rt, 60);
+    }
+}
+
+/// The hover card with a request's whole path or command goes with it.
+#[test]
+fn the_hover_card_of_a_request_goes_with_it() {
+    let dir = private_dir();
+    let (mut rt, broker) = open(dir.path());
+    let (first, _reply) = broker.preview_approval(full("alpha"));
+    let (second, _second_reply) = broker.preview_approval(full("beta"));
+    arm(&mut rt);
+    frames(&mut rt, 30);
+    let (x, y) = rt.find(TARGET).unwrap();
+    rt.pointer_move(x, y);
+    frames(&mut rt, 60);
+    assert!(rt.find(super::TIP).is_some());
+    broker.answer(first, Answer::Deny(String::new()));
+    rt.update(|_, tx| tx.animated());
+    only(&mut rt, "ended", (first, "alpha"), (second, "beta"), true);
+}
+
+/// The parts of one request that come and go leave no copies, and none of them
+/// is taken for another.
+#[test]
+fn the_reason_and_the_steps_come_and_go_at_once() {
+    let dir = private_dir();
+    let (mut rt, broker) = open(dir.path());
+    rt.enable_key_warnings();
+    let (first, _reply) = broker.preview_approval(full("alpha"));
+    arm(&mut rt);
+    frames(&mut rt, 60);
+    let check = |rt: &mut Runtime<App>, change: &str| {
+        rt.frame(0.);
+        for frame in 0..4 {
+            let drawn = present(rt);
+            let leaving = drawn.iter().find(|e| e.exiting);
+            assert!(leaving.is_none(), "{change}, frame {frame}: {leaving:?}");
+            assert_eq!(rt.key_warnings(), Some(&[][..]), "{change}");
+            rt.frame(1. / 60.);
+        }
+        frames(rt, 60);
+    };
+    for change in ["the reason opens", "the reason closes"] {
+        rt.click(ADD_REASON);
+        check(&mut rt, change);
+    }
+    let (second, _second_reply) = broker.preview_approval(bare("beta"));
+    rt.update(|_, tx| tx.animated());
+    check(&mut rt, "another request waits");
+    broker.answer(second, Answer::Deny(String::new()));
+    rt.update(|_, tx| tx.animated());
+    check(&mut rt, "it no longer waits");
+    assert_eq!(rt.state.ws.mcp_live.selected(), Some(first));
+}
+
+/// The controls that serve every request keep the focus from one to the next;
+/// those of a request take it with them.
+#[test]
+fn only_the_shared_controls_keep_the_focus_between_requests() {
+    let dir = private_dir();
+    let (mut rt, broker) = open(dir.path());
+    for (key, stays) in [
+        (NEXT.to_owned(), true),
+        (ADD_REASON.to_owned(), true),
+        (String::from("deny"), false),
+        (String::from("grant"), false),
+    ] {
+        let (first, _reply) = broker.preview_approval(full("alpha"));
+        let (second, _second_reply) = broker.preview_approval(bare("beta"));
+        let (third, _third_reply) = broker.preview_approval(bare("gamma"));
+        arm(&mut rt);
+        let key = match key.as_str() {
+            "deny" => deny_key(first),
+            "grant" => Grant::Once.key(first, true),
+            _ => key,
+        };
+        focus(&mut rt, &key);
+        assert_eq!(rt.focused_key().as_deref(), Some(key.as_str()));
+        broker.answer(first, Answer::Deny(String::new()));
+        arm(&mut rt);
+        assert_eq!(rt.state.ws.mcp_live.selected(), Some(second));
+        let focused = rt.focused_key();
+        assert_eq!(focused.as_deref(), stays.then_some(key.as_str()));
+        for id in [second, third] {
+            broker.answer(id, Answer::Deny(String::new()));
+        }
+        show(&mut rt);
+        frames(&mut rt, 60);
+    }
+}

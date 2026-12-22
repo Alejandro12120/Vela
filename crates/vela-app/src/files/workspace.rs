@@ -568,7 +568,7 @@ impl Workspace {
                     paths,
                     pane: id,
                 });
-                tx.focus_when_shown("delete-cancel", false);
+                tx.focus_when_shown("cancel-delete", false);
             }
             PaneOut::Permissions => {
                 if files.transfers.has_dialog() || files.transfers.permissions.is_some() {

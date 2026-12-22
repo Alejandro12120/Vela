@@ -5,6 +5,7 @@
 use std::{
     borrow::Cow,
     collections::{BTreeSet, HashMap},
+    ffi::OsStr,
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant, SystemTime},
@@ -917,6 +918,19 @@ fn history_heading(item: &Row, has_bottom_pad: bool, t: &Theme) -> El {
     )
 }
 
+/// A name for a dialog's title, which is one line: the middle of a long one
+/// gives way, so the title keeps the extension and what follows the name.
+fn short_name(name: &OsStr) -> String {
+    let name = name.to_string_lossy();
+    let length = name.chars().count();
+    if length <= 28 {
+        return name.into_owned();
+    }
+    let start: String = name.chars().take(17).collect();
+    let end: String = name.chars().skip(length - 10).collect();
+    format!("{start}…{end}")
+}
+
 fn dialog_button(key: &'static str, label: &'static str, t: &Theme) -> El {
     button(key, label, Variant::Secondary, t)
 }
@@ -1026,7 +1040,7 @@ pub fn dialog(queue: &Transfers, server: &str, t: &Theme) -> Option<El> {
             ));
         let title = format!(
             "“{}” already exists at the destination",
-            conflict.existing.name.to_string_lossy()
+            short_name(&conflict.existing.name)
         );
         return Some(modal::overlay(
             "transfer-dialog",
@@ -1041,8 +1055,11 @@ pub fn dialog(queue: &Transfers, server: &str, t: &Theme) -> Option<El> {
     }
     let deletion = queue.deletion.as_ref()?;
     let count = deletion.paths.len();
-    let items = if count == 1 {
-        "1 item".into()
+    let items = if let [path] = deletion.paths.as_slice() {
+        format!(
+            "“{}”",
+            short_name(path.file_name().unwrap_or(path.as_os_str()))
+        )
     } else {
         format!("{count} items")
     };

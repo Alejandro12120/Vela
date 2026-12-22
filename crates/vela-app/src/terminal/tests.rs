@@ -9,15 +9,17 @@ use std::{
 
 use alacritty_terminal::event::{Event as TermEvent, EventListener};
 use rune::{Key, KeyEvent, Mods, Runtime};
+use vela_core::config::Server;
 use vela_terminal::{GridSize, Terminal};
 
 use super::tabs::TEST_COMMAND;
 use crate::{
     App,
     components::session_switch::SessionView,
+    dialogs, form, sidebar,
     test_support::{SftpServer, connected},
-    tests::{frames, press, runtime, secondary, server, settle},
-    workspace::Connection,
+    tests::{click_at, frames, press, rect, right_click, runtime, secondary, server, settle},
+    workspace::{Connection, Dialog},
 };
 
 type Sink = Arc<Mutex<Vec<u8>>>;
@@ -55,9 +57,14 @@ fn terminal_mods() -> Mods {
 /// A connected server over the socket-pair SFTP session, showing one
 /// terminal tab whose input lands in the returned sink.
 fn fixture() -> Option<(Fixture, Sink)> {
+    fixture_with(vec![server("a", "Alpha", false)])
+}
+
+/// The same with these saved servers. "a" is the connected one.
+fn fixture_with(servers: Vec<Server>) -> Option<(Fixture, Sink)> {
     let sftp = SftpServer::start()?;
     let dir = tempfile::tempdir().unwrap();
-    let mut rt = runtime(dir.path(), vec![server("a", "Alpha", false)]);
+    let mut rt = runtime(dir.path(), servers);
     // Stream sessions have no system SSH: new tabs run an idle `cat`.
     TEST_COMMAND.with(|command| {
         *command.borrow_mut() = Some(vela_core::TerminalCommand {
@@ -512,4 +519,156 @@ fn a_switch_never_draws_both_views() {
             assert_eq!(drawn_views(rt), [shown]);
         }
     }
+}
+
+/// Alpha connected and showing its terminal, with Bravo and Charlie saved.
+fn three_servers() -> Option<(Fixture, Sink)> {
+    let names = [("a", "Alpha"), ("b", "Bravo"), ("c", "Charlie")];
+    fixture_with(names.map(|(id, name)| server(id, name, false)).to_vec())
+}
+
+/// Alpha is still selected on its terminal, and what is typed reaches it.
+#[track_caller]
+fn typing_continues(rt: &mut Runtime<App>, sink: &Sink) {
+    frames(rt, 30);
+    assert_eq!(rt.state.ws.selected.as_deref(), Some("a"));
+    assert_eq!(view(rt), Some(SessionView::Terminal));
+    assert_eq!(rt.focused_key().as_deref(), Some("terminal/1"));
+    sink.lock().unwrap().clear();
+    press(rt, Key::Text("ls".into()), Mods::NONE);
+    assert_eq!(*sink.lock().unwrap(), b"ls");
+}
+
+fn choose(rt: &mut Runtime<App>, server: &str, item: &str) {
+    right_click(rt, server);
+    rt.click_by_role("menuitem", item);
+    frames(rt, 30);
+}
+
+#[test]
+fn a_servers_menu_leaves_the_selected_terminal_as_it_was() {
+    let Some((mut f, sink)) = three_servers() else {
+        return;
+    };
+    let rt = &mut f.rt;
+    let fill = |rt: &Runtime<App>, id: &str| {
+        let key = format!("{}/card", sidebar::row_key(id));
+        let card = rt.elements().into_iter();
+        card.filter(|e| e.key.as_deref() == Some(&key))
+            .map(|e| e.fill)
+            .next()
+            .unwrap()
+    };
+    let (selected, plain) = (fill(rt, "a"), fill(rt, "c"));
+    right_click(rt, "c");
+    frames(rt, 30);
+    let menu = rt.state.ws.row_menu.as_ref().map(|menu| menu.id.as_str());
+    assert_eq!(menu, Some("c"));
+    assert_eq!(rt.state.ws.selected.as_deref(), Some("a"));
+    assert_eq!(view(rt), Some(SessionView::Terminal));
+    assert_eq!(fill(rt, "a"), selected);
+    assert_eq!(fill(rt, "b"), plain);
+    assert!(![selected, plain].contains(&fill(rt, "c")));
+    // The two fills are close, so the menu's row has an edge as well.
+    let edge = |rt: &Runtime<App>, id: &str| {
+        let key = sidebar::select_key(id);
+        let mut rows = rt.elements().into_iter();
+        rows.find(|e| e.key.as_deref() == Some(&key))
+            .and_then(|e| e.border_color)
+            .is_some_and(|color| color.a > 0.9)
+    };
+    assert_eq!(["a", "b", "c"].map(|id| edge(rt, id)), [false, false, true]);
+    press(rt, Key::Escape, Mods::NONE);
+    assert!(rt.state.ws.row_menu.is_none());
+    assert_eq!(*sink.lock().unwrap(), b"", "Escape only closes the menu");
+    typing_continues(rt, &sink);
+    assert_eq!(fill(rt, "c"), plain);
+
+    // Clicks outside close it too, on another row or on the terminal.
+    for key in [sidebar::select_key("b"), "terminal/1".into()] {
+        right_click(rt, "c");
+        let [x, y, w, h] = rect(rt, &key);
+        click_at(rt, (x + w - 40., y + h / 2.));
+        assert!(rt.state.ws.row_menu.is_none(), "{key}");
+        typing_continues(rt, &sink);
+    }
+}
+
+#[test]
+fn a_servers_menu_acts_on_its_own_server() {
+    let Some((mut f, sink)) = three_servers() else {
+        return;
+    };
+    let rt = &mut f.rt;
+    let saved = |rt: &Runtime<App>, id: &str| {
+        let servers = &rt.state.ws.servers;
+        servers.iter().find(|server| server.id == id).cloned()
+    };
+    choose(rt, "c", "Pin");
+    settle(rt, |app| !app.ws.saving);
+    assert!(saved(rt, "c").unwrap().pinned);
+    assert!(!saved(rt, "a").unwrap().pinned);
+    typing_continues(rt, &sink);
+
+    choose(rt, "c", "Edit…");
+    let Some(Dialog::Form(form)) = &rt.state.ws.dialog else {
+        panic!("form");
+    };
+    assert_eq!(form.id.as_deref(), Some("c"));
+    press(rt, Key::Text("Delta".into()), Mods::NONE);
+    rt.click(dialogs::CONFIRM);
+    settle(rt, |app| app.ws.dialog.is_none());
+    assert!(saved(rt, "c").unwrap().name.contains("Delta"));
+    typing_continues(rt, &sink);
+
+    choose(rt, "b", "Duplicate…");
+    let Some(Dialog::Form(form)) = &rt.state.ws.dialog else {
+        panic!("form");
+    };
+    let name = &form.inputs[form::Field::Name as usize].text;
+    assert_eq!((&form.id, name.as_str()), (&None, "Bravo duplicate"));
+    rt.click(dialogs::CANCEL);
+    typing_continues(rt, &sink);
+
+    rt.update(|s, tx| s.ws.save_mcp(false, tx, |config| config.enabled = true));
+    settle(rt, |app| app.ws.mcp_header_status("b").is_visible());
+    choose(rt, "b", "MCP Access…");
+    let draft = rt.state.ws.mcp.server_draft().unwrap();
+    assert_eq!(draft.id, "b");
+    press(rt, Key::Escape, Mods::NONE);
+    assert!(!rt.state.ws.mcp.is_open());
+    typing_continues(rt, &sink);
+
+    choose(rt, "b", "Delete…");
+    let question = "Remove “Bravo” from the server list?";
+    let texts = rt.elements().into_iter().filter_map(|e| e.text);
+    assert!(texts.into_iter().any(|text| text == question));
+    rt.click(dialogs::CONFIRM);
+    settle(rt, |app| app.ws.dialog.is_none());
+    assert!(saved(rt, "b").is_none());
+    assert_eq!(rt.state.ws.servers.len(), 2);
+    typing_continues(rt, &sink);
+
+    // Its progress and prompts are on its page.
+    choose(rt, "c", "Connect");
+    assert_eq!(rt.state.ws.selected.as_deref(), Some("c"));
+    assert_eq!(view(rt), Some(SessionView::Terminal));
+}
+
+#[test]
+fn disconnecting_another_server_keeps_the_selected_one() {
+    let (Some((mut f, sink)), Some(other)) = (three_servers(), SftpServer::start()) else {
+        return;
+    };
+    let rt = &mut f.rt;
+    let session = other.session.clone();
+    rt.update(move |s: &mut App, _| {
+        let files = s.ws.new_files("b", "b", session.clone(), "/".into());
+        let connection = connected(&session, SessionView::Files, files);
+        s.ws.connections.insert("b".into(), connection);
+    });
+    frames(rt, 3);
+    choose(rt, "b", "Disconnect");
+    settle(rt, |app| !app.ws.connections.contains_key("b"));
+    typing_continues(rt, &sink);
 }

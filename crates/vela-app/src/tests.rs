@@ -123,7 +123,7 @@ fn key(rt: &mut Runtime<App>, key: Key) {
 }
 
 /// Opens a server's menu as the mouse does.
-fn right_click(rt: &mut Runtime<App>, id: &str) {
+pub(crate) fn right_click(rt: &mut Runtime<App>, id: &str) {
     let (x, y) = rt.find(&sidebar::select_key(id)).unwrap();
     rt.window_secondary_down(x, y);
     rt.window_secondary_up(x, y);
@@ -230,18 +230,46 @@ fn the_pin_button_pins_and_saves() {
 fn right_click_opens_the_row_menu_and_escape_closes_it() {
     let dir = tempfile::tempdir().unwrap();
     let mut rt = three(dir.path());
+    let selected = rt.state.ws.selected.clone();
+    assert_ne!(selected.as_deref(), Some("c"));
     right_click(&mut rt, "c");
     assert_eq!(
         rt.state.ws.row_menu.as_ref().map(|menu| menu.id.as_str()),
         Some("c")
     );
-    assert_eq!(rt.state.ws.selected.as_deref(), Some("c"));
+    assert_eq!(rt.state.ws.selected, selected);
     assert!(rt.find(sidebar::MENU_KEY).is_some());
     for label in ["Connect", "Pin", "Edit…", "Duplicate…", "Delete…"] {
         assert!(rt.find_by_role("menuitem", label).is_ok(), "{label}");
     }
     key(&mut rt, Key::Escape);
     assert!(rt.state.ws.row_menu.is_none());
+    assert_eq!(rt.state.ws.selected, selected);
+}
+
+/// The Menu key and Shift+F10 open the menu of the focused row.
+#[test]
+fn the_keyboard_opens_the_row_menu_and_returns_to_the_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = three(dir.path());
+    rt.click(&sidebar::select_key("b"));
+    let row = sidebar::select_key("c");
+    let focus = row.clone();
+    rt.update(move |_, tx| tx.focus(focus, true));
+    frames(&mut rt, 2);
+    let shift = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    for (open, mods) in [(Key::ContextMenu, Mods::NONE), (Key::Function(10), shift)] {
+        press(&mut rt, open, mods);
+        frames(&mut rt, 30);
+        let menu = rt.state.ws.row_menu.as_ref().map(|menu| menu.id.as_str());
+        assert_eq!(menu, Some("c"));
+        key(&mut rt, Key::Escape);
+        assert_eq!(rt.focused_key(), Some(row.clone()));
+        assert_eq!(rt.state.ws.selected.as_deref(), Some("b"));
+    }
 }
 
 #[test]

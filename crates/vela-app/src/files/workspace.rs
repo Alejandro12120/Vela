@@ -395,6 +395,17 @@ impl Workspace {
         }
     }
 
+    /// Ends the renames in the selected server's panes, as leaving their field
+    /// does.
+    pub fn commit_renames(&mut self, tx: &mut Tx) {
+        if let Some(id) = self.selected.clone()
+            && let Some(files) = self.files_mut(&id)
+        {
+            files.panes_mut().for_each(|pane| pane.commit_rename(tx));
+        }
+        self.dispatch_files(tx);
+    }
+
     /// Carries out what panes asked of the workspace since the last call.
     pub fn dispatch_files(&mut self, tx: &mut Tx) {
         loop {

@@ -954,7 +954,10 @@ impl Workspace {
         self.connections.insert(id.clone(), state);
         if connected {
             self.files_connected(&id, tx);
-            if self.selected.as_deref() == Some(id.as_str()) && self.dialog.is_none() {
+            if self.selected.as_deref() == Some(id.as_str())
+                && self.dialog.is_none()
+                && self.row_menu.is_none()
+            {
                 self.focus_session(tx);
             }
         } else {
@@ -1009,6 +1012,8 @@ impl Workspace {
 
     // ----- Row menu and reordering -----
 
+    /// Opens a server's menu. The selection stays as it is: the menu acts on
+    /// its own server.
     pub fn open_row_menu(&mut self, id: &str, x: f32, y: f32, tx: &mut Tx) {
         if self.dialog.is_some() || self.reorder.is_some() {
             return;
@@ -1022,10 +1027,9 @@ impl Workspace {
         tx.focus_when_shown(format!("{}/0", sidebar::MENU_KEY), false);
     }
 
-    pub fn dismiss_row_menu(&mut self, tx: &mut Tx) {
-        if let Some(menu) = self.row_menu.take() {
-            tx.focus(sidebar::select_key(&menu.id), false);
-        }
+    /// Closes the menu. Rune gives the focus back to what had it before.
+    pub fn dismiss_row_menu(&mut self) {
+        self.row_menu = None;
     }
 
     pub fn row_menu_action(&mut self, action: RowAction, tx: &mut Tx) {
@@ -1033,14 +1037,23 @@ impl Workspace {
             return;
         };
         let id = menu.id;
+        let disconnect = matches!(action, RowAction::Session)
+            && matches!(
+                self.connections.get(&id),
+                Some(Connection::Connected { .. })
+            );
+        if !disconnect && !matches!(action, RowAction::Pin) {
+            // The menu kept a rename open. What follows takes its focus.
+            self.commit_renames(tx);
+        }
         match action {
             RowAction::Session => {
-                if matches!(
-                    self.connections.get(&id),
-                    Some(Connection::Connected { .. })
-                ) {
+                if disconnect {
                     self.disconnect(&id);
                 } else {
+                    // Its progress and prompts appear on its page.
+                    self.select(&id);
+                    tx.focus(sidebar::select_key(&id), false);
                     self.connect(&id, tx);
                 }
             }
@@ -1498,11 +1511,19 @@ impl Workspace {
         }
         self.config_error = None;
         self.servers = servers;
-        self.selected = server
-            .as_ref()
-            .or_else(|| self.servers.first())
-            .map(|server| server.id.clone());
-        self.show_stderr = false;
+        // A new server is selected. An edited one, or the removal of another
+        // one, leaves the selection alone.
+        let selected = match (&server, &existing) {
+            (Some(new), None) => Some(new.id.clone()),
+            _ => self
+                .selected_server()
+                .or_else(|| self.servers.first())
+                .map(|server| server.id.clone()),
+        };
+        if selected != self.selected || existing == self.selected {
+            self.show_stderr = false;
+        }
+        self.selected = selected;
         self.finish_dialog(tx);
         if let Some(server) = server.filter(|server| matches!(server.auth, Auth::Agent { .. }))
             && let Some(client) = self.client.clone()
@@ -1725,7 +1746,7 @@ impl Workspace {
             return true;
         }
         if self.row_menu.is_some() {
-            self.dismiss_row_menu(tx);
+            self.dismiss_row_menu();
             return true;
         }
         let edits = std::mem::take(&mut self.edits_popover);

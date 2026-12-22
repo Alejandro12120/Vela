@@ -690,7 +690,6 @@ fn server_row(server: &Server, y: f32, floating: bool, ws: &Workspace, t: &Theme
     let menu = {
         let id = id.clone();
         move |s: &mut App, press: PointerPress, tx: &mut Tx| {
-            s.ws.select(&id);
             s.ws.open_row_menu(&id, press.x, press.y, tx);
         }
     };
@@ -714,7 +713,16 @@ fn server_row(server: &Server, y: f32, floating: bool, ws: &Workspace, t: &Theme
         .px(8.)
         .gap(8.)
         .radius(6.)
-        .border(1., Color::TRANSPARENT)
+        // The row whose menu is open has the edge of an open button. The
+        // selected row only has a fill.
+        .border(
+            1.,
+            if menu_open {
+                t.control_border
+            } else {
+                Color::TRANSPARENT
+            },
+        )
         .focus_border(t.accent)
         .no_focus_ring()
         .child(labels(server, connection, t))
@@ -773,6 +781,8 @@ fn server_row(server: &Server, y: f32, floating: bool, ws: &Workspace, t: &Theme
         .child(pin_button);
     if selected && !floating {
         card = card.fill(t.selection);
+    } else if menu_open {
+        card = card.fill(t.hover);
     }
     let row = el()
         .key(row_key(&id))
@@ -911,7 +921,7 @@ pub fn row_menu(menu: &RowMenu, server: &Server, connection: Option<&Connection>
             .border(1., t.border)
             .fill(t.raised)
             .shadow(4., 16., t.overlay)
-            .modal_tx(true, |s: &mut App, tx: &mut Tx| s.ws.dismiss_row_menu(tx))
+            .modal(true, |s: &mut App| s.ws.dismiss_row_menu())
             // Scrolling the list away from the menu closes it.
             .modal_wheel_outside(true)
             .on_key(|_: &mut App, event, tx: &mut Tx| match event.key {

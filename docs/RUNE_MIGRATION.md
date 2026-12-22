@@ -99,6 +99,21 @@ the GPUI app is `15fb4c4`. The go/no-go spike is on `spike/rune-ui`.
     two lines always end before the pin button, which used to cover the end of
     a long address. Long names and addresses are cut 28 px sooner even while
     the button is hidden, so that nothing moves when it appears.
+  - **i. A right click on a server only opens its menu** (user request
+    2026-12-22). GPUI also selects the server, which replaces the page and
+    takes the keyboard from the terminal.
+    - While the menu is open its row has the hover fill and the 1 px
+      `control_border` edge of an open button. The fill alone looks too much
+      like the selected row, which has no edge. The menu always acts on its
+      own server.
+    - "Connect" selects the server, because its progress and prompts appear
+      on its page. The other actions leave the selection alone, and so do
+      saving an edited server and deleting one that is not selected. Saving a
+      new or duplicated server still selects it.
+    - Closing the menu gives the focus back to what had it before (Rune's
+      modal does this). A file being renamed stays open while the menu is up,
+      and an action that leaves it commits the name, like any other click.
+    - `VELA_DEV_ROW_MENU` still selects the server.
 
   Anything the spike added that GPUI does not have is out: no "This
   Computer" sidebar card, no "This Computer / Local shell · 142×64" header,

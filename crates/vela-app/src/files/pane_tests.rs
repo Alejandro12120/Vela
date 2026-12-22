@@ -20,7 +20,7 @@ use crate::{
     components::session_switch::SessionView,
     files::{finder, next_pane_id, permissions::PermissionsDialog},
     test_support::{SftpServer, connected},
-    tests::{click_at, frames, press, runtime, secondary, server, settle},
+    tests::{click_at, frames, press, right_click, runtime, secondary, server, settle},
     workspace::Connection,
 };
 
@@ -254,6 +254,48 @@ fn enter_commits_inline_rename() {
     settle(rt, move |_| path.exists());
     assert!(!dir.path().join("a.txt").exists());
     assert_eq!(fs::read(dir.path().join("b.txt")).unwrap(), b"contenido");
+}
+
+/// A right click in the sidebar only opens a menu: a name and a path being
+/// typed go on when it closes. Leaving the name for a dialog commits it.
+#[test]
+fn a_servers_menu_keeps_what_is_being_typed() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.txt"), "contenido").unwrap();
+    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    rt.update(|s, _| s.ws.servers.push(server("b", "Bravo", false)));
+    let path = left(rt).path_key();
+    let focus = path.clone();
+    rt.update(move |_, tx| tx.focus(focus, false));
+    frames(rt, 2);
+    let end = if cfg!(target_os = "macos") {
+        Key::Down
+    } else {
+        Key::End
+    };
+    press(rt, end, secondary());
+    type_text(rt, "/no");
+    right_click(rt, "b");
+    press(rt, Key::Escape, Mods::NONE);
+    assert_eq!(rt.focused_key(), Some(path));
+    type_text(rt, "pe");
+    assert!(left(rt).input.text.ends_with("/nope"));
+
+    update(rt, true, |pane, tx| pane.dev_state("rename", tx));
+    type_text(rt, "b");
+    right_click(rt, "b");
+    press(rt, Key::Escape, Mods::NONE);
+    frames(rt, 30);
+    type_text(rt, "c");
+    assert_eq!(left(rt).rename.as_ref().unwrap().input.text, "bc.txt");
+    assert!(dir.path().join("a.txt").exists());
+    right_click(rt, "b");
+    rt.click_by_role("menuitem", "Edit…");
+    settle(rt, |app| files_of(app).local.rename.is_none());
+    assert!(dir.path().join("bc.txt").exists());
 }
 
 #[test]

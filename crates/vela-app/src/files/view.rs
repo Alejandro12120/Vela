@@ -1139,7 +1139,8 @@ fn rename_field(pane: &Pane, edit: &super::rename::InlineRename, t: &Theme) -> E
             used
         })
         .on_focus_change(move |s: &mut App, focused, tx: &mut Tx| {
-            if !focused {
+            // A server's menu gives the focus back when it closes.
+            if !focused && s.ws.row_menu.is_none() {
                 with_pane(s, id, tx, |pane, tx| {
                     if pane.rename.as_ref().is_some_and(|rename| !rename.busy) {
                         pane.commit_rename(tx);

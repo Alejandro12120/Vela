@@ -1,7 +1,6 @@
 //! The workspace's side of the Files view: finding panes, the shared column
-//! layout, the left pane's source picker and what panes ask of the rest of
-//! the app. GPUI's `Workspace::choose_left`, `sync_left`,
-//! `update_left_dependents`, `wire_remote_pane` and `Panes::new`.
+//! layout, the left pane's source picker and what panes ask of the rest of the
+//! app.
 
 use std::{path::PathBuf, time::Duration};
 

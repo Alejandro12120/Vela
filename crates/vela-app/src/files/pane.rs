@@ -1,8 +1,7 @@
-//! One file pane: GPUI's `pane.rs` and `pane_operations.rs` without the
-//! rendering (see `view.rs`). Async work runs on worker threads and comes
-//! back as `Job`s that find the pane by its id, so a pane replaced in the
-//! meantime ignores them. What needs the workspace (transfers, edits,
-//! terminals, peers) leaves as `PaneOut`.
+//! One file pane: its state and operations (`view.rs` renders it). Async work
+//! runs on worker threads and comes back as `Job`s that find the pane by its
+//! id, so a pane replaced in the meantime ignores them. What needs the
+//! workspace (transfers, edits, terminals, peers) leaves as `PaneOut`.
 
 use std::{
     cell::RefCell,
@@ -376,8 +375,8 @@ impl Pane {
                             pane.input = TextEdit::new(text.as_str());
                             let end = pane.input.text.len();
                             pane.input.set_selection(end, end);
-                            // Both panes take the text. GPUI's remote pane
-                            // lists last after autoconnect and keeps focus.
+                            // Both panes take the text; the remote one lists
+                            // last after autoconnect and keeps focus.
                             let remote = matches!(pane.source, Source::Remote(_));
                             if remote || dev::autoconnect().is_none() {
                                 pane.input.focused = true;
@@ -857,7 +856,7 @@ impl Pane {
         }
     }
 
-    /// The file list's keys (GPUI's `FileList` and `FilePane` contexts).
+    /// The file list's keys.
     pub fn list_key_event(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         let mods = event.mods;
         let plain = !mods.cmd && !mods.alt && !mods.shift && !mods.ctrl;
@@ -904,7 +903,7 @@ impl Pane {
         true
     }
 
-    /// GPUI's `FilePane` context: anywhere in the pane.
+    /// Keys that work anywhere in the pane.
     pub fn pane_key_event(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         let mods = event.mods;
         match &event.key {

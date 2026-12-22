@@ -1,5 +1,5 @@
 //! Vela's theme tokens as Rune colours, the appearance settings that choose
-//! them, and the type scale. Mirrors `crates/vela-app/src/{theme,appearance}.rs`.
+//! them, and the type scale.
 
 use std::path::Path;
 
@@ -101,7 +101,7 @@ impl Theme {
         c.alpha(c.a * self.content_opacity)
     }
 
-    /// `c` at `opacity` times its own alpha, like GPUI's `Rgba::opacity`.
+    /// `c` at `opacity` times its own alpha.
     pub fn fade(c: Color, opacity: f32) -> Color {
         c.alpha(c.a * opacity)
     }
@@ -123,7 +123,7 @@ impl Variant {
 }
 
 /// The appearance settings, the installed themes and the development and
-/// accessibility overrides, as GPUI's `Appearance` global.
+/// accessibility overrides.
 pub struct Appearance {
     pub settings: AppearanceSettings,
     pub themes: Vec<ThemeDef>,
@@ -227,7 +227,7 @@ impl Appearance {
     }
 
     /// The light or dark chrome the platform should draw, or `None` to follow
-    /// the system, as GPUI's `update_native_appearance`.
+    /// the system.
     pub fn native(&self) -> Option<Variant> {
         self.preview
             .as_ref()
@@ -259,7 +259,7 @@ impl Appearance {
     }
 }
 
-/// The UI font GPUI resolves `.SystemUIFont` to on each platform.
+/// The system UI font of each platform.
 pub const UI_FAMILY: &str = if cfg!(target_os = "macos") {
     "system-ui"
 } else if cfg!(windows) {
@@ -268,8 +268,8 @@ pub const UI_FAMILY: &str = if cfg!(target_os = "macos") {
     "IBM Plex Sans"
 };
 
-/// GPUI's type scale: 13 px body on an 18 px line, 12 px metadata and 16 px
-/// dialog titles, regular (400) or medium (500).
+/// The type scale: 13 px body on an 18 px line, 12 px metadata and 16 px dialog
+/// titles, regular (400) or medium (500).
 pub mod type_ {
     use super::TextStyle;
 
@@ -289,7 +289,7 @@ pub fn family_key_eq(left: &str, right: &str) -> bool {
     vela_terminal::hooks::family_key_eq(left, right)
 }
 
-/// The monospace family GPUI uses: Menlo on macOS, Consolas on Windows and
+/// The default monospace family: Menlo on macOS, Consolas on Windows and
 /// fontconfig's monospace match elsewhere.
 pub fn monospace() -> &'static str {
     #[cfg(target_os = "macos")]

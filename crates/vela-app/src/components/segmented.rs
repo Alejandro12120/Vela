@@ -1,8 +1,8 @@
-//! GPUI's segmented control (`components/segmented.rs`): a 2 px padded
-//! group with 10×4 px segments. Arrows move the selection and wrap, skipping
-//! disabled segments. It looks like the Files/Terminal switch (user change
-//! e): a borderless `hover` track, the selected segment raised with a
-//! control-border edge, and the keyboard focus ring around the group.
+//! The segmented control: a 2 px padded group with 10×4 px segments. Arrows
+//! move the selection and wrap, skipping disabled segments. It looks like the
+//! Files/Terminal switch: a borderless `hover` track, the selected segment
+//! raised with a control-border edge, and the keyboard focus ring around the
+//! group.
 
 use std::rc::Rc;
 

@@ -1,9 +1,7 @@
-//! The content pane, as GPUI's `Workspace::content` and `Panes::render`: the
-//! selected server before connecting (name, endpoint, connecting spinner,
-//! error banner and actions) and the connected header with the Files/Terminal
-//! switch, the key exchange indicator, Edits, the terminal buttons and
-//! Disconnect, then the terminal tabs and the session body. The Files area
-//! stays empty until F3.
+//! The content pane: the selected server before connecting (name, endpoint,
+//! connecting spinner, error banner and actions) and the connected header with
+//! the Files/Terminal switch, the key exchange indicator, Edits, the terminal
+//! buttons and Disconnect, then the terminal tabs and the session body.
 
 use rune::{Color, Cx, El, Tx, col, el, row, text};
 use vela_core::{Error, config::Server};
@@ -121,8 +119,8 @@ impl SessionHeaderLayout {
     }
 }
 
-/// A header label's width in the UI font at medium weight, rounded up, as
-/// GPUI's `header_text_width`: it decides which header variant to draw.
+/// A header label's width in the UI font at medium weight, rounded up. It
+/// decides which header variant to draw.
 pub fn label_width(label: &str, size: f32) -> f32 {
     let line = label.split('\n').next().unwrap_or_default();
     let mut style = rune::TextStyle::new(size, 500.);
@@ -534,9 +532,7 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
         0.
     };
     let pane_width = cx.window_width() - sidebar_width;
-    // The pill switch (change c) is wider than GPUI's two buttons; its laid
-    // out width keeps GPUI's rule that the label drops before the name or
-    // destination truncates.
+    // The label drops before the name or destination truncates.
     let switch_width = cx.layout_size("session-switch").map_or(
         4. + 2.
             + 2. * (16. + 14. + 6. + 2.)
@@ -544,8 +540,8 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
             + label_width("Terminal", 13.),
         |size| size[0],
     );
-    // GPUI's `session_identity_content_width`: sidebar toggle, gaps, the
-    // view switch, the name and `user@host` (at least its 80 px minimum).
+    // The width the session's identity needs: sidebar toggle, gaps, the view
+    // switch, the name and `user@host` (at least its 80 px minimum).
     let destination = format!("{}@{}", server.user, server.host);
     let identity = 24.
         + 16.
@@ -730,8 +726,8 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
     session
 }
 
-/// GPUI's `session_action_button`: a labelled header button that becomes a
-/// 26 px icon button with a tooltip when the header runs out of room.
+/// A labelled header button that becomes a 26 px icon button with a tooltip
+/// when the header runs out of room.
 fn session_action_button(key: &str, name: IconName, label: &str, icon_only: bool, t: &Theme) -> El {
     if icon_only {
         icon_button(key, label, name, Variant::Secondary, t)
@@ -744,8 +740,8 @@ fn session_action_button(key: &str, name: IconName, label: &str, icon_only: bool
     .h(ICON_BUTTON_WIDTH)
 }
 
-/// GPUI's `Panes::body`: the Files or Terminal view; for `motion::FAST`
-/// after a switch the new view fades in over the old one.
+/// The Files or Terminal view; for `motion::FAST` after a switch the new view
+/// fades in over the old one.
 fn body(
     server: &str,
     current: SessionView,

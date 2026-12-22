@@ -1,5 +1,5 @@
-//! GPUI's glass opacity slider: 200 px wide, 24 px high, a 4 px track and a
-//! 14 px knob, 30–100 % in 5 % steps.
+//! The glass opacity slider: 200 px wide, 24 px high, a 4 px track and a 14 px
+//! knob, 30–100 % in 5 % steps.
 
 use rune::{El, el};
 

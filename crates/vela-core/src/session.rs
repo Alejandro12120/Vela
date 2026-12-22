@@ -698,7 +698,7 @@ impl Session {
         let control_dir = terminal.1.clone();
         // El proceso, las lecturas concurrentes y la espera viven dentro de
         // `run`, en el worker Tokio `vela-network`. Así se puede llamar desde
-        // el hilo de GPUI (sin reactor) y una desconexión aborta la operación:
+        // el hilo de la interfaz (sin reactor) y una desconexión aborta la operación:
         // `kill_on_drop(true)` mata al `ssh` hijo y el `oneshot` devuelve
         // `BrokenPipe` al llamante.
         self.run(move |_sftp| async move {

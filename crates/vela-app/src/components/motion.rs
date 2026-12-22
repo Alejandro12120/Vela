@@ -1,6 +1,5 @@
-//! Shared motion constants and helpers, as GPUI's `components/motion.rs`:
-//! short transitions that never delay input. Rune renders the end state
-//! under Reduce Motion.
+//! Shared motion constants and helpers: short transitions that never delay
+//! input. Rune renders the end state under Reduce Motion.
 
 use rune::{Curve, Easing, El, LoopSpec, Spring, Transition};
 
@@ -13,18 +12,18 @@ pub const SPIN: f64 = 0.9;
 /// Period of the connecting pulse, in seconds.
 pub const PULSE: f64 = 1.2;
 
-/// GPUI's `SpringConfig::new(520, 44, 1)`: roughly critically damped,
+/// A spring of stiffness 520, damping 44 and mass 1: roughly critically damped,
 /// settling in about 250 ms.
 pub fn spring() -> Spring {
     Spring::from_stiffness_damping(520., 44., 1.)
 }
 
-/// Fades the element in from `rise` px below its place, as GPUI's `appear`.
+/// Fades the element in from `rise` px below its place.
 pub fn appear(el: El, rise: f32) -> El {
     el.transition(Transition::offset(0., rise).combined(Transition::opacity()))
 }
 
-/// GPUI's `ease_out_quint`.
+/// The "ease out quint" curve.
 const OUT_QUINT: Easing = Easing::cubic(0.22, 1., 0.36, 1.);
 
 /// Fades the element in from `rise` px below its place over `enter` seconds
@@ -50,8 +49,8 @@ pub fn fade(el: El) -> El {
     el.transition(Transition::opacity())
 }
 
-/// Turns the element one full turn per 0.9 s. A spinner shows ongoing work,
-/// so it keeps turning under Reduce Motion, as GPUI's does.
+/// Turns the element one full turn per 0.9 s. A spinner shows ongoing work, so
+/// it keeps turning under Reduce Motion.
 pub fn spin(el: El) -> El {
     el.looping(LoopSpec::rotation(SPIN).essential(true))
 }

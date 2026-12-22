@@ -1,9 +1,9 @@
-//! Buttons: GPUI's 30 px shell with a 6 px radius and medium 13 px text,
-//! drawn as filled pills (user change e). Nothing draws a coloured border:
-//! rest, hover and pressed are neutral tints of the text colour, a selected
-//! button is raised like the Files/Terminal pill, and primary and
-//! destructive actions keep their semantic fills. Keyboard focus draws an
-//! accent ring just outside the pill, after Tab only.
+//! Buttons: a 30 px shell with a 6 px radius and medium 13 px text, drawn as
+//! filled pills. Nothing draws a coloured border: rest, hover and pressed are
+//! neutral tints of the text colour, a selected button is raised like the
+//! Files/Terminal pill, and primary and destructive actions keep their semantic
+//! fills. Keyboard focus draws an accent ring just outside the pill, after Tab
+//! only.
 
 use rune::{Color, El, row, text};
 
@@ -52,8 +52,8 @@ pub fn raised(el: El, t: &Theme) -> El {
         .shadow(1., 2., Theme::fade(t.overlay, 0.5))
 }
 
-/// A filled pill: neutral at rest, or raised when `selected`. The 1 px
-/// border stays transparent so the size matches GPUI's bordered buttons.
+/// A filled pill: neutral at rest, or raised when `selected`. The 1 px border
+/// stays transparent so its size matches a bordered control.
 pub fn pill(el: El, selected: bool, t: &Theme) -> El {
     let el = focus(el.border(1., Color::TRANSPARENT), t);
     if selected {
@@ -64,9 +64,8 @@ pub fn pill(el: El, selected: bool, t: &Theme) -> El {
     }
 }
 
-/// A control with no fill at rest (toolbar icons, disclosures, text
-/// actions), as GPUI drew them: neutral hover and press tints and the focus
-/// ring.
+/// A control with no fill at rest (toolbar icons, disclosures, text actions):
+/// neutral hover and press tints and the focus ring.
 pub fn ghost(el: El, t: &Theme) -> El {
     let (_, hover, press) = neutral(t);
     focus(el.hover_fill(hover).press_fill(press), t)

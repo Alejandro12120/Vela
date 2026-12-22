@@ -1,4 +1,4 @@
-//! The Files/Terminal switch in the connected header (user change c): icon
+//! The Files/Terminal switch in the connected header: icon
 //! and label pills on a filled track, the selected pill raised on the panel
 //! colour with a control border so it stands out in light mode too.
 

@@ -1,6 +1,5 @@
 //! The Files view: two panes, the split between them and the transfer strip
-//! under them. GPUI's `Pane::render`, `Columns`, `file_layout::handle` and
-//! `Panes::body`.
+//! under them.
 
 use std::{path::PathBuf, rc::Rc, sync::Arc, time::SystemTime};
 
@@ -140,8 +139,8 @@ fn selection_mode(mods: rune::Mods) -> Selection {
     }
 }
 
-/// GPUI's toolbar `icon_button`: 24 × 28, a 6 px radius, the icon in the
-/// text colour, or the control border colour when unavailable.
+/// A toolbar icon button: 24 × 28, a 6 px radius, the icon in the text colour,
+/// or the control border colour when unavailable.
 fn tool_button(key: String, label: &str, name: IconName, enabled: bool, t: &Theme) -> El {
     let mut button = el()
         .key(key)
@@ -357,15 +356,15 @@ fn path_bar(pane: &Pane, t: &Theme) -> El {
     .on_focus_change(move |s: &mut App, focused, tx: &mut Tx| {
         with_pane(s, id, tx, |pane, _| pane.path_focus(focused));
     });
-    // GPUI's field keeps its caret, at the end of the path, in view after
-    // blur, so a long path shows its tail. Rune rests a blurred field at its
-    // start, so the blurred field hides its text and an end-aligned copy under
-    // it shows the tail. The field stays on top and takes every click, and
-    // the tree keeps one shape so focusing the field doesn't remount it.
+    // A long path shows its tail while the field is not focused. Rune rests a
+    // blurred field at its start, so the blurred field hides its text and an
+    // end-aligned copy under it shows the tail. The field stays on top and
+    // takes every click, and the tree keeps one shape so focusing the field
+    // doesn't remount it.
     let focused = pane.input.focused;
     let shown = |color: Color| if focused { color } else { Color::TRANSPARENT };
-    // The 8 px padding plus the 1 px border, clipped inside as GPUI clips the
-    // text to the field's content box.
+    // The 8 px padding plus the 1 px border, clipped inside to keep the text in
+    // the field's content box.
     let tail = el()
         .absolute(0., 0.)
         .w_full()
@@ -426,9 +425,8 @@ fn external_drop_zone(
     }
     let id = pane.id;
     let hover_folder = folder.clone();
-    // GPUI's `drag_over`: the zone under the drag takes a selection tint,
-    // a folder row in full and the pane's own zones at 35 %. Folder rows
-    // tint themselves.
+    // The zone under the drag takes a selection tint, a folder row in full and
+    // the pane's own zones at 35 %. Folder rows tint themselves.
     let mut element = element;
     if folder.is_none() && pane.external_hover == Some(None) && pane.external_zone == zone {
         element = element.fill(t.text_selection.alpha(t.text_selection.a * 0.35));
@@ -466,7 +464,7 @@ fn external_drop_zone(
                 "Finder drop: hover {over}, {} paths",
                 paths.len()
             ));
-            // GPUI accepted only Copy, so originals are never moved.
+            // Copy is the only action accepted, so originals are never moved.
             if over {
                 tx.set_drop_operation(Some(rune::DragOperation::Copy));
             }
@@ -709,8 +707,8 @@ fn file_drag(pane: &Pane, path: &Arc<std::path::Path>, name: &str) -> (FileDrag,
     )
 }
 
-/// GPUI's `DragChip`: the item's icon and name, or the item count, on a
-/// raised 26 px chip with an accent border, 8 px from the pointer.
+/// The drag chip: the item's icon and name, or the item count, on a raised 26
+/// px chip with an accent border, 8 px from the pointer.
 pub fn drag_chip(label: &str, name: IconName, t: &Theme) -> El {
     el().pl(8.).pt(8.).child(
         row()
@@ -1150,11 +1148,11 @@ fn footer(pane: &Pane, picker: Option<&Picker>, t: &Theme) -> El {
     footer
 }
 
-/// GPUI's `LeftPicker`: a 22 px button naming the left pane's source, with
-/// a menu of Local and the other saved servers above it.
+/// A 22 px button naming the left pane's source, with a menu of Local and the
+/// other saved servers above it.
 fn picker_view(pane: &Pane, picker: &Picker, t: &Theme) -> El {
     let id = pane.id;
-    // GPUI's Secondary button with the footer's 12 px text, medium.
+    // A secondary button with the footer's 12 px text, medium.
     let trigger = button::shell("left-source", Variant::Secondary, t)
         .label(format!("Left pane source: {}", picker.label))
         .help(picker.label.as_str())
@@ -1162,8 +1160,7 @@ fn picker_view(pane: &Pane, picker: &Picker, t: &Theme) -> El {
         .min_w(0.)
         .px(4.)
         .gap(4.)
-        // GPUI builds it with `button(.., "", ..)`: the empty label still
-        // takes one gap before the name.
+        // One gap before the name.
         .child(el())
         .child(
             text(picker.label.as_str())

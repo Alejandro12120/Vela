@@ -1,6 +1,5 @@
-//! The Files panes on Rune's headless runtime, ported from GPUI's
-//! `pane_keyboard_tests.rs`, `pane_cut_tests.rs`, `pane_permissions_tests.rs`
-//! and `pane_perf_tests.rs`. Each test connects a server over the
+//! The Files panes on Rune's headless runtime: keyboard, cut and paste,
+//! permissions and large listings. Each test connects a server over the
 //! socket-pair SFTP session (skipped without the system `sftp-server`) and
 //! roots the local pane at a temporary folder, so local and remote panes run
 //! their real listing, rename, move and chmod paths.
@@ -212,7 +211,7 @@ fn files_in(count: usize) -> tempfile::TempDir {
     dir
 }
 
-// GPUI's pane_keyboard_tests.rs.
+// Keyboard.
 
 #[test]
 fn scrolling_the_file_list_dismisses_its_menu() {
@@ -704,7 +703,7 @@ fn refresh_toolbar_shows_its_shortcut() {
     );
 }
 
-// GPUI's pane_cut_tests.rs.
+// Cut and paste.
 
 #[test]
 fn paste_rules_follow_drag_moves() {
@@ -1017,7 +1016,7 @@ fn disconnecting_forgets_a_remote_cut() {
     assert_eq!(cut_paths(rt), None);
 }
 
-// GPUI's pane_permissions_tests.rs.
+// Permissions.
 
 fn mode(path: &Path) -> u32 {
     fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
@@ -1206,7 +1205,7 @@ fn the_octal_field_validates_and_makes_every_bit_explicit() {
     assert_eq!(mode(&remote.join("b.sh")), 0o4755);
 }
 
-// GPUI's pane_perf_tests.rs.
+// Large listings.
 
 #[test]
 #[ignore = "10k pane rows performance benchmark"]

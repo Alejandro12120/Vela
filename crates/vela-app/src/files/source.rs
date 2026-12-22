@@ -1,7 +1,6 @@
-//! Where a pane's files live: this computer or a server connection. GPUI's
-//! `pane::Source` with its listing and file operations. Jobs run on worker
-//! threads, so local filesystem calls run in place instead of on an
-//! executor.
+//! Where a pane's files live: this computer or a server connection. Holds its
+//! listing and file operations. Jobs run on worker threads, so local filesystem
+//! calls run in place instead of on an executor.
 
 use std::{
     borrow::Cow,

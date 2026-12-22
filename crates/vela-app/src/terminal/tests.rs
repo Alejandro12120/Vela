@@ -1,7 +1,6 @@
-//! Terminal tabs in the workspace on Rune's headless runtime, ported from
-//! GPUI's `terminal/view.rs` window tests and `terminal_workspace.rs`: key
-//! routing, tab shortcuts, font size for every terminal, Copy on Select, the
-//! tab strip and header buttons, clean exits and live palettes.
+//! Terminal tabs in the workspace on Rune's headless runtime: key routing, tab
+//! shortcuts, font size for every terminal, Copy on Select, the tab strip and
+//! header buttons, clean exits and live palettes.
 
 use std::{
     sync::{Arc, Mutex},
@@ -192,7 +191,7 @@ fn keyboard_routes_control_text_and_workspace_shortcuts() {
     assert_eq!(*sink.lock().unwrap(), b"a\t\x1b\r\x03");
 }
 
-/// GPUI's font-size chords: Spanish and US grow, shrink and reset.
+/// The font-size chords: Spanish and US grow, shrink and reset.
 fn font_keys() -> [(char, Mods); 4] {
     if cfg!(target_os = "macos") {
         let cmd = Mods {
@@ -367,7 +366,7 @@ fn a_clean_exit_closes_its_tab_and_the_last_returns_to_files() {
 }
 
 #[test]
-fn strip_and_header_follow_gpui() {
+fn strip_and_header_lay_out_the_tabs() {
     let Some((mut f, _)) = fixture() else {
         return;
     };

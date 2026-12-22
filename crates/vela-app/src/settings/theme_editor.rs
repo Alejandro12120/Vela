@@ -1,6 +1,5 @@
-//! The theme editor, as GPUI's `theme_editor.rs`: a panel pinned inside the
-//! Settings modal that previews its draft on the whole app until it is saved
-//! or closed.
+//! The theme editor: a panel pinned inside the Settings modal that previews its
+//! draft on the whole app until it is saved or closed.
 
 use std::{collections::HashMap, ffi::OsStr, path::Path};
 
@@ -385,7 +384,7 @@ impl Workspace {
         );
     }
 
-    /// Tab stays inside the editor, as in GPUI.
+    /// Tab stays inside the editor.
     fn editor_tab(&mut self, backwards: bool, tx: &mut Tx) -> bool {
         let last = if self.draft_is_valid() { SAVE } else { CANCEL };
         let (edge, target) = if backwards {

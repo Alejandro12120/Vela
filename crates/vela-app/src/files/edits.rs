@@ -1,6 +1,6 @@
-//! Remote edits: GPUI's `edits_view.rs`. A remote file opens as a local
-//! copy in the editor; saves upload after a debounce, a changed remote file
-//! asks before it is overwritten, and the Edits popover lists every copy.
+//! Remote edits: a remote file opens as a local copy in the editor; saves
+//! upload after a debounce, a changed remote file asks before it is
+//! overwritten, and the Edits popover lists every copy.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -143,8 +143,7 @@ impl Edits {
         result
     }
 
-    /// Stops the watcher and the index worker, then removes the synced
-    /// copies, as GPUI does on quit.
+    /// Stops the watcher and the index worker, then removes the synced copies.
     pub fn shutdown(&mut self) {
         self.watch.take();
         self.activity.clear();
@@ -960,7 +959,7 @@ pub fn dialog(dialog: &EditDialog, t: &Theme) -> El {
     )
 }
 
-/// GPUI's `edit_header` count chip, beside the Edits label.
+/// The count chip beside the Edits label.
 pub fn header_count(count: usize, t: &Theme) -> Option<El> {
     show_edit_count(count).then(|| {
         text(count.to_string())

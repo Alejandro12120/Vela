@@ -1,6 +1,5 @@
-//! The dropdown pickers of the Editor and Terminal pages, as GPUI's
-//! `render_settings_picker`: a trigger naming the choice and a menu fitted to
-//! the page's viewport.
+//! The dropdown pickers of the Editor and Terminal pages: a trigger naming the
+//! choice and a menu fitted to the page's viewport.
 
 use std::path::{Path, PathBuf};
 

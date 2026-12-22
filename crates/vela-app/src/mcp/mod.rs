@@ -1,9 +1,8 @@
-//! The MCP screens, as GPUI's `mcp_view.rs`: the configuration in mcp.toml,
-//! the dialogs over the window (Connect Agents, a server's access sheet, the
-//! profile editor, the rollback limits and their confirmations) and the
-//! server header's MCP button. Settings → MCP is in [`settings`], the sheets
-//! in [`permissions`], the agent installer in [`harnesses`] and what agents do
-//! while Vela runs in [`live`].
+//! The MCP screens: the configuration in mcp.toml, the dialogs over the window
+//! (Connect Agents, a server's access sheet, the profile editor, the rollback
+//! limits and their confirmations) and the server header's MCP button. Settings
+//! → MCP is in [`settings`], the sheets in [`permissions`], the agent installer
+//! in [`harnesses`] and what agents do while Vela runs in [`live`].
 
 pub mod harnesses;
 pub mod live;

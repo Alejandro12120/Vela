@@ -1,6 +1,5 @@
-//! The Permissions dialog of remote file panes: GPUI's
-//! `permissions_dialog.rs`. A read/write/execute grid, an octal field, the
-//! special bits and, for folders, how far the change reaches.
+//! The Permissions dialog of remote file panes. A read/write/execute grid, an
+//! octal field, the special bits and, for folders, how far the change reaches.
 //! Multi-selections are tri-state; only the bits the user changes are applied.
 
 use std::{

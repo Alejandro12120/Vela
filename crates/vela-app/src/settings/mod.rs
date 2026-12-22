@@ -1,7 +1,6 @@
-//! Settings, as GPUI's `settings_view.rs`: an animated modal over the
-//! workspace with a searchable nav column and one page per section. The state
-//! lives in [`SettingsPage`]; changes apply at once and settings.toml is
-//! written off the UI thread, one save at a time.
+//! Settings: an animated modal over the workspace with a searchable nav column
+//! and one page per section. The state lives in [`SettingsPage`]; changes apply
+//! at once and settings.toml is written off the UI thread, one save at a time.
 
 pub mod color_picker;
 pub mod field;

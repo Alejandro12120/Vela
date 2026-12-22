@@ -193,7 +193,7 @@ impl Files {
     }
 
     /// The chip under the pointer while the native drag is over the view. The
-    /// drag's own picture is empty, as GPUI's was outside the window.
+    /// drag's own picture is empty.
     pub fn native_chip(&self, t: &Theme) -> Option<El> {
         let native = self
             .native_drag

@@ -8,7 +8,7 @@ use std::{
 };
 
 use tokio::{
-    runtime::{Builder, Handle, Runtime},
+    runtime::{Builder, Handle},
     sync::{mpsc, oneshot, watch},
 };
 use vela_core::{Session, edit::Edit};
@@ -367,8 +367,6 @@ pub struct Worker {
     enabled: watch::Sender<bool>,
     done: oneshot::Receiver<()>,
     pub runtime: Handle,
-    #[cfg(any(test, feature = "test-support"))]
-    test_runtime: Option<Runtime>,
 }
 
 impl Worker {
@@ -378,7 +376,13 @@ impl Worker {
         ui: mpsc::UnboundedSender<UiRequest>,
     ) -> io::Result<Self> {
         let runtime = Builder::new_current_thread().enable_all().build()?;
-        let (worker, control, finished) = Self::with_runtime(&runtime);
+        let (enabled, control) = watch::channel(true);
+        let (finished, done) = oneshot::channel();
+        let worker = Self {
+            enabled,
+            done,
+            runtime: runtime.handle().clone(),
+        };
         std::thread::Builder::new()
             .name("vela-mcp".into())
             .spawn(move || {
@@ -387,43 +391,6 @@ impl Worker {
                 let _ = finished.send(());
             })?;
         Ok(worker)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn start_for_gpui_test(
-        broker: Broker,
-        path: PathBuf,
-        ui: mpsc::UnboundedSender<UiRequest>,
-    ) -> io::Result<Self> {
-        let runtime = Builder::new_current_thread().enable_all().build()?;
-        let (mut worker, control, finished) = Self::with_runtime(&runtime);
-        let (started, ready) = oneshot::channel();
-        runtime.spawn(async move {
-            let _ = started.send(());
-            Handler { broker, ui }.listen(path, control).await;
-            let _ = finished.send(());
-        });
-        // GPUI's test scheduler requires wakeups on the test thread. Drive the
-        // listener through its first poll before returning to GPUI.
-        runtime.block_on(ready).expect("MCP listener task started");
-        worker.test_runtime = Some(runtime);
-        Ok(worker)
-    }
-
-    fn with_runtime(runtime: &Runtime) -> (Self, watch::Receiver<bool>, oneshot::Sender<()>) {
-        let (enabled, control) = watch::channel(true);
-        let (finished, done) = oneshot::channel();
-        (
-            Self {
-                enabled,
-                done,
-                runtime: runtime.handle().clone(),
-                #[cfg(any(test, feature = "test-support"))]
-                test_runtime: None,
-            },
-            control,
-            finished,
-        )
     }
 
     pub fn set_enabled(&self, enabled: bool) {
@@ -436,11 +403,6 @@ impl Worker {
 
     pub async fn shutdown(self) {
         drop(self.enabled);
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some(runtime) = self.test_runtime {
-            let _ = runtime.block_on(self.done);
-            return;
-        }
         let _ = self.done.await;
     }
 }

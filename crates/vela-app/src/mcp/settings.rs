@@ -1,6 +1,5 @@
-//! Settings → MCP, as GPUI's `mcp_view/settings.rs`: the global switch,
-//! agents, behaviour and privacy, the permission profiles with the rule
-//! tester, and rollback storage.
+//! Settings → MCP: the global switch, agents, behaviour and privacy, the
+//! permission profiles with the rule tester, and rollback storage.
 
 use rune::{El, TextEdit, Tx, col, el, row, text};
 use vela_mcp::{

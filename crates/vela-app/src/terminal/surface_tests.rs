@@ -1,6 +1,5 @@
-//! The surface's tests, ported from GPUI's `terminal/view.rs` and
-//! `terminal/element.rs`: tab state and lifecycle, Run targets, palettes,
-//! IME, the PTY reaching the grid, row reuse and font-size refits.
+//! The surface's tests: tab state and lifecycle, Run targets, palettes, IME,
+//! the PTY reaching the grid, row reuse and font-size refits.
 
 use std::{
     sync::{Arc, Mutex},
@@ -262,8 +261,8 @@ fn ime_sends_only_the_utf8_commit() {
     assert!(pane.marked.is_none());
 }
 
-/// GPUI's engine test, through the Rune surface: PTY output reaches the
-/// rows it draws, and a new layout resizes the grid and the PTY.
+/// PTY output reaches the rows it draws, and a new layout resizes the grid and
+/// the PTY.
 #[test]
 fn pty_output_reaches_grid_and_can_resize() {
     let mut pane = pane();
@@ -286,9 +285,8 @@ fn pty_output_reaches_grid_and_can_resize() {
     assert_eq!((grid.columns(), grid.screen_lines()), (100, 30));
 }
 
-/// GPUI's `trimmed_rows_match_full_cell_rendering`, for Rune's row reuse:
-/// an incremental refresh keeps unchanged rows and draws what a full
-/// rebuild draws.
+/// An incremental refresh keeps unchanged rows and draws what a full rebuild
+/// draws.
 #[test]
 fn reused_rows_match_a_full_rebuild() {
     let mut pane = pane();
@@ -372,8 +370,8 @@ fn larger_font_shrinks_grid() {
     };
     let before = size(&pane);
     let font = pane.settings.size;
-    // GPUI grows one point; the headless fallback face can round two sizes
-    // to the same cell width, so this grows four.
+    // The headless fallback face can round two sizes to the same cell width, so
+    // this grows four points instead of one.
     pane.apply_font_size(font + 4.);
     let after = size(&pane);
     assert!(after.0 < before.0, "cols {before:?} -> {after:?}");

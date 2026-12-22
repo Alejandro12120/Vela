@@ -1,5 +1,4 @@
-//! Settings on Rune's headless runtime, ported from GPUI's
-//! `settings_view.rs`, `theme_editor.rs` and `glass_settings.rs` tests.
+//! Settings on Rune's headless runtime.
 
 use std::path::{Path, PathBuf};
 

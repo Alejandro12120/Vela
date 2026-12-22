@@ -1,6 +1,5 @@
-//! The Files view: two panes with a draggable split over the session's
-//! transfer queue. GPUI's `Panes` (`file_workspace.rs`) and the modules it
-//! uses, ported to Rune.
+//! The Files view: two panes with a draggable split over the session's transfer
+//! queue.
 
 pub mod drop_target;
 pub mod edits;

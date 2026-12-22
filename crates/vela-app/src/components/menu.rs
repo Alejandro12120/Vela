@@ -1,5 +1,5 @@
-//! Menus: GPUI's `menu_item` (28 px rows, 8 px padding, 6 px radius, a
-//! 16 px icon and a medium 13 px label) inside the floating `panel`.
+//! Menus: `menu_item` (28 px rows, 8 px padding, 6 px radius, a 16 px icon and
+//! a medium 13 px label) inside the floating `panel`.
 
 use rune::{El, el, row, text};
 
@@ -58,7 +58,7 @@ pub fn menu_item(
     }
 }
 
-/// A 1 px separator with 4 px above and below, 9 px in all, as GPUI's.
+/// A 1 px separator with 4 px above and below, 9 px in all.
 pub fn separator(t: &Theme) -> El {
     el().h(9.).py(4.).child(el().h(1.).w_full().fill(t.border))
 }

@@ -8,7 +8,7 @@ description = "The app side of Vela's MCP server: the broker that asks for appro
 
 [features]
 dev = ["vela-mcp/dev"]
-# Approvals and a listener that a UI test can drive without a client.
+# Approvals that a UI test can drive without a client.
 test-support = []
 
 [dependencies]

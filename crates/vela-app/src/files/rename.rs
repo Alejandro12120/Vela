@@ -1,4 +1,4 @@
-//! Inline rename: GPUI's `rename.rs`, with a Rune `TextEdit` for the field.
+//! Inline rename, with a Rune `TextEdit` for the field.
 
 use std::{
     ops::Range,

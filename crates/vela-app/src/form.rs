@@ -1,6 +1,6 @@
-//! The server form (new, edit, duplicate), as GPUI's `form.rs`: every field,
-//! the agent key picker, a key file, password mode, Advanced Options and
-//! validation, plus the sidebar icon picker of user change a.
+//! The server form (new, edit, duplicate): every field, the agent key picker, a
+//! key file, password mode, Advanced Options and validation, plus the sidebar
+//! icon picker.
 
 use std::{
     path::{Path, PathBuf},
@@ -116,7 +116,7 @@ pub struct Form {
     /// The sidebar icon id shown in the picker button.
     pub icon: &'static str,
     pub icon_picker: bool,
-    /// The input holding focus, for GPUI's accent border (see
+    /// The input holding focus, for its accent border (see
     /// `components::text_input`).
     pub focused: Option<usize>,
 }
@@ -966,7 +966,7 @@ fn key_section(form: &Form, t: &Theme) -> El {
 fn key_notice(form: &Form, t: &Theme) -> Option<El> {
     let message: Option<&str> = match &form.keys {
         Keys::Loading(_) => {
-            // GPUI keeps the row while loading and fills it after 2 s.
+            // The row stays while loading and fills after 2 s.
             Some(if form.unlock_hint() {
                 "If Bitwarden asks you to unlock it, unlock it and wait."
             } else {

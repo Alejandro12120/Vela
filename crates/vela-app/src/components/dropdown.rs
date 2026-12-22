@@ -1,6 +1,6 @@
-//! GPUI's dropdown (`components/dropdown.rs`): a 4 px padded panel at least
-//! 220 px wide and at most 320 px high, on the raised surface with an 8 px
-//! radius, a border and a soft shadow, holding 28 px rows.
+//! The dropdown: a 4 px padded panel at least 220 px wide and at most 320 px
+//! high, on the raised surface with an 8 px radius, a border and a soft shadow,
+//! holding 28 px rows.
 
 use rune::{El, col, row, text};
 

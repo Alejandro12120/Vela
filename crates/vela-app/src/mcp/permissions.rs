@@ -1,6 +1,5 @@
-//! A server's MCP access sheet and the profile editor, as GPUI's
-//! `mcp_view/permissions.rs`. Both edit a draft and save it only when it
-//! changed and is valid; closing with changes asks first.
+//! A server's MCP access sheet and the profile editor. Both edit a draft and
+//! save it only when it changed and is valid; closing with changes asks first.
 
 use rune::{Color, El, Key, TextEdit, TextStyle, Tx, col, row, text};
 use vela_core::Auth;
@@ -1319,7 +1318,7 @@ fn rule_list(
         .py(8.)
         .gap(4.)
         .child(text(label).font(type_::BODY).color(t.text));
-    // An empty chip row still counts for the gap above the field, as in GPUI.
+    // An empty chip row still counts for the gap above the field.
     list = list.child(chips);
     let Some(inputs) = inputs else { return list };
     list.child(

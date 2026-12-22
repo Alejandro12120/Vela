@@ -1,5 +1,5 @@
-//! Shared Files preferences and the resize handles: GPUI's `file_layout.rs`.
-//! A drag previews the new widths and saves once on release.
+//! Shared Files preferences and the resize handles. A drag previews the new
+//! widths and saves once on release.
 
 use vela_core::settings::{ColumnWidths, FilePaneSettings, FilesSettings, SortColumn};
 

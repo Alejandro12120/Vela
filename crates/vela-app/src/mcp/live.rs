@@ -1,6 +1,6 @@
-//! What agents do while Vela runs, as GPUI's `mcp_view/live.rs`: the broker's
-//! worker, the approval requests with their click guard, the denial reason,
-//! the Edits warning, and the Agents button with its activity popover.
+//! What agents do while Vela runs: the broker's worker, the approval requests
+//! with their click guard, the denial reason, the Edits warning, and the Agents
+//! button with its activity popover.
 
 use std::{
     cell::Cell,
@@ -719,7 +719,7 @@ pub fn view(ws: &Workspace, t: &Theme, cx: &mut Cx<App>) -> Option<El> {
     }
     // When the control with the focus goes away, Rune hands the focus to the
     // next one. That must never be a grant button, nor whatever lies behind a
-    // request that was just answered: the focus ends with it, as in GPUI.
+    // request that was just answered: the focus ends with it.
     if before.is_some() || drawn.is_some() {
         cx.no_focus_rescue();
     }

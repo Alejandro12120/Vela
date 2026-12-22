@@ -1,8 +1,6 @@
 //! What the engine asks of the app that embeds it.
 //!
-//! The engine used to call `crate::theme` and `crate::dev` in vela-app
-//! directly. Those now come through these hooks, installed once at startup
-//! with [`install`]. Without an installed set, [`Hooks::default`] applies:
+//! The app installs these hooks once at startup with [`install`]. Without an installed set, [`Hooks::default`] applies:
 //! fontconfig-free `monospace`, the normalized family comparison, no dev log
 //! and no configuration override.
 

@@ -1,6 +1,5 @@
-//! The workspace dialogs of GPUI's `render_dialog`: the server form, Remove
-//! Server, the askpass prompts (password, passphrase, other, unknown host
-//! key) and the update confirmation.
+//! The workspace dialogs: the server form, Remove Server, the askpass prompts
+//! (password, passphrase, other, unknown host key) and the update confirmation.
 
 use rune::{El, Key, Tx, col, text, text_input};
 use vela_core::askpass;
@@ -159,7 +158,7 @@ pub fn view(ws: &Workspace, t: &Theme) -> Option<El> {
                             false,
                         ),
                     };
-                    // GPUI names the destination in the title only.
+                    // The destination appears in the title only.
                     let mut body = col().gap(8.).child(
                         text(label.to_owned())
                             .font(type_::BODY)
@@ -208,7 +207,7 @@ pub fn view(ws: &Workspace, t: &Theme) -> Option<El> {
     let confirm_button = if label == "Connect" {
         icon_text_button(CONFIRM, IconName::Plug, label, Variant::Primary, None, t)
     } else if matches!(dialog, Dialog::EmptyEdits | Dialog::DeleteTheme(_)) {
-        // GPUI's destructive confirmations fill the button with danger.
+        // Destructive confirmations fill the button with danger.
         let mut danger = *t;
         danger.primary = t.danger;
         danger.primary_hover = t.danger;

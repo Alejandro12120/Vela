@@ -1,6 +1,6 @@
-//! A connection's terminal tabs, as GPUI's `terminal_workspace.rs`: adding,
-//! closing and cycling tabs, the scrollable tab strip, restarting, Run,
-//! Open Terminal Here and the external terminal.
+//! A connection's terminal tabs: adding, closing and cycling tabs, the
+//! scrollable tab strip, restarting, Run, Open Terminal Here and the external
+//! terminal.
 
 use std::{path::PathBuf, sync::Arc, time::Instant};
 
@@ -26,7 +26,7 @@ pub struct Terminals {
     pub tabs: Vec<TermPane>,
     pub active: Option<u64>,
     pub next_number: usize,
-    /// When the view last switched, for GPUI's cross-fade.
+    /// When the view last switched, for the cross-fade.
     pub switched: Option<Instant>,
 }
 
@@ -368,7 +368,7 @@ impl Workspace {
     }
 
     /// `VELA_DEV_VIEW=terminal`: the Terminal view with
-    /// `VELA_DEV_TERMINAL_TABS` started tabs, as GPUI after autoconnect.
+    /// `VELA_DEV_TERMINAL_TABS` started tabs.
     pub fn open_dev_terminals(&mut self, server: &str, tx: &mut Tx) {
         let Some(Connection::Connected { view, session, .. }) = self.connections.get_mut(server)
         else {
@@ -390,10 +390,8 @@ impl Workspace {
         }
     }
 
-    /// Focuses what the selected connection shows: the active terminal, or
-    /// the files (F3).
-    /// Focuses what the selected connection shows: its terminal, or the
-    /// left file list, as GPUI's `Panes::focus`.
+    /// Focuses what the selected connection shows: its terminal, or the left
+    /// file list.
     pub fn focus_session(&self, tx: &mut Tx) {
         if let Some(id) = self.selected.as_ref()
             && let Some(Connection::Connected { view, files, .. }) = self.connections.get(id)

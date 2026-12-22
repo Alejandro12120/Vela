@@ -1,12 +1,11 @@
-//! One terminal tab on Rune: GPUI's `terminal/element.rs` (cell geometry,
-//! colours, attributes, selection, cursor) and `terminal/view.rs` (start,
-//! lifecycle, keys, pointer, wheel, IME, the ended status bar), drawn as a
-//! `rune::grid`.
+//! One terminal tab on Rune: cell geometry, colours, attributes, selection and
+//! cursor, and its start, lifecycle, keys, pointer, wheel, IME and ended status
+//! bar. Drawn as a `rune::grid`.
 //!
-//! Rows become `GridRow`s: one shaped line of narrow cells with styled
-//! spans, plus pinned cells for wide or combined glyphs and for the bold and
-//! italic families, cached by a content hash so an unchanged row keeps its
-//! shaped layout (GPUI's `ShapeCache`).
+//! Rows become `GridRow`s: one shaped line of narrow cells with styled spans,
+//! plus pinned cells for wide or combined glyphs and for the bold and italic
+//! families, cached by a content hash so an unchanged row keeps its shaped
+//! layout.
 
 use std::{
     collections::hash_map::DefaultHasher,
@@ -44,7 +43,7 @@ use crate::{
     theme::{Theme, type_},
 };
 
-/// GPUI's terminal inset (`Geometry::new`).
+/// The terminal's inset.
 pub const PADDING: f32 = 6.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -72,9 +71,9 @@ pub struct Lifecycle {
     pub exited: bool,
 }
 
-/// The families each style variant draws with: regular, bold, italic and
-/// bold italic. A variant without its own installed family uses the regular
-/// family with synthetic weight or slant, as GPUI's `font(...).bold()`.
+/// The families each style variant draws with: regular, bold, italic and bold
+/// italic. A variant without its own installed family uses the regular family
+/// with synthetic weight or slant.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Fonts {
     families: [&'static str; 4],
@@ -468,7 +467,7 @@ impl TermPane {
         self.imported_size
     }
 
-    /// Applies the shared font size (GPUI's `apply_font_size`).
+    /// Applies the shared font size.
     pub fn apply_font_size(&mut self, size: f32) {
         if self.settings.size == size {
             return;
@@ -529,11 +528,10 @@ impl TermPane {
         style.tracking(self.tracking)
     }
 
-    /// GPUI's cell: the monospaced advance of `M` rounded up to device
-    /// pixels, and the face's line height rounded up the same way. GPUI on
-    /// Linux and Windows takes ascent plus its signed (negative) descent,
-    /// floored at the font size; on macOS it asks AppKit for ascent,
-    /// descent and leading.
+    /// The cell: the monospaced advance of `M` rounded up to device pixels, and
+    /// the face's line height rounded up the same way. Linux and Windows take
+    /// ascent plus its signed (negative) descent, floored at the font size;
+    /// macOS takes AppKit's ascent, descent and leading.
     fn measure(&mut self) {
         let size = self.settings.size;
         let mut style = TextStyle::new(size, 400.);
@@ -555,9 +553,9 @@ impl TermPane {
                 // AppKit: ascent + descent + leading, the metrics line.
                 line.line_height
             } else {
-                // The metrics line is ascent + descent + gap with the
-                // baseline at gap / 2 + ascent, so 2·baseline − line is
-                // ascent − descent: GPUI's `ascent + descent`.
+                // The metrics line is ascent + descent + gap with the baseline
+                // at gap / 2 + ascent, so 2·baseline − line is ascent − descent
+                // (the signed descent added).
                 let baseline = line.baseline - line.block_min;
                 2. * baseline - line.line_height
             }
@@ -1060,7 +1058,7 @@ impl TermPane {
     }
 
     /// Sends key or IME bytes to the shell, clearing the selection and
-    /// returning to the bottom (GPUI's `special` and `replace_text_in_range`).
+    /// returning to the bottom.
     pub fn input(&mut self, bytes: impl Into<Vec<u8>>) {
         if let Some(terminal) = &self.terminal {
             terminal.input(bytes);
@@ -1068,8 +1066,7 @@ impl TermPane {
         self.refresh();
     }
 
-    /// The key bytes GPUI's `key` and actions send; `None` leaves the key to
-    /// the window.
+    /// The bytes a key sends; `None` leaves the key to the window.
     pub fn key_bytes(&self, event: &KeyEvent) -> Option<Vec<u8>> {
         if self.marked.is_some() {
             return None;
@@ -1098,13 +1095,12 @@ impl TermPane {
         self.focused
     }
 
-    /// GPUI's `replace_and_mark_text_in_range`: the preedit shows at the
-    /// caret, nothing is sent yet.
+    /// An IME preedit: it shows at the caret, nothing is sent yet.
     pub fn preedit(&mut self, text: &str) {
         self.marked = (!text.is_empty()).then(|| text.to_owned());
     }
 
-    /// GPUI's `replace_text_in_range`: only the UTF-8 commit reaches the PTY.
+    /// An IME commit: only this UTF-8 text reaches the PTY.
     pub fn commit(&mut self, text: &str) {
         self.marked = None;
         self.input(text.as_bytes().to_vec());
@@ -1228,8 +1224,7 @@ impl TermPane {
         let Some(terminal) = &self.terminal else {
             return false;
         };
-        // A notch is GPUI's three lines (`ScrollDelta::Lines` over the cell
-        // height); precise deltas scroll by the cell.
+        // A notch is three lines; precise deltas scroll by the cell.
         let ch = if !event.precise && cfg!(target_os = "linux") {
             crate::WHEEL_NOTCH / crate::WHEEL_LINES
         } else {

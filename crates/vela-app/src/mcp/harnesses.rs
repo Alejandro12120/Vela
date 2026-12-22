@@ -1,6 +1,5 @@
-//! Connect Agents, as GPUI's `mcp_view/harnesses.rs`: finds the installed
-//! agents, marks changes to their configuration, shows each as a dry-run
-//! diff and applies them together.
+//! Connect Agents: finds the installed agents, marks changes to their
+//! configuration, shows each as a dry-run diff and applies them together.
 
 use std::{io, time::Instant};
 

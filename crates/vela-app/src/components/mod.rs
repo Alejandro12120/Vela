@@ -1,5 +1,4 @@
-//! Shared controls, ported from `crates/vela-app/src/components` with the
-//! same sizes, colours and states. Each returns an `El`; callers attach
+//! Shared controls. Each returns an `El`; callers attach
 //! their own handlers with `.on_press(..)` unless a control needs an index.
 
 pub mod button;

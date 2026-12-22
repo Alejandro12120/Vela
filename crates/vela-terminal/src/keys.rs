@@ -221,37 +221,6 @@ fn modifier_code(keystroke: &Keystroke) -> u32 {
     modifier_code + 1
 }
 
-/// Application keypad sequences. Toolkit keystrokes erase the numeric keypad,
-/// so the caller passes the platform key code of the current key-down
-/// (AppKit's `keyCode` on macOS; `None` elsewhere).
-pub fn keypad(mode: Modes, native_key: Option<u16>) -> Option<Cow<'static, str>> {
-    if !mode.contains(Modes::APP_KEYPAD) {
-        return None;
-    }
-    let key = native_key?;
-    let code = match key {
-        65 => 'n', // Decimal
-        67 => 'j', // Multiply
-        69 => 'k', // Plus
-        75 => 'o', // Divide
-        76 => 'M', // Enter
-        78 => 'm', // Minus
-        81 => 'X', // Equals
-        82 => 'p',
-        83 => 'q',
-        84 => 'r',
-        85 => 's',
-        86 => 't',
-        87 => 'u',
-        88 => 'v',
-        89 => 'w',
-        91 => 'x',
-        92 => 'y',
-        _ => return None,
-    };
-    Some(Cow::Owned(format!("\x1bO{code}")))
-}
-
 #[cfg(test)]
 mod test {
     use crate::input::{Modifiers, OperatingSystem};
@@ -366,13 +335,13 @@ mod test {
             );
         }
 
-        let gpui_keys = [
+        let named_keys = [
             "up", "down", "right", "left", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9",
             "f10", "f11", "f12", "f13", "f14", "f15", "f16", "f17", "f18", "f19", "f20", "insert",
             "pageup", "pagedown", "end", "home",
         ];
 
-        for key in gpui_keys {
+        for key in named_keys {
             assert_ne!(
                 to_esc_str(
                     &Keystroke::parse_with_os(&format!("alt-{}", key), OperatingSystem::Mac)

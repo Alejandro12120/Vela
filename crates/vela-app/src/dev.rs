@@ -1,6 +1,5 @@
-//! `VELA_DEV_*` development hooks, with the same names and grammar as
-//! `crates/vela-app/src/dev.rs`. They are read only in tests and with the
-//! `dev` Cargo feature.
+//! `VELA_DEV_*` development hooks (see AGENTS.md). They are read only in
+//! tests and with the `dev` Cargo feature.
 
 use std::{io, path::PathBuf};
 
@@ -311,8 +310,7 @@ pub fn update_version() -> Option<String> {
     value("VELA_DEV_UPDATE_VERSION")
 }
 
-/// `VELA_DEV_FORM_ICONS=1` opens the form's sidebar icon picker (Rune only:
-/// the GPUI form has no picker).
+/// `VELA_DEV_FORM_ICONS=1` opens the form's sidebar icon picker.
 pub fn form_icons() -> bool {
     value("VELA_DEV_FORM_ICONS").as_deref() == Some("1")
 }
@@ -385,7 +383,7 @@ pub fn launches_suppressed() -> bool {
     value("VELA_DEV_EDITOR").as_deref() == Some("none")
 }
 
-// F3: Files.
+// Files.
 pub fn left_source() -> Option<String> {
     value("VELA_DEV_LEFT")
 }

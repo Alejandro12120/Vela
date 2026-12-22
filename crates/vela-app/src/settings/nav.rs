@@ -1,5 +1,5 @@
 //! The Settings sections, the nav column with its search and the panel's
-//! measurements, as GPUI's `settings_nav.rs`.
+//! measurements.
 
 use rune::{Color, El, Key, Tx, col, el, row, text};
 

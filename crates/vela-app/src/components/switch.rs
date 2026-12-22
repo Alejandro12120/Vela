@@ -1,4 +1,4 @@
-//! GPUI's 28×16 px switch with a 12 px thumb.
+//! A 28×16 px switch with a 12 px thumb.
 
 use rune::{Color, El, el, row};
 

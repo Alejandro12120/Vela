@@ -1,6 +1,5 @@
 //! Rune key and pointer events in vela-terminal's toolkit-neutral types, and
-//! the terminal's own shortcuts, as GPUI's `terminal/input.rs` and the
-//! `Terminal` key context in `terminal/view.rs` and `workspace.rs`.
+//! the terminal's own shortcuts.
 
 use alacritty_terminal::term::TermMode;
 use rune::{Key, KeyEvent, Mods, PointerButton};
@@ -26,7 +25,7 @@ pub enum Shortcut {
 }
 
 impl Shortcut {
-    /// GPUI's action name, for the `[keys]` dev log.
+    /// The action's name, for the `[keys]` dev log.
     pub fn action(self) -> &'static str {
         match self {
             Self::Copy => "terminal::Copy",
@@ -51,11 +50,11 @@ fn platform_chord(mods: Mods) -> bool {
     }
 }
 
-/// GPUI's bindings in the `Terminal` context. macOS: Cmd+C/V/A, Cmd++/=,
-/// Cmd+- and Cmd+0, Cmd+T/W and Cmd+Shift+]/[. Linux and Windows:
-/// Ctrl+Shift+C/V/A, the font chords as GPUI encodes them (`ctrl-*` and
-/// `ctrl-+` grow, `ctrl-_` shrinks, `ctrl-=` resets, which covers the Spanish
-/// layout's Ctrl+Shift++/-/0 and the US `=` key), Ctrl+Shift+T/W and
+/// The terminal's shortcuts. macOS: Cmd+C/V/A, Cmd++/=, Cmd+- and Cmd+0,
+/// Cmd+T/W and Cmd+Shift+]/[. Linux and Windows: Ctrl+Shift+C/V/A, the font
+/// chords by the character the keys produce (`ctrl-*` and `ctrl-+` grow,
+/// `ctrl-_` shrinks, `ctrl-=` resets, which covers the Spanish layout's
+/// Ctrl+Shift++/-/0 and the US `=` key), Ctrl+Shift+T/W and
 /// Ctrl+PageDown/PageUp. Ctrl+Tab and Ctrl+Shift+Tab cycle everywhere.
 pub fn shortcut(event: &KeyEvent) -> Option<Shortcut> {
     let m = event.mods;
@@ -113,8 +112,7 @@ pub fn shortcut(event: &KeyEvent) -> Option<Shortcut> {
 }
 
 /// The workspace's chords (`secondary-1`, `secondary-2`, `secondary-,` and
-/// `secondary-s`), which GPUI dispatches from the enclosing `Workspace`
-/// context even while the terminal has focus.
+/// `secondary-s`), which work even while the terminal has focus.
 pub fn workspace_chord(event: &KeyEvent) -> bool {
     matches!(event.key, Key::Command('1' | '2' | ',' | 's'))
         && platform_chord(event.mods)
@@ -135,7 +133,7 @@ pub fn modifiers(m: Mods) -> Modifiers {
     }
 }
 
-/// The GPUI keystroke the same physical key produces.
+/// The engine's keystroke for the same physical key.
 pub fn keystroke(event: &KeyEvent) -> Option<Keystroke> {
     let m = event.mods;
     let key: String = match &event.key {
@@ -298,7 +296,7 @@ mod tests {
 
     #[cfg(not(target_os = "macos"))]
     #[test]
-    fn linux_shortcuts_match_gpui_bindings() {
+    fn linux_shortcuts_cover_spanish_and_us_layouts() {
         let ctrl_shift = Mods {
             shift: true,
             ..ctrl()

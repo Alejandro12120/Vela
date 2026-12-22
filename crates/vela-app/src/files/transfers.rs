@@ -1,6 +1,6 @@
-//! The transfer queue under the Files view: GPUI's `transfers_view.rs`.
-//! Jobs run on worker threads, which hand their events back in batches so a
-//! fast transfer redraws once per poll instead of once per event.
+//! The transfer queue under the Files view. Jobs run on worker threads, which
+//! hand their events back in batches so a fast transfer redraws once per poll
+//! instead of once per event.
 
 use std::{
     borrow::Cow,
@@ -713,10 +713,9 @@ pub fn strip(queue: &Transfers, server: &str, width: f32, t: &Theme) -> El {
         );
     }
     if !queue.rows.is_empty() {
-        // GPUI springs a `max_h` between 0 and HISTORY_HEIGHT over content
-        // that is always shorter, so the region takes the history's own
-        // height. A closed history is inert and hidden, as GPUI renders
-        // nothing then; it stays mounted so closing still animates.
+        // The region takes the history's own height, up to HISTORY_HEIGHT. A
+        // closed history is inert and hidden; it stays mounted so closing still
+        // animates.
         let mut content = history(queue, server, t);
         if !queue.expanded {
             content = content.inert().a11y_hidden();
@@ -1056,7 +1055,7 @@ pub fn dialog(queue: &Transfers, server: &str, t: &Theme) -> Option<El> {
     ))
 }
 
-/// GPUI draws the confirm button's label in the danger colour.
+/// The confirm button's label takes the danger colour.
 fn danger_button(label: &str, t: &Theme) -> El {
     crate::components::button::shell("confirm-delete", Variant::Secondary, t)
         .label(label)

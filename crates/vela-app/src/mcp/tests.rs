@@ -1,5 +1,4 @@
-//! The MCP dialogs and Settings page on Rune's headless runtime, ported from
-//! GPUI's `mcp_view.rs`, `workspace.rs` and `settings_view.rs` tests.
+//! The MCP dialogs and Settings page on Rune's headless runtime.
 
 use std::path::Path;
 
@@ -335,7 +334,7 @@ fn settings_disclosures_open_on_their_own() {
     assert_eq!(open(&rt), (false, false));
 }
 
-/// Changes on the page reach mcp.toml and stay in GPUI's format.
+/// Changes on the page reach mcp.toml and keep its format.
 #[test]
 fn the_page_saves_what_it_changes() {
     let dir = tempfile::tempdir().unwrap();

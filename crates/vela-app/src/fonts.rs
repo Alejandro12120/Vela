@@ -7,8 +7,8 @@
 //! zero-copy `add_static_font` before Rune looks the family up, so their pages
 //! stay in the page cache. Rune still loads whatever is not registered here.
 //!
-//! A mapped file must not be truncated in place while Vela runs, as with GPUI,
-//! whose `fontdb` maps the same files. Font packages replace files instead.
+//! A mapped file must not be truncated in place while Vela runs. Font packages
+//! replace files instead.
 
 /// The weights the interface draws with (`theme::type_` and the security card).
 const UI: &[u16] = &[400, 500, 600];

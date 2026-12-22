@@ -280,8 +280,8 @@ fn pill_buttons_contrast_in_every_state() {
                 "{} {variant} primary: {primary:.2}:1",
                 def.name
             );
-            // The hover fill is the theme's own (shared with GPUI and not part
-            // of change e); Amber light measures 4.30:1, so it is only logged.
+            // The hover fill is the theme's own; Amber light measures 4.30:1,
+            // so it is only logged.
             eprintln!(
                 "{} {variant} primary hover: {:.2}:1",
                 def.name,

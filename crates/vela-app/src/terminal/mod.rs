@@ -1,8 +1,7 @@
-//! The integrated terminal on Rune, over the GPUI-free engine in
-//! `crates/vela-terminal`: the surface (`surface.rs`, GPUI's `element.rs` and
-//! `view.rs`), Rune input (`input.rs`), the tabs of a connection (`tabs.rs`,
-//! GPUI's `terminal_workspace.rs`) and the state every terminal shares: the
-//! imported configuration, the font size override and Copy on Select.
+//! The integrated terminal on Rune, over the engine in `crates/vela-terminal`:
+//! the surface (`surface.rs`), Rune input (`input.rs`), the tabs of a
+//! connection (`tabs.rs`) and the state every terminal shares: the imported
+//! configuration, the font size override and Copy on Select.
 
 pub mod input;
 pub mod surface;
@@ -21,7 +20,7 @@ use crate::external_terminal::ExternalTerminals;
 pub const MIN_FONT: f32 = 6.;
 pub const MAX_FONT: f32 = 48.;
 
-/// Routes the engine's app hooks to vela-rune's theme and dev modules.
+/// Routes the engine's app hooks to the app's theme and dev modules.
 pub fn install_hooks() {
     vela_terminal::hooks::install(vela_terminal::hooks::Hooks {
         monospace: crate::theme::monospace,
@@ -31,7 +30,7 @@ pub fn install_hooks() {
     });
 }
 
-/// The installed font families, read once (GPUI's `FontNames`).
+/// The installed font families, read once.
 pub fn font_names() -> &'static [String] {
     static NAMES: OnceLock<Vec<String>> = OnceLock::new();
     NAMES.get_or_init(|| {
@@ -42,8 +41,8 @@ pub fn font_names() -> &'static [String] {
     })
 }
 
-/// What every terminal shares, as GPUI's `ImportedGlobal`, `FontSize` and
-/// `CopyOnSelect` globals.
+/// What every terminal shares: the imported configuration, the font size and
+/// Copy on Select.
 pub struct Shared {
     /// The configuration as read from the configuration source.
     pub imported: Rc<ImportedConfig>,
@@ -86,7 +85,7 @@ impl Default for Shared {
 }
 
 impl Shared {
-    /// GPUI's `font_size::initialize`: the dev override first.
+    /// The font size a run starts with: the dev override first.
     pub fn new(dev_size: Option<f32>) -> Self {
         let mut shared = Self::default();
         if let Some(size) = dev_size {
@@ -98,8 +97,7 @@ impl Shared {
         shared
     }
 
-    /// GPUI's `font_size::apply_saved`: the saved preference, unless a dev
-    /// override holds the run.
+    /// Applies the saved font size, unless a dev override holds the run.
     pub fn apply_saved(&mut self, saved: Option<f32>) {
         if self.dev_font {
             return;
@@ -113,7 +111,7 @@ impl Shared {
         self.font_override.unwrap_or(imported)
     }
 
-    /// GPUI's `font_size::increase`/`decrease`. True when the size changed.
+    /// Grows or shrinks the font one step. True when the size changed.
     pub fn adjust(&mut self, imported: f32, delta: f32) -> bool {
         let current = self.font_override.unwrap_or(imported);
         let next = (current + delta).clamp(MIN_FONT, MAX_FONT);
@@ -125,7 +123,8 @@ impl Shared {
         true
     }
 
-    /// GPUI's `font_size::reset`. True when an override was cleared.
+    /// Returns to the imported or default size. True when an override was
+    /// cleared.
     pub fn reset(&mut self, imported: f32) -> bool {
         if self.font_override.take().is_some() {
             crate::dev::log(format!("Terminal: font size {imported}"));
@@ -135,7 +134,7 @@ impl Shared {
         }
     }
 
-    /// GPUI's `copy_on_select::enabled` after a finished selection.
+    /// Whether a finished selection is copied.
     pub fn copy_on_select(&self, imported_default: bool) -> bool {
         should_copy(true, self.copy_on_select, imported_default)
     }

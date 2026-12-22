@@ -1,6 +1,6 @@
 // Adapted from Zed crates/terminal/src/terminal.rs (v1.27.0), GPL-3.0-or-later.
 
-//! The GPUI-free terminal engine: the alacritty_terminal grid, its PTY
+//! The terminal engine: the alacritty_terminal grid, its PTY
 //! listener and redraw signalling.
 
 use std::{

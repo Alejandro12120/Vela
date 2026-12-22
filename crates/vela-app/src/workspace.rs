@@ -1,7 +1,6 @@
-//! The workspace state and its actions, as GPUI's `workspace.rs` for the
-//! screens of phase F1: the server list, connections through vela-core,
-//! askpass prompts, the server form and the dialogs. Background results come
-//! back through the [`Inbox`] and are applied in `poll`.
+//! The workspace state and its actions: the server list, connections through
+//! vela-core, askpass prompts, the server form and the dialogs. Background
+//! results come back through the [`Inbox`] and are applied in `poll`.
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -654,7 +653,7 @@ impl Workspace {
             .map(|server| server.id.clone())
     }
 
-    /// The `VELA_DEV_*` states, in GPUI's order.
+    /// The `VELA_DEV_*` states.
     fn apply_dev_hooks(&mut self, tx: &mut Tx) {
         if let Some(state) = dev::server_state()
             && let Some(id) = self.selected.clone()
@@ -787,8 +786,7 @@ impl Workspace {
         self.row_menu = None;
     }
 
-    /// A click on a row: selects it and focuses what its connection shows,
-    /// as GPUI's `select_session`.
+    /// A click on a row: selects it and focuses what its connection shows.
     pub fn select_session(&mut self, id: &str, tx: &mut Tx) {
         self.select(id);
         self.focus_session(tx);

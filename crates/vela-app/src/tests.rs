@@ -1,6 +1,6 @@
-//! Headless tests of the F1 screens on Rune's runtime: the sidebar, the row
-//! menu, reordering, the server form and the connection states, ported from
-//! GPUI's workspace tests.
+//! Headless tests of the workspace on Rune's runtime: the sidebar, the row
+//! menu, reordering, the server form, the connection states, dialogs, the
+//! updater and quitting.
 
 use std::{
     path::Path,
@@ -127,7 +127,7 @@ fn rows_show_the_name_endpoint_and_the_pin_button_when_selected() {
         rt.find_by_role("button", "Alpha, ana@a.example, Disconnected")
             .is_ok()
     );
-    // No title above the list (user change b).
+    // No title above the list.
     assert!(rt.find_by_role("heading", "Vela").is_err());
 }
 
@@ -294,7 +294,7 @@ fn the_form_reports_errors_and_focuses_the_first_invalid_field() {
         rt.focused_key().as_deref(),
         Some(form::input_key(form::Field::Host).as_str())
     );
-    // The focused field keeps GPUI's accent (here danger) border after a
+    // The focused field keeps its accent (here danger) border after a
     // programmatic focus, which Rune's `focus_border` alone does not draw.
     assert_eq!(form.focused, Some(form::Field::Host as usize));
     // Escape cancels the form.

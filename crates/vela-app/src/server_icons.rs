@@ -1,5 +1,5 @@
-//! The curated sidebar icons a server can show (user change a), stored by
-//! id in `servers.toml` as `icon`. A missing or unknown id shows `server`.
+//! The curated sidebar icons a server can show, stored by id in
+//! `servers.toml` as `icon`. A missing or unknown id shows `server`.
 
 use rune::{El, Icon, icon};
 

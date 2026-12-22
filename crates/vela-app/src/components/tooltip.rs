@@ -1,6 +1,6 @@
-//! Tooltips, as GPUI's `context_menu::tooltip_surface`: 8×4 px padding, 6 px
-//! radius, a 1 px border on the raised surface and 12 px text. Rune draws
-//! `El::help` tooltips; this sets their look once per frame.
+//! Tooltips: 8×4 px padding, 6 px radius, a 1 px border on the raised surface
+//! and 12 px text. Rune draws `El::help` tooltips; this sets their look once
+//! per frame.
 
 use rune::{Cx, HelpLook};
 

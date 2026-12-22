@@ -1,6 +1,5 @@
-//! The theme editor's colour picker, as GPUI's `theme_picker.rs`: saturation
-//! and brightness, hue, opacity for the colours that take it, and a hex
-//! field.
+//! The theme editor's colour picker: saturation and brightness, hue, opacity
+//! for the colours that take it, and a hex field.
 
 use std::f32::consts::PI;
 

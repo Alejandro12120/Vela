@@ -1,11 +1,10 @@
-//! GPUI's text field (`components/text_input.rs`): 30 px high (23 px
-//! compact), 8 px padding, the panel fill, a 6 px radius and a control
-//! border that turns accent with focus and danger when invalid. Rune
-//! starts a fixed-height field's line at the top padding edge, so the
-//! vertical padding centres the 18 px line the way GPUI does. Rune draws
-//! `focus_border` for keyboard focus only, so callers pass `focused`
-//! (tracked with `on_focus_change`) to keep GPUI's accent border after a
-//! click or a programmatic focus.
+//! The text field: 30 px high (23 px compact), 8 px padding, the panel fill, a
+//! 6 px radius and a control border that turns accent with focus and danger
+//! when invalid. Rune starts a fixed-height field's line at the top padding
+//! edge, so the vertical padding centres the 18 px line. Rune draws
+//! `focus_border` for keyboard focus only, so callers pass `focused` (tracked
+//! with `on_focus_change`) to keep the accent border after a click or a
+//! programmatic focus.
 
 use std::ops::Range;
 

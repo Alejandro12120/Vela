@@ -1,6 +1,5 @@
-//! Settings → Interface: frosted glass and its two opacity sliders, as
-//! GPUI's `glass_settings.rs`. Moving a slider previews live; settings.toml
-//! is written when the drag ends.
+//! Settings → Interface: frosted glass and its two opacity sliders. Moving a
+//! slider previews live; settings.toml is written when the drag ends.
 
 use rune::{El, Phase, Tx, el, row, text};
 use vela_core::appearance::Glass;

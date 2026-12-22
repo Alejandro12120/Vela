@@ -1,6 +1,4 @@
-//! Vela's desktop UI on Rune. During the migration (docs/RUNE_MIGRATION.md)
-//! this crate grows screen by screen beside the GPUI app in crates/vela-app,
-//! with the same look, behaviour and `VELA_DEV_*` hooks.
+//! Vela's desktop UI, on the Rune toolkit.
 
 mod components;
 mod details;
@@ -40,13 +38,12 @@ use crate::{
     workspace::{Connection, Workspace},
 };
 
-/// GPUI scrolls three lines of the window's 18 pt line height for each
-/// mouse-wheel notch on Linux (`SCROLL_LINES` × `line_height`); Rune's
-/// default there is 120 pt.
+/// Three lines of the window's 18 pt line height for each mouse-wheel notch on
+/// Linux; Rune's default there is 120 pt.
 pub const WHEEL_LINES: f32 = 3.;
 pub const WHEEL_NOTCH: f32 = WHEEL_LINES * theme::type_::LINE;
 
-/// The window's default size and GPUI's minimum.
+/// The window's default and minimum size.
 pub const WINDOW: (f32, f32) = (1100., 700.);
 pub const MIN_WINDOW: (f32, f32) = (640., 420.);
 
@@ -164,7 +161,7 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(reduce) = dev::reduce_motion() {
         cx.reduced_motion(reduce);
     }
-    // Return presses the focused control, as Space does and as in GPUI.
+    // Return presses the focused control, as Space does.
     cx.press_on_return();
     components::tooltip::install(cx, &t);
     cx.foreground(t.text);
@@ -406,9 +403,8 @@ fn on_quit_cleanup(s: &mut App, cleanup: QuitCleanup, _: &mut Tx) {
     }
 }
 
-/// Workspace shortcuts, as GPUI's `Workspace` key context: Cmd/Ctrl+1 and
-/// +2 switch views, +S toggles the sidebar, +, opens Settings and Escape
-/// ends a drag or closes the row menu.
+/// Workspace shortcuts: Cmd/Ctrl+1 and +2 switch views, +S toggles the sidebar,
+/// +, opens Settings and Escape ends a drag or closes the row menu.
 fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
     if s.ws.dialog.is_some() || s.ws.mcp.is_open() {
         return false;

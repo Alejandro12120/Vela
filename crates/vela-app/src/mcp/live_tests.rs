@@ -1,6 +1,6 @@
-//! The live controls on Rune's headless runtime, ported from GPUI's
-//! `mcp_view/live.rs`, and the approval guard against the keyboard: Rune
-//! presses the focused control on Return in the whole window.
+//! The live controls on Rune's headless runtime, and the approval guard against
+//! the keyboard: Rune presses the focused control on Return in the whole
+//! window.
 
 use std::{
     path::Path,
@@ -124,7 +124,7 @@ fn waiting(reply: &mut Reply) {
 }
 
 #[test]
-fn the_guard_lasts_as_long_as_in_gpui() {
+fn the_guard_lasts_700_ms() {
     assert_eq!(APPROVAL_GUARD, Duration::from_millis(700));
 }
 
@@ -248,7 +248,7 @@ fn escape_closes_the_reason_and_gives_the_focus_back() {
     assert_eq!(rt.focused_key().as_deref(), Some(REASON));
     press(&mut rt, Key::Escape);
     assert!(!rt.state.ws.mcp_live.denial_open());
-    // The click had moved it to the button, as in GPUI.
+    // The click had moved it to the button.
     assert_eq!(rt.focused_key().as_deref(), Some(ADD_REASON));
     assert!(rt.find(APPROVAL).is_some());
     waiting(&mut reply);

@@ -1,6 +1,5 @@
-//! External terminals for "Open in …" and "Run in …", as GPUI's
-//! `external_terminal.rs`: the same presets, detection order and launch
-//! arguments. The GPUI copy goes away at the switch-over (F6).
+//! External terminals for "Open in …" and "Run in …": the presets, their
+//! detection order and their launch arguments.
 
 use std::{
     env,

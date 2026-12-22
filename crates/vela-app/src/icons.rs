@@ -1,6 +1,5 @@
-//! Vela's Lucide icons (ISC), embedded from `crates/vela-app/assets/icons`
-//! and drawn like GPUI's `icons::icon`: 16 px by default, one colour through
-//! `currentColor`.
+//! Vela's Lucide icons (ISC), embedded from `crates/vela-app/assets/icons` and
+//! drawn at 16 px by default, one colour through `currentColor`.
 
 use rune::{El, Icon, icon as rune_icon};
 

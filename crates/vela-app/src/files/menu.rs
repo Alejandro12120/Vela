@@ -1,5 +1,4 @@
-//! The file pane's right-click menu: GPUI's `context_menu.rs` (the tooltip
-//! helpers there are Rune's `help`).
+//! The file pane's right-click menu.
 
 use std::path::{Path, PathBuf};
 
@@ -215,8 +214,8 @@ pub fn item_key(pane: &str, index: usize) -> String {
     format!("{pane}/menu/{index}")
 }
 
-/// The menu for `pane`, 224 px wide, with Delete's danger tone and the
-/// shortcuts GPUI shows.
+/// The menu for `pane`, 224 px wide, with Delete's danger tone and the items'
+/// shortcuts.
 pub fn view(
     pane: &Pane,
     menu: &Menu,
@@ -256,8 +255,7 @@ pub fn view(
             .modal_tx(true, move |s: &mut App, tx: &mut Tx| {
                 s.ws.dismiss_file_menu(id, tx)
             })
-            // Scrolling the list under the menu closes it and still scrolls,
-            // as GPUI's did.
+            // Scrolling the list under the menu closes it and still scrolls.
             .modal_wheel_outside(true)
             .on_key(move |_: &mut App, event, tx: &mut Tx| match event.key {
                 Key::Down => {

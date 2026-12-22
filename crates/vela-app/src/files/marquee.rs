@@ -1,6 +1,6 @@
-//! The selection box: GPUI's `pane_marquee.rs`. The list's `on_drag` gives
-//! points in the list's own coordinates; the start is kept in content
-//! coordinates so it stays put while the list scrolls under it.
+//! The selection box. The list's `on_drag` gives points in the list's own
+//! coordinates; the start is kept in content coordinates so it stays put while
+//! the list scrolls under it.
 
 use std::time::Instant;
 

@@ -1,6 +1,6 @@
-//! The key exchange indicator in a connected server's header, as GPUI's
-//! `connection_security.rs`: a lock in the state's tone with an optional
-//! label, and a hover card listing the negotiated algorithms.
+//! The key exchange indicator in a connected server's header: a lock in the
+//! state's tone with an optional label, and a hover card listing the negotiated
+//! algorithms.
 
 use rune::{Align, Color, El, Side, Tx, col, row, text};
 use vela_core::{KexInfo, Session, kex::Cipher};

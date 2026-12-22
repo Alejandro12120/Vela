@@ -1,6 +1,6 @@
-//! GPUI's dialog (`components/modal.rs`): a 448 px panel with 16 px padding
-//! and 12 px gaps on the raised surface, a medium 16 px title with an
-//! optional 18 px lead icon, over a faded overlay. The panel rises 6 px.
+//! The dialog: a 448 px panel with 16 px padding and 12 px gaps on the raised
+//! surface, a medium 16 px title with an optional 18 px lead icon, over a faded
+//! overlay. The panel rises 6 px.
 
 use rune::{Color, El, Transition, Tx, col, el, row, text};
 
@@ -82,7 +82,7 @@ pub fn panel<S: 'static>(
                 ),
         )
         // The body gives way first when the window is short, so a scrolling
-        // body keeps the title and footer in view (GPUI's `min_h_0` scroller).
+        // body keeps the title and footer in view.
         .child(
             col()
                 .key(format!("{key}/body"))
@@ -106,10 +106,10 @@ pub fn backdrop(key: &str, panel: El, t: &Theme) -> El {
         .child(motion::appear(panel, 6.))
 }
 
-/// GPUI's scrolling dialog body: a 12 px gutter on the right for a 4 px
-/// indicator, which shows while the body overflows, with 12 px fades over the
-/// edges that hide content, and 16 px under the last section. `scroll` is what
-/// `on_scroll` last reported: the offset, the overflow and the viewport height.
+/// The scrolling dialog body: a 12 px gutter on the right for a 4 px indicator,
+/// which shows while the body overflows, with 12 px fades over the edges that
+/// hide content, and 16 px under the last section. `scroll` is what `on_scroll`
+/// last reported: the offset, the overflow and the viewport height.
 pub fn scroll_body<S: 'static>(
     key: &'static str,
     body: El,
@@ -133,8 +133,7 @@ pub fn scroll_body<S: 'static>(
         let offset = offset.clamp(0., overflow);
         let clear = Theme::fade(t.raised, 0.);
         let fade = 12f32.min(height / 2.);
-        // The fades go first so the bar draws over them, as GPUI leaves the
-        // bar out of its fades.
+        // The fades go first so the bar draws over them.
         let mut indicator = el()
             .absolute(0., 0.)
             .w_full()
@@ -168,7 +167,7 @@ pub fn footer() -> El {
     row().gap(8.).justify_end().items_center()
 }
 
-/// GPUI's scroll indicator: a 4 px bar at the right edge while the content
+/// The scroll indicator: a 4 px bar at the right edge while the content
 /// overflows. `scroll` is the offset, the overflow and the viewport height.
 pub fn scroll_bar(scroll: [f32; 3], t: &Theme) -> Option<El> {
     let [offset, overflow, height] = scroll;

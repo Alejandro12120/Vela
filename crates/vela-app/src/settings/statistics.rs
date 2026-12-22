@@ -1,6 +1,5 @@
 //! Settings → Statistics: live CPU and memory use of Vela and its `ssh`
-//! processes, as GPUI's `statistics_view.rs`. Sampling runs only while the
-//! section is on screen.
+//! processes. Sampling runs only while the section is on screen.
 
 use std::{
     collections::VecDeque,

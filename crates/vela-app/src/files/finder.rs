@@ -1,12 +1,11 @@
 //! Copy, Cut and Paste of files, file drags out of the window and drops from
-//! other apps: GPUI's `finder.rs`. GPUI wrote the file clipboard itself
-//! (`pasteboard_linux.rs` through Wayland data-control, `pasteboard_macos.rs`
-//! through NSPasteboard); Rune's `ClipboardOffer` carries the same forms
+//! other apps. Rune's `ClipboardOffer` carries the forms file managers read
 //! (`text/uri-list`, `x-special/gnome-copied-files`,
-//! `application/x-kde-cutselection`, text and Vela's marker) and its
-//! `on_lost` notice replaces the change count. A remote drag leaves the window
-//! through `El::drag_out`: from the start on Linux, once its files are staged
-//! (`native_drag`), and by Rune's hand-off at the window's edge elsewhere.
+//! `application/x-kde-cutselection`, text and Vela's marker) and its `on_lost`
+//! notice tells when another app takes the clipboard. A remote drag leaves the
+//! window through `El::drag_out`: from the start on Linux, once its files are
+//! staged (`native_drag`), and by Rune's hand-off at the window's edge
+//! elsewhere.
 
 use std::{
     cell::RefCell,
@@ -39,13 +38,12 @@ use crate::dev;
 pub const EXTERNAL_DROP: bool = cfg!(any(target_os = "macos", target_os = "linux"));
 const EXTERNAL_DRAG: bool = cfg!(any(target_os = "macos", target_os = "linux"));
 
-/// The MIME type marking Vela's own clipboard writes, as GPUI's Linux pasteboard.
+/// The MIME type marking Vela's own clipboard writes.
 const MARKER_MIME: &str = "application/x-vela-clipboard";
-/// The cut's token, as GPUI's clipboard metadata.
+/// The cut's token, carried beside the paths.
 const CUT_MIME: &str = "application/x-vela-cut";
 
-/// Bumped by every clipboard write from Vela and every loss of it: GPUI's
-/// pasteboard change count.
+/// Bumped by every clipboard write from Vela and every loss of it.
 static CHANGE: AtomicIsize = AtomicIsize::new(0);
 
 pub fn change_count() -> isize {
@@ -181,8 +179,7 @@ impl Cut {
     }
 }
 
-/// The clipboard state every pane shares: GPUI's `FinderClipboard` and
-/// `PendingCut` globals.
+/// The clipboard state every pane shares: Vela's own copy and the pending cut.
 #[derive(Default)]
 pub struct FinderState {
     pending: Option<Arc<Request>>,
@@ -352,7 +349,7 @@ fn file_uri(path: &Path) -> String {
     uri
 }
 
-/// The file clipboard forms GPUI's pasteboard published, marked as Vela's.
+/// The clipboard forms of a file copy or cut, marked as Vela's.
 fn file_offer(paths: &[(PathBuf, bool)]) -> ClipboardOffer {
     let change = CHANGE.fetch_add(1, Ordering::SeqCst) + 1;
     let uris: Vec<_> = paths.iter().map(|(path, _)| file_uri(path)).collect();
@@ -376,7 +373,7 @@ fn file_offer(paths: &[(PathBuf, bool)]) -> ClipboardOffer {
 /// The change whose clipboard ownership was lost and not yet checked. A
 /// clipboard manager (such as `wl-clip-persist`) takes ownership right after
 /// every write and serves the same forms, Vela's marker included, so a loss
-/// only counts once the marker is gone: GPUI's `published_marker_matches`.
+/// only counts once the marker is gone.
 static LOST: AtomicIsize = AtomicIsize::new(isize::MIN);
 
 fn lost(change: isize) {
@@ -685,9 +682,9 @@ impl Pane {
         self.stage(paths, Purpose::Drag, request);
     }
 
-    /// The files a drag of `paths` carries out of the window, or why it
-    /// carries none. Local Linux drags stay inside Vela: GPUI offered Copy |
-    /// Move for the originals, and Dolphin's drop behaviour is unverified.
+    /// The files a drag of `paths` carries out of the window, or why it carries
+    /// none. Local Linux drags stay inside Vela: an app may take a drop as a
+    /// move of the originals, and Dolphin's drop behaviour is unverified.
     pub fn drag_out_item(&self, paths: &Arc<[PathBuf]>) -> Option<DragItem> {
         if !EXTERNAL_DRAG || (cfg!(target_os = "linux") && self.source.side() == Side::Local) {
             return None;
@@ -727,7 +724,7 @@ impl Pane {
                 None => item,
             }
         } else if self.source.side() == Side::Remote {
-            // GPUI offered Copy | Move: a move only empties the staging copy.
+            // A move is safe here, as it only empties the staging copy.
             item.allow_move()
         } else {
             item

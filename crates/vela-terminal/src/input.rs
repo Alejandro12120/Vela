@@ -1,8 +1,7 @@
 //! Toolkit-neutral input for the key and mouse encoders.
 //!
-//! Field names and the keystroke grammar follow gpui-pre 0.3.11, which the
-//! encoders were written against (`ctrl-shift-a`, `alt--` for the minus key),
-//! so each UI needs only a field-by-field conversion.
+//! The keystroke grammar joins modifiers and key with `-`: `ctrl-shift-a`,
+//! `alt--` for the minus key.
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Modifiers {
@@ -17,7 +16,7 @@ pub struct Modifiers {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Keystroke {
     pub modifiers: Modifiers,
-    /// GPUI key name: `a`, `enter`, `up`, `f5`, `-`, `space`.
+    /// The key's name: `a`, `enter`, `up`, `f5`, `-`, `space`.
     pub key: String,
     /// The text the key produces, when it produces any.
     pub key_char: Option<String>,
@@ -106,7 +105,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_gpui_keystroke_grammar() {
+    fn parses_keystroke_grammar() {
         let ks = Keystroke::parse_with_os("ctrl-shift-a", OperatingSystem::Mac).unwrap();
         assert!(ks.modifiers.control && ks.modifiers.shift && !ks.modifiers.alt);
         assert_eq!(ks.key, "a");

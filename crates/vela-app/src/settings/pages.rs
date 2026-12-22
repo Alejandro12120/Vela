@@ -1,5 +1,4 @@
-//! The Appearance, SSH Agent, Editor, Terminal, Updates and MCP pages, as
-//! GPUI's `settings_view.rs`.
+//! The Appearance, SSH Agent, Editor, Terminal, Updates and MCP pages.
 
 use std::{f32::consts::PI, path::Path};
 
@@ -344,8 +343,8 @@ fn theme_card(
         })
 }
 
-/// Where a disc's edge falls on its bounding square's diagonal, so the
-/// gradient spans the disc as GPUI's does.
+/// Where a disc's edge falls on its bounding square's diagonal, so the gradient
+/// spans the disc.
 const EDGE: f32 = (1. - std::f32::consts::FRAC_1_SQRT_2) / 2.;
 
 /// One mode of a theme: a 48 px disc from its accent to its background. The
@@ -709,7 +708,7 @@ fn terminal_preview(ws: &Workspace, size: f32, t: &Theme) -> El {
         )
 }
 
-/// − and + around the size, as one neutral pill (user change e).
+/// − and + around the size, as one neutral pill.
 fn font_stepper(size: f32, base: f32, t: &Theme) -> El {
     let current = size.round();
     let cell = |key: &'static str, sign: &'static str, label: &'static str, enabled, delta: f32| {

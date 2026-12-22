@@ -1,8 +1,8 @@
-//! The server sidebar, as GPUI's `sidebar.rs`: 232 px wide, the "Servers"
-//! heading with the add button, pinned and unpinned groups that reorder by
-//! dragging with a spring, the pin button, the row menu and the footer with
-//! Settings and the updater. Rows show the server's icon beside its name and
-//! the status dot under the icon, beside `user@host` (user change a).
+//! The server sidebar: 232 px wide, the "Servers" heading with the add button,
+//! pinned and unpinned groups that reorder by dragging with a spring, the pin
+//! button, the row menu and the footer with Settings and the updater. Rows show
+//! the server's icon beside its name and the status dot under the icon, beside
+//! `user@host`.
 
 use rune::{
     Align, Anim, Color, Drag, El, Key, Phase, PointerPress, Side, Transition, Tx, col, el, row,

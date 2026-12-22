@@ -1,6 +1,6 @@
 //! Shared test fixtures: an SFTP session served by the system `sftp-server`
-//! over a socket pair, as GPUI's tests use, so connected screens run on the
-//! real SFTP path without sshd.
+//! over a socket pair, so connected screens run on the real SFTP path without
+//! sshd.
 
 use std::path::Path;
 

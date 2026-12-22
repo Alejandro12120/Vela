@@ -640,7 +640,7 @@ fn a_servers_menu_acts_on_its_own_server() {
     typing_continues(rt, &sink);
 
     choose(rt, "b", "Delete…");
-    let question = "Remove “Bravo” from the server list?";
+    let question = "Delete “Bravo” from the server list?";
     let texts = rt.elements().into_iter().filter_map(|e| e.text);
     assert!(texts.into_iter().any(|text| text == question));
     rt.click(dialogs::CONFIRM);

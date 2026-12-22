@@ -30,7 +30,7 @@ use super::{
 use crate::{
     App,
     components::{
-        button::{ButtonStyle, Variant, button, icon_button, icon_text_button},
+        button::{ButtonStyle, Variant, button, danger, icon_button, icon_text_button},
         modal, motion,
     },
     dev,
@@ -1079,10 +1079,16 @@ pub fn dialog(queue: &Transfers, server: &str, t: &Theme) -> Option<El> {
             .font(type_::BODY)
             .color(t.danger)
     }));
-    let confirm = on(server, Transfers::delete);
+    // Only what can't be undone takes the danger fill.
+    let confirm = if remote {
+        danger("confirm-delete", "Delete", t)
+    } else {
+        button("confirm-delete", "Move to Trash", Variant::Primary, t)
+    }
+    .on_press(on(server, Transfers::delete));
     let footer = modal::footer()
         .child(dialog_button("cancel-delete", "Cancel", t).on_press(on(server, Transfers::escape)))
-        .child(danger_button(if remote { "Delete" } else { "Move to Trash" }, t).on_press(confirm));
+        .child(confirm);
     Some(modal::overlay(
         "transfer-dialog",
         &title,
@@ -1093,18 +1099,6 @@ pub fn dialog(queue: &Transfers, server: &str, t: &Theme) -> Option<El> {
         false,
         on(server, Transfers::escape),
     ))
-}
-
-/// The confirm button's label takes the danger colour.
-fn danger_button(label: &str, t: &Theme) -> El {
-    crate::components::button::shell("confirm-delete", Variant::Secondary, t)
-        .label(label)
-        .child(
-            text(label)
-                .font(type_::BODY_MEDIUM)
-                .color(t.danger)
-                .a11y_hidden(),
-        )
 }
 
 #[cfg(test)]

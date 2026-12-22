@@ -22,7 +22,7 @@ use vela_core::{
 use crate::{
     App,
     components::{
-        button::{Variant, button, icon_text_button},
+        button::{Variant, button, danger, icon_text_button},
         modal, motion,
     },
     dev,
@@ -926,17 +926,14 @@ pub fn dialog(dialog: &EditDialog, t: &Theme) -> El {
         );
     }
     if let Some(label) = confirm {
-        let mut confirm = button(
-            crate::dialogs::CONFIRM,
-            label,
-            if conflict {
-                Variant::Secondary
-            } else {
-                Variant::Primary
-            },
-            t,
-        )
-        .on_press(|s: &mut App, tx: &mut Tx| s.ws.confirm_edit(tx));
+        let confirm = match dialog {
+            EditDialog::Large(..) => button(crate::dialogs::CONFIRM, label, Variant::Primary, t),
+            EditDialog::Discard(_) => danger(crate::dialogs::CONFIRM, label, t),
+            EditDialog::Conflict(..) => {
+                button(crate::dialogs::CONFIRM, label, Variant::Secondary, t)
+            }
+        };
+        let mut confirm = confirm.on_press(|s: &mut App, tx: &mut Tx| s.ws.confirm_edit(tx));
         if conflict {
             confirm = confirm.font(type_::META).color(t.danger);
         }

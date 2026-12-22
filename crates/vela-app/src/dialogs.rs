@@ -1,4 +1,4 @@
-//! The workspace dialogs: the server form, Remove Server, the askpass prompts
+//! The workspace dialogs: the server form, Delete Server, the askpass prompts
 //! (password, passphrase, other, unknown host key) and the update confirmation.
 
 use rune::{El, Key, Transition, Tx, col, text, text_input};
@@ -7,7 +7,7 @@ use vela_core::askpass;
 use crate::{
     App,
     components::{
-        button::{Variant, button, icon_text_button},
+        button::{Variant, button, danger, icon_text_button},
         modal,
     },
     form,
@@ -51,10 +51,10 @@ pub fn view(ws: &Workspace, t: &Theme) -> Option<El> {
         Dialog::Delete(id) => {
             let server = ws.servers.iter().find(|server| &server.id == id)?;
             (
-                "Remove Server".into(),
+                "Delete Server".into(),
                 Some((IconName::Trash, t.danger)),
                 text(format!(
-                    "Remove “{}” from the server list?",
+                    "Delete “{}” from the server list?",
                     server.display_name()
                 ))
                 .font(type_::BODY)
@@ -214,12 +214,11 @@ pub fn view(ws: &Workspace, t: &Theme) -> Option<El> {
     let label = if ws.saving { "Saving…" } else { confirm };
     let confirm_button = if label == "Connect" {
         icon_text_button(CONFIRM, IconName::Plug, label, Variant::Primary, None, t)
-    } else if matches!(dialog, Dialog::EmptyEdits | Dialog::DeleteTheme(_)) {
-        // Destructive confirmations fill the button with danger.
-        let mut danger = *t;
-        danger.primary = t.danger;
-        danger.primary_hover = t.danger;
-        button(CONFIRM, label, Variant::Primary, &danger)
+    } else if matches!(
+        dialog,
+        Dialog::Delete(_) | Dialog::EmptyEdits | Dialog::DeleteTheme(_)
+    ) {
+        danger(CONFIRM, label, t)
     } else {
         button(CONFIRM, label, Variant::Primary, t)
     }

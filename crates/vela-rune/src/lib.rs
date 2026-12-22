@@ -10,6 +10,7 @@ pub mod external_terminal;
 pub mod files;
 pub mod fonts;
 pub mod form;
+pub mod heap;
 pub mod icons;
 pub mod keys;
 pub mod mcp;

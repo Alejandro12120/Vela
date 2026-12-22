@@ -18,5 +18,8 @@ fn main() {
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "mcp") {
         std::process::exit(vela_mcp::cli::main(std::env::args_os().skip(2)));
     }
+    // A previous update may have left the replaced vela.exe beside this one.
+    vela_core::updater::remove_previous_binary();
+    vela_rune::heap::limit_free_memory();
     vela_rune::run();
 }

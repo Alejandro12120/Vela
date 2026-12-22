@@ -665,7 +665,9 @@ Each phase lists here what still differs from GPUI and why.
 - **F5 captures** (`/var/tmp/vela-rune-f5-captures/`, light and dark, 736 and
   1100 px, 16 states: the Settings page and its search, Connect Agents and its
   diff, the access sheet, its Advanced Settings, a profile, the row menu, the
-  seven `VELA_DEV_MCP_LIVE` states and an approval over Settings):
+  seven `VELA_DEV_MCP_LIVE` states and an approval over Settings; at 736 px
+  also the scrolled sheet, a menu, "Discard changes?" and a profile's Advanced,
+  reached with the virtual pointer):
   - Rows are up to 1 px taller in Rune (F4), so the lower rows of a page or
     of the activity popover sit up to 8 px lower, and approvals start 2–5 px
     higher.

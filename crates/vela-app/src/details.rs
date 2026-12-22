@@ -783,7 +783,6 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
             &server.id,
             &ws.files_layout,
             &ws.left_picker(&server.id),
-            ws.terminals_shared.external.selected(),
             still,
             t,
         )

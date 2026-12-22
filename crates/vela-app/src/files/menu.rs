@@ -257,7 +257,7 @@ pub fn view(
             })
             // Scrolling the list under the menu closes it and still scrolls.
             .modal_wheel_outside(true)
-            .on_key(move |_: &mut App, event, tx: &mut Tx| match event.key {
+            .on_key(move |s: &mut App, event, tx: &mut Tx| match event.key {
                 Key::Down => {
                     tx.focus_next_in(scope.clone(), true);
                     true
@@ -274,7 +274,7 @@ pub fn view(
                     }
                     true
                 }
-                _ => false,
+                _ => super::view::menu_key(s, id, event, tx),
             })
             .children(items.into_iter().enumerate().map(|(index, item)| {
                 let Item {

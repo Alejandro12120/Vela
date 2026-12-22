@@ -20,13 +20,6 @@ use crate::{
 };
 
 impl Workspace {
-    pub fn files(&self, server: &str) -> Option<&Files> {
-        match self.connections.get(server) {
-            Some(Connection::Connected { files, .. }) => Some(files),
-            _ => None,
-        }
-    }
-
     pub fn files_mut(&mut self, server: &str) -> Option<&mut Files> {
         match self.connections.get_mut(server) {
             Some(Connection::Connected { files, .. }) => Some(files),

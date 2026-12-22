@@ -223,8 +223,16 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     layers.extend(details::edits_popover(ws, &t));
     if let Some(server) = ws.selected_server()
-        && let Some(files) = ws.files(&server.id)
+        && let Some(Connection::Connected { files, view, .. }) = ws.connections.get(&server.id)
     {
+        if *view == SessionView::Files {
+            layers.extend(files::view::menus(
+                files,
+                &ws.left_picker(&server.id),
+                ws.terminals_shared.external.selected(),
+                &t,
+            ));
+        }
         layers.extend(files::transfers::dialog(&files.transfers, &server.id, &t));
         if let Some(dialog) = &files.transfers.permissions {
             layers.push(files::permissions::view(dialog, &server.id, &t));

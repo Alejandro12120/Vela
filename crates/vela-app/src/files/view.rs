@@ -1164,6 +1164,11 @@ fn rename_field(pane: &Pane, edit: &super::rename::InlineRename, t: &Theme) -> E
         })
 }
 
+/// The pane holds the focus, or the menu opened from it does.
+fn is_active(pane: &Pane, picker: Option<&Picker>) -> bool {
+    pane.active || pane.menu.is_some() || picker.is_some_and(|picker| picker.choices.is_some())
+}
+
 fn footer(pane: &Pane, picker: Option<&Picker>, t: &Theme) -> El {
     let count = pane.tree.count;
     let selected = pane.tree.selected.len();
@@ -1176,7 +1181,11 @@ fn footer(pane: &Pane, picker: Option<&Picker>, t: &Theme) -> El {
         .px(8.)
         .border_sides(
             [1., 0., 0., 0.],
-            if pane.active { t.accent } else { t.border },
+            if is_active(pane, picker) {
+                t.accent
+            } else {
+                t.border
+            },
         );
     if t.glassy {
         footer = footer.fill(t.content(t.panel));
@@ -1253,73 +1262,75 @@ fn picker_view(pane: &Pane, picker: &Picker, t: &Theme) -> El {
         )
         .child(sized(IconName::ChevronDown, 12.).color(t.secondary_text))
         .on_press(move |s: &mut App, tx: &mut Tx| s.ws.toggle_left_menu(id, tx));
-    let mut wrapper = el().key("left-source-wrapper").min_w(0.).child(trigger);
-    if let Some(choices) = &picker.choices {
-        let scope = "left-source-menu".to_owned();
-        let keys = scope.clone();
-        let panel = dropdown::panel(scope.clone(), t)
-            .role("menu")
-            .w(250.)
-            .scroll(rune::ScrollSpec::default())
-            .anchored(
-                "left-source",
-                rune::Side::Top,
-                rune::Align::Start,
-                dropdown::GAP,
-            )
-            .modal_tx(true, move |s: &mut App, tx: &mut Tx| {
-                s.ws.close_left_menu(tx)
-            })
-            .on_key(move |s: &mut App, event, tx: &mut Tx| match event.key {
-                rune::Key::Down => {
-                    tx.focus_next_in(keys.clone(), true);
-                    true
-                }
-                rune::Key::Up => {
-                    tx.focus_previous_in(keys.clone(), true);
-                    true
-                }
-                rune::Key::Escape | rune::Key::Tab => {
-                    s.ws.close_left_menu(tx);
-                    true
-                }
-                _ => false,
-            })
-            .children(
-                choices
-                    .iter()
-                    .enumerate()
-                    .map(|(index, (server, name, address))| {
-                        let server = server.clone();
-                        dropdown::item(
-                            format!("left-source-option/{index}"),
-                            name,
-                            server == picker.selected,
-                            t,
-                        )
-                        .children(address.as_ref().map(|address| {
-                            text(address.as_str())
-                                .font(type_::META)
-                                .color(t.secondary_text)
-                                .max_w(132.)
-                                .truncate()
-                        }))
-                        .on_press(move |s: &mut App, tx: &mut Tx| {
-                            s.ws.choose_left(server.clone(), tx);
-                        })
-                    }),
-            );
-        wrapper = wrapper.child(panel);
-    }
-    wrapper
+    el().key("left-source-wrapper").min_w(0.).child(trigger)
 }
 
-fn list(pane: &Pane, columns: Columns, still: bool, t: &Theme) -> El {
+/// The menu of the left pane's source, above its button.
+fn source_menu(pane: &Pane, picker: &Picker, t: &Theme) -> Option<El> {
+    let choices = picker.choices.as_ref()?;
+    let id = pane.id;
+    let keys = "left-source-menu";
+    let panel = dropdown::panel(keys, t)
+        .role("menu")
+        .w(250.)
+        .scroll(rune::ScrollSpec::default())
+        .anchored(
+            "left-source",
+            rune::Side::Top,
+            rune::Align::Start,
+            dropdown::GAP,
+        )
+        .modal_tx(true, move |s: &mut App, tx: &mut Tx| {
+            s.ws.close_left_menu(tx)
+        })
+        .on_key(move |s: &mut App, event, tx: &mut Tx| match event.key {
+            rune::Key::Down => {
+                tx.focus_next_in(keys, true);
+                true
+            }
+            rune::Key::Up => {
+                tx.focus_previous_in(keys, true);
+                true
+            }
+            rune::Key::Escape | rune::Key::Tab => {
+                s.ws.close_left_menu(tx);
+                true
+            }
+            _ => menu_key(s, id, event, tx),
+        })
+        .children(
+            choices
+                .iter()
+                .enumerate()
+                .map(|(index, (server, name, address))| {
+                    let server = server.clone();
+                    dropdown::item(
+                        format!("left-source-option/{index}"),
+                        name,
+                        server == picker.selected,
+                        t,
+                    )
+                    .children(address.as_ref().map(|address| {
+                        text(address.as_str())
+                            .font(type_::META)
+                            .color(t.secondary_text)
+                            .max_w(132.)
+                            .truncate()
+                    }))
+                    .on_press(move |s: &mut App, tx: &mut Tx| {
+                        s.ws.choose_left(server.clone(), tx);
+                    })
+                }),
+        );
+    Some(panel)
+}
+
+fn list(pane: &Pane, columns: Columns, active: bool, still: bool, t: &Theme) -> El {
     let id = pane.id;
     let style = Rc::new(RowStyle {
         theme: *t,
         columns,
-        active: pane.active,
+        active,
         now: SystemTime::now().into(),
         cut: pane.cut_rows(),
         still,
@@ -1475,7 +1486,6 @@ pub fn pane_view(
     pane: &Pane,
     layout: &FileLayout,
     picker: Option<&Picker>,
-    external: Option<&crate::external_terminal::Installed>,
     still: bool,
     t: &Theme,
 ) -> El {
@@ -1540,12 +1550,32 @@ pub fn pane_view(
             layout,
             t,
         ))
-        .child(list(pane, columns, still, t))
+        .child(list(pane, columns, is_active(pane, picker), still, t))
         .children(suggestions(pane, t));
-    if let Some(menu) = &pane.menu {
-        view = view.child(super::menu::view(pane, menu, external, t));
-    }
     view.child(footer(pane, picker, t))
+}
+
+/// The open menus of the Files view: a pane's right-click menu and the left
+/// pane's source. Each pane clips what it holds, so they go over the window.
+pub fn menus(
+    files: &Files,
+    picker: &Picker,
+    external: Option<&crate::external_terminal::Installed>,
+    t: &Theme,
+) -> Vec<El> {
+    let mut menus: Vec<El> = files
+        .panes()
+        .filter_map(|pane| Some(super::menu::view(pane, pane.menu.as_ref()?, external, t)))
+        .collect();
+    menus.extend(source_menu(files.left(), picker, t));
+    menus
+}
+
+/// Passes a key an open menu didn't use to its pane.
+pub fn menu_key(s: &mut App, id: u64, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    let mut used = false;
+    with_pane(s, id, tx, |pane, tx| used = pane.pane_key_event(event, tx));
+    used
 }
 
 /// Follows a native drag of staged files over the panes.
@@ -1578,7 +1608,6 @@ pub fn view(
     server: &str,
     layout: &FileLayout,
     picker: &Picker,
-    external: Option<&crate::external_terminal::Installed>,
     still: bool,
     t: &Theme,
 ) -> El {
@@ -1606,7 +1635,7 @@ pub fn view(
                 .h_full()
                 .min_w(0.)
                 .border_sides([0., 1., 0., 0.], t.border)
-                .child(pane_view(left, layout, Some(picker), external, still, t)),
+                .child(pane_view(left, layout, Some(picker), still, t)),
         )
         .child(
             el().key("file-pane-right")
@@ -1614,7 +1643,7 @@ pub fn view(
                 .shrink()
                 .h_full()
                 .min_w(0.)
-                .child(pane_view(&files.remote, layout, None, external, still, t)),
+                .child(pane_view(&files.remote, layout, None, still, t)),
         )
         .child(
             handle(

@@ -166,6 +166,10 @@ impl Files {
             .filter(|pane| pane.id == id)
     }
 
+    pub fn panes(&self) -> impl Iterator<Item = &Pane> {
+        [self.left(), &self.remote].into_iter()
+    }
+
     pub fn panes_mut(&mut self) -> impl Iterator<Item = &mut Pane> {
         [Some(&mut self.local), Some(&mut self.remote)]
             .into_iter()

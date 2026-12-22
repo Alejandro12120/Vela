@@ -978,6 +978,100 @@ async fn disconnect_and_drop_reap_ssh_processes_and_unlink_socket() {
 }
 
 #[tokio::test]
+async fn another_instance_keeps_its_connection_until_it_dies() {
+    let fixture = Fixture::start();
+    let host_key = fs::read_to_string(fixture.path("host.pub")).unwrap();
+    fs::write(
+        fixture.path("known_hosts"),
+        format!("[127.0.0.1]:{} {host_key}", fixture.port),
+    )
+    .unwrap();
+    // Short, since the socket path has to fit in 103 bytes on macOS.
+    let control = tempfile::Builder::new()
+        .prefix("vela-c-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    fs::set_permissions(control.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let client = client();
+    let mut spec = fixture.spec("b.pub");
+    spec.server_id = Some("server".into());
+    let open = || async {
+        // Dropping the handle cancels the connection.
+        let cancel = ConnectCancel::new();
+        timeout(
+            CONNECT_WAIT,
+            client.connect_in_control_dir(spec.clone(), control.path().to_owned(), cancel.clone()),
+        )
+        .await
+        .expect("connection timed out")
+        .unwrap()
+    };
+    // The profile, the PID and OpenSSH's hash of the destination.
+    let sockets = || -> Vec<String> {
+        fs::read_dir(control.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.len() == 8 + 8 + 1 + 40)
+            .collect()
+    };
+
+    let session = open().await;
+    let own = sockets();
+    assert_eq!(own.len(), 1);
+    let own = &own[0];
+    assert_eq!(own[8..16], format!("{:08x}", std::process::id()));
+    disconnect(&session).await;
+    drop(session);
+    eventually(|| sockets().is_empty());
+
+    // A second Vela, connected to the same server with the same profile.
+    let instance = Process::spawn(Command::new("sleep").arg("600"));
+    let name = format!("{}{:08x}{}", &own[..8], instance.0.id(), &own[16..]);
+    let theirs = control.path().join(name);
+    let mut master = Process::spawn(
+        Command::new("/usr/bin/ssh")
+            .args(["-M", "-N", "-F"])
+            .arg(fixture.path("config"))
+            .arg("-S")
+            .arg(&theirs)
+            .args(["-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes"])
+            .args(
+                [
+                    ("UserKnownHostsFile", "known_hosts"),
+                    ("IdentityFile", "b.pub"),
+                    ("IdentityAgent", "agent"),
+                ]
+                .iter()
+                .flat_map(|(option, name)| {
+                    [
+                        "-o".to_owned(),
+                        format!("{option}={}", fixture.path(name).display()),
+                    ]
+                }),
+            )
+            .args(["-p", &fixture.port.to_string(), "--"])
+            .arg(format!("{}@127.0.0.1", fixture.user)),
+    );
+    master.ready(|| theirs.exists());
+
+    let session = open().await;
+    assert_eq!(sockets().len(), 2);
+    disconnect(&session).await;
+    drop(session);
+    eventually(|| sockets().len() == 1);
+    assert!(theirs.exists());
+    assert_eq!(master.0.try_wait().unwrap(), None);
+
+    // Once that Vela is gone, connecting ends the master it left behind.
+    drop(instance);
+    let session = open().await;
+    eventually(|| master.0.try_wait().unwrap().is_some());
+    assert!(!theirs.exists());
+    assert_eq!(sockets().len(), 1);
+    disconnect(&session).await;
+}
+
+#[tokio::test]
 #[ignore = "requires a password-enabled sshd in the Linux test container"]
 async fn password_authentication() {
     let host = std::env::var("VELA_TEST_PW_HOST").unwrap();

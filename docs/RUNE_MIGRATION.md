@@ -314,6 +314,23 @@ pin name.
     children without one by position, so inserting the highlight ahead of the
     name made every column look new, and the old ones faded out where they no
     longer belonged.
+  - The same holds for the whole details page when the server or its state
+    changes: `motion::replace` gives the page a keyed place, the old page goes
+    in that frame and the new one fades in, or is whole with glass on. Two
+    connected servers share the page and its header, whose width still
+    springs; only what is below it changes, at once.
+  - Keys and exits. Every child that comes and goes, and every sibling after
+    it, has a key. A parent whose parts must go at once has
+    `child_exit(Transition::none())`, which applies to its direct children. An
+    element that leaves at once by itself uses `motion::only_in`:
+    `Transition::asymmetric(x, none())` keeps the springs of `x` for the exit
+    and still fades. What belongs to one item hangs from a key with that
+    item's id, so that a part of it that is already fading goes with it.
+    `tests::frames` fails on any of Rune's warnings about keys.
+  - An MCP approval is one panel for every request. Everything in it that
+    shows data of a request has a key with its id, and a request that replaces
+    another is whole and in place from its first frame. The controls that every
+    request shares keep constant keys, and with them the focus.
   - Measured against GPUI `vela` (release, 1100 × 700, loopback fixture,
     one run each, the same remote zsh where `cat` is `bat`):
 

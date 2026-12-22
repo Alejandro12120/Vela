@@ -2,9 +2,9 @@ use rune::{Color, El, el};
 
 use super::motion;
 
-/// A 7 px status dot. It pulses while `pulse` is set, which is only while
+/// A 8 px status dot. It pulses while `pulse` is set, which is only while
 /// connecting.
 pub fn status_dot(color: Color, pulse: bool) -> El {
-    let dot = el().size(7., 7.).radius(3.5).fill(color);
+    let dot = el().size(8., 8.).radius(4.).fill(color);
     if pulse { motion::pulse(dot) } else { dot }
 }

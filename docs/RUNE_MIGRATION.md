@@ -213,8 +213,8 @@ separate workspace like the spike's is not needed.
     anchored below it. Arrow keys move through the grid, Enter or a click
     picks, Esc closes it before the form. `VELA_DEV_FORM_ICONS=1` (Rune only)
     opens it with the form for captures.
-  - The row menu has no "MCP Access…" item yet. GPUI only shows it when MCP
-    is enabled (off by default), and the MCP sheet comes in F5.
+  - The row menu's "MCP Access…" item, which GPUI only shows when MCP is
+    enabled (off by default), came with the MCP sheet in F5.
   - The Edits popover shows its empty state until remote edits arrive in
     F3, and the Settings gear and update install until F4. The update button and its checking, available, confirm, installing and
     error states are real and read `vela-core`'s updater.
@@ -430,8 +430,7 @@ separate workspace like the spike's is not needed.
   - The code is in `crates/vela-rune/src/settings/`: `mod.rs` (state, modal
     and keys), `nav.rs`, `pages.rs`, `glass.rs`, `menu.rs`, `field.rs`,
     `theme_editor.rs`, `color_picker.rs` and `statistics.rs`.
-  - The MCP page is in the nav and says its settings are not here yet. Its
-    contents, and search results that point into them, are F5.
+  - The MCP page's contents came in F5.
   - A hidden terminal can't hold the keyboard behind a Rune modal, so with
     `VELA_DEV_SETTINGS` and `VELA_DEV_VIEW=terminal` Esc closes Settings. In
     GPUI it reaches the terminal.
@@ -459,7 +458,51 @@ separate workspace like the spike's is not needed.
     tampered archive showed the checksum error and left the copy alone.
   - 30 states, light and dark, 736 and 1100 px, both apps side by side, are
     in `/var/tmp/vela-rune-f4-captures/final/`.
-- [ ] **F5: MCP UI.**
+- [x] **F5: MCP UI.**
+  - [x] `crates/vela-mcp-host`: the broker, the approval, harness and
+    permission models, their text, the notification and the sample data of
+    `VELA_DEV_MCP_LIVE`, without a UI toolkit. Both apps use it, and the
+    policy, the IPC permissions and the peer checks are the same code.
+  - [x] Settings → MCP, applied live to the broker and saved to `mcp.toml`.
+  - [x] The global switch: the header's Agents and MCP buttons and "MCP
+    Access…" exist only while MCP is on, and follow it without a restart.
+  - [x] The access sheet, the profile editor, the floating menus and Connect
+    Agents.
+  - [x] Approvals, temporary approvals, the Edits conflict and agent activity
+    with Restore.
+  - [x] `vela-rune mcp` (stdio server, `status`, `install`, `uninstall`),
+    dispatched as in `vela`.
+  - [x] `VELA_DEV_MCP_*` and `VELA_DEV_SETTINGS=mcp` with GPUI's values, and the
+    GPUI tests of these modules on Rune's headless harness.
+
+  F5 notes:
+
+  - The code is in `crates/vela-rune/src/mcp/`: `mod.rs` (dialogs, fields and
+    menus), `settings.rs`, `permissions.rs`, `harnesses.rs` and `live.rs`.
+  - **The 700 ms guard** starts when a request is first drawn, not when it
+    arrives, and again when Previous, Next or an answer shows another one. The
+    grant handler checks it as well as the button. A grant button's key holds
+    the request's id and whether it is armed, so a press, a held Space or a
+    focus that began on one request, or during the guard, ends there. Rune
+    moves focus to a neighbour when the focused control disappears
+    (`Cx::no_focus_rescue` turns that off); without that, Return after an
+    answer could have landed on the next request's buttons.
+  - Closing the window denies what is pending, as in GPUI. The agent may read
+    "The connection to Vela was lost." instead of a denial, because the app
+    waits at most one second for the replies to leave.
+  - An approval shows every warning. GPUI stops at eight without saying so.
+  - With Settings open, the mouse reaches the approval and Tab stays inside
+    Settings, as in GPUI.
+  - A Settings row centres its segmented control. In F4 it sat about 4 px
+    high beside a description.
+  - Checked end to end on Hyprland against the loopback fixture, with
+    `vela-rune mcp` as the client and the virtual pointer and keyboard: free
+    reads, grant, deny, a 15-minute grant, a patch and its Restore, clicks
+    during the guard, repeated Return and Space over a new request, a triple
+    click on a queue of two, the timeout with the window on a hidden workspace,
+    and closing the window with a request pending. Each result was checked in
+    the client's reply and on disk.
+  - Not checked: a macOS or Windows runtime (CI builds and tests both).
 - [ ] **F6: switch-over.** `vela-rune` becomes `crates/vela-app` and the
   `vela` binary. Delete GPUI, then update packaging and docs and take the
   final measurements. Run a macOS runtime check on the MacBook and Windows
@@ -514,10 +557,37 @@ the first time, and 11 visits to Statistics leave no sampler thread, file or
 CPU use behind (17 threads and 45 files before, 16 and 45 after; 0–1 ticks in
 3 s).
 
-These figures need a warm `XDG_CACHE_HOME`. A first launch with an empty cache
-builds Rune's font index and Mesa's shader cache and stays at about 159 MiB PSS
-until it restarts (GPUI: 114 MiB cold, 107 MiB warm). Measure with a cache that
-an earlier run has filled.
+F5 gives 76.0 / 70.5 MiB in Files with MCP off and 77.5 / 72.1 with it on (one
+run each), and 66.0 / 60.5 and 66.5 / 61.1 MiB with no connection. Idle CPU is
+0–1 ticks in 10 s in both. MCP adds one thread and five files.
+
+### First launch
+
+With an empty `XDG_CACHE_HOME`, vela-rune used to stay at about 150 MiB PSS
+until it restarted. The memory was free, but glibc kept it:
+
+- **When.** Only when both Rune's pipeline cache (`rune/pipeline-cache`) and
+  Mesa's shader cache are empty, so every pipeline is compiled. With either
+  one filled, PSS is 56–60 MiB. The font index plays no part.
+- **What.** glibc reported 4–5 MiB in use against 115–135 MiB free. Dumping the
+  process showed one run of 21–23 MiB at the end of each of three thread
+  arenas: the free end of the heaps that the compiler threads had used.
+- **Why it stays.** glibc raises its trim threshold up to 64 MiB as large
+  blocks are freed, so those arenas never reach it. `malloc_trim`, which Rune
+  runs at rest, gives back the end of the main arena only.
+- **Fix.** `crates/vela-rune/src/heap.rs` fixes the trim threshold at 2 MiB and
+  the mmap threshold at 1 MiB, on Linux with glibc only.
+
+| PSS, MiB, no connection | Before | After | GPUI |
+| --- | --- | --- | --- |
+| First launch | 151.4, 149.5 | 69.3, 67.4, 67.6 | 100.6 |
+| Later launches | 55.9, 57.4 | 56.7, 56.8 | 94.9 |
+
+"Later launches" compares one binary with the thresholds set through
+`GLIBC_TUNABLES`. The rest of the first launch's extra memory is mostly the
+driver's compiler code (5.7 MiB). The SFTP benchmark on loopback (512 MiB,
+three alternating runs) shows no difference beyond its noise. A smaller mmap
+threshold (128 KiB) saved 2 MiB more and slowed uploads.
 
 ## `drag_out` in the second pane (spike limitation 1)
 
@@ -592,4 +662,14 @@ Each phase lists here what still differs from GPUI and why.
     text in Permissions is a slightly different tint.
   - Selected rows in the dark menu can differ by a shade.
   - GPUI's subpixel antialiasing against Rune's greyscale (F2).
-
+- **F5 captures** (`/var/tmp/vela-rune-f5-captures/`, light and dark, 736 and
+  1100 px, 16 states: the Settings page and its search, Connect Agents and its
+  diff, the access sheet, its Advanced Settings, a profile, the row menu, the
+  seven `VELA_DEV_MCP_LIVE` states and an approval over Settings):
+  - Rows are up to 1 px taller in Rune (F4), so the lower rows of a page or
+    of the activity popover sit up to 8 px lower, and approvals start 2–5 px
+    higher.
+  - A disabled button keeps its pill (change e), such as Save and Delete
+    Profile…. GPUI shows only the text.
+  - The Agents button and the chosen activity filter show their open or
+    selected state with change e's neutral border instead of the accent.

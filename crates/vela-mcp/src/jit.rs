@@ -132,20 +132,25 @@ mod tests {
     }
 
     #[test]
-    fn revoke_server_removes_only_that_servers_grants() {
+    fn revoking_removes_one_grant_one_server_or_everything() {
         let mut grants = JitGrants::new();
-        grants.grant_scoped_allow("prod", "fs_read", "/srv/api", at(500));
-        grants.grant_scoped_allow("dev", "fs_read", "/srv/api", at(500));
-        grants.revoke_server("prod");
-        assert!(!grants.has_scoped_allow("prod", "fs_read", "/srv/api", at(100)));
-        assert!(grants.has_scoped_allow("dev", "fs_read", "/srv/api", at(100)));
-    }
+        let first = grants.grant_scoped_allow("prod", "fs_write", "/one", at(500));
+        let second = grants.grant_scoped_allow("prod", "fs_write", "/two", at(500));
+        assert_ne!(first, second);
+        assert!(grants.revoke(first));
+        assert!(!grants.revoke(first), "already revoked");
+        assert!(!grants.has_scoped_allow("prod", "fs_write", "/one", at(100)));
+        assert!(grants.has_scoped_allow("prod", "fs_write", "/two", at(100)));
+        let third = grants.grant_scoped_allow("prod", "fs_write", "/one", at(500));
+        assert_ne!(third, first, "ids are not reused");
 
-    #[test]
-    fn revoke_all_clears_everything() {
-        let mut grants = JitGrants::new();
-        grants.grant_scoped_allow("a", "exec", "ls", at(500));
-        grants.grant_scoped_allow("b", "exec", "ls", at(500));
+        grants.grant_scoped_allow("dev", "fs_write", "/one", at(500));
+        grants.revoke_server("prod");
+        assert!(!grants.has_scoped_allow("prod", "fs_write", "/one", at(100)));
+        assert!(!grants.has_scoped_allow("prod", "fs_write", "/two", at(100)));
+        assert!(grants.has_scoped_allow("dev", "fs_write", "/one", at(100)));
+
+        grants.grant_scoped_allow("prod", "exec", "ls", at(500));
         grants.revoke_all();
         assert_eq!(grants.active_count(at(100)), 0);
     }
@@ -202,19 +207,5 @@ mod tests {
         assert_eq!(listed[0].action, "exec_command");
         assert_eq!(listed[0].scope, "ls");
         assert_eq!(listed[0].expires_at, at(300));
-    }
-
-    #[test]
-    fn revoke_removes_one_grant_by_id() {
-        let mut grants = JitGrants::new();
-        let first = grants.grant_scoped_allow("a", "fs_write", "/one", at(500));
-        let second = grants.grant_scoped_allow("a", "fs_write", "/two", at(500));
-        assert_ne!(first, second);
-        assert!(grants.revoke(first));
-        assert!(!grants.revoke(first));
-        assert!(!grants.has_scoped_allow("a", "fs_write", "/one", at(100)));
-        assert!(grants.has_scoped_allow("a", "fs_write", "/two", at(100)));
-        let third = grants.grant_scoped_allow("a", "fs_write", "/one", at(500));
-        assert_ne!(third, first, "ids are not reused");
     }
 }

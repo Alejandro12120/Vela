@@ -268,53 +268,35 @@ mod tests {
     }
 
     #[test]
-    fn missing_search_is_rejected_without_output() {
-        let error = apply_edits(
-            "contents\n",
-            &[TextEdit {
-                old_text: "ausente".into(),
+    fn a_search_that_is_missing_ambiguous_or_empty_is_rejected() {
+        for (original, old_text, expected) in [
+            (
+                "contents\n",
+                "ausente",
+                PatchError::NotFound {
+                    text: "ausente".into(),
+                },
+            ),
+            (
+                "repetido y repetido\n",
+                "repetido",
+                PatchError::AmbiguousMatch {
+                    text: "repetido".into(),
+                    count: 2,
+                },
+            ),
+            ("text", "", PatchError::EmptySearch),
+        ] {
+            let edit = TextEdit {
+                old_text: old_text.into(),
                 new_text: "new".into(),
-            }],
-        )
-        .unwrap_err();
-        assert_eq!(
-            error,
-            PatchError::NotFound {
-                text: "ausente".into()
-            }
-        );
-    }
-
-    #[test]
-    fn ambiguous_search_is_rejected() {
-        let error = apply_edits(
-            "repetido y repetido\n",
-            &[TextEdit {
-                old_text: "repetido".into(),
-                new_text: "other".into(),
-            }],
-        )
-        .unwrap_err();
-        assert_eq!(
-            error,
-            PatchError::AmbiguousMatch {
-                text: "repetido".into(),
-                count: 2
-            }
-        );
-    }
-
-    #[test]
-    fn empty_search_is_rejected() {
-        let error = apply_edits(
-            "text",
-            &[TextEdit {
-                old_text: String::new(),
-                new_text: "new".into(),
-            }],
-        )
-        .unwrap_err();
-        assert_eq!(error, PatchError::EmptySearch);
+            };
+            assert_eq!(
+                apply_edits(original, &[edit]).unwrap_err(),
+                expected,
+                "{old_text:?}"
+            );
+        }
     }
 
     #[test]

@@ -877,16 +877,7 @@ mod tests {
     }
 
     #[test]
-    fn execution_errors_hide_internal_paths_and_diagnostics() {
-        let result = ToolResponse::from_outcome(Err(ExecutorError::Io(io::Error::other(
-            "/tmp/vm-secret/socket credentials",
-        ))));
-        assert!(result.is_error);
-        assert_eq!(result.content[0].text, "The file or SSH operation failed.");
-    }
-
-    #[test]
-    fn execution_errors_report_safe_file_operation_messages() {
+    fn execution_errors_report_safe_messages_without_paths_or_diagnostics() {
         for (kind, expected) in [
             (io::ErrorKind::NotFound, "The requested item was not found."),
             (
@@ -904,15 +895,16 @@ mod tests {
                 io::ErrorKind::Unsupported,
                 "Operation not supported by the server.",
             ),
+            (io::ErrorKind::Other, "The file or SSH operation failed."),
         ] {
-            let source = || io::Error::new(kind, "private server diagnostics");
+            let source = || io::Error::new(kind, "/tmp/vm-secret/socket credentials");
             for error in [
                 ExecutorError::Io(source()),
                 ExecutorError::Core(source().into()),
             ] {
                 let result = ToolResponse::from_outcome(Err(error));
-                assert!(result.is_error);
-                assert_eq!(result.content[0].text, expected);
+                assert!(result.is_error, "{kind:?}");
+                assert_eq!(result.content[0].text, expected, "{kind:?}");
             }
         }
     }

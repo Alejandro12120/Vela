@@ -1103,11 +1103,88 @@ mod tests {
         PolicyEngine::new(config)
     }
 
-    fn read_action() -> McpAction {
+    const FILE: &str = "/srv/api/app.js";
+    const LOCAL: &str = "~/projects/app.js";
+
+    fn read(path: &str) -> McpAction {
         McpAction::FsRead {
             server_id: "srv".to_owned(),
-            path: "/srv/api/app.js".to_owned(),
+            path: path.to_owned(),
             canonical_path: None,
+        }
+    }
+
+    /// A read of a path that resolves to another one.
+    fn read_link(path: &str, target: &str) -> McpAction {
+        McpAction::FsRead {
+            server_id: "srv".to_owned(),
+            path: path.to_owned(),
+            canonical_path: Some(target.to_owned()),
+        }
+    }
+
+    fn write(path: &str, size: Option<u64>) -> McpAction {
+        McpAction::FsWrite {
+            server_id: "srv".to_owned(),
+            path: path.to_owned(),
+            canonical_path: None,
+            size,
+        }
+    }
+
+    fn patch(path: &str, size: Option<u64>) -> McpAction {
+        McpAction::FsPatch {
+            server_id: "srv".to_owned(),
+            path: path.to_owned(),
+            canonical_path: None,
+            size,
+        }
+    }
+
+    fn delete(path: &str) -> McpAction {
+        McpAction::FsDelete {
+            server_id: "srv".to_owned(),
+            path: path.to_owned(),
+            canonical_path: None,
+        }
+    }
+
+    fn rename(from: &str, to: &str) -> McpAction {
+        McpAction::FsMove {
+            server_id: "srv".to_owned(),
+            from: from.to_owned(),
+            from_canonical_path: None,
+            to: to.to_owned(),
+            to_canonical_path: None,
+        }
+    }
+
+    fn upload(local: &str, remote: &str) -> McpAction {
+        McpAction::TransferUpload {
+            server_id: "srv".to_owned(),
+            local_path: local.to_owned(),
+            local_canonical_path: None,
+            remote_path: remote.to_owned(),
+            remote_canonical_path: None,
+            size: Some(100),
+        }
+    }
+
+    fn download(remote: &str, local: &str) -> McpAction {
+        McpAction::TransferDownload {
+            server_id: "srv".to_owned(),
+            local_path: local.to_owned(),
+            local_canonical_path: None,
+            remote_path: remote.to_owned(),
+            remote_canonical_path: None,
+            size: None,
+        }
+    }
+
+    fn exec(command: &str) -> McpAction {
+        McpAction::ExecCommand {
+            server_id: "srv".to_owned(),
+            command: command.to_owned(),
         }
     }
 
@@ -1131,158 +1208,138 @@ mod tests {
     }
 
     #[test]
-    fn disabled_mcp_denies_everything() {
-        let engine = PolicyEngine::new(McpConfig::default());
-        let decision = engine.evaluate(&read_action(), &ctx());
-        assert_eq!(decision.outcome, Decision::Deny);
-        assert_eq!(decision.matched_rule, "mcp_disabled");
-    }
-
-    #[test]
-    fn listing_servers_is_allowed_without_a_server_policy() {
-        let policy_engine = engine(ServerAvailability::ConnectedOnly, "readonly");
-        let decision = policy_engine.evaluate(&McpAction::ListServers, &ctx());
-        assert_eq!(decision.outcome, Decision::Allow);
-        assert_eq!(decision.matched_rule, "info_allowed");
-    }
-
-    #[test]
-    fn availability_disabled_denies() {
-        let engine = engine(ServerAvailability::Disabled, "readonly");
-        let decision = engine.evaluate(&read_action(), &ctx());
-        assert_eq!(decision.outcome, Decision::Deny);
-        assert_eq!(decision.matched_rule, "server_disabled");
-    }
-
-    #[test]
-    fn connected_only_denies_when_disconnected() {
-        let engine = engine(ServerAvailability::ConnectedOnly, "readonly");
-        let mut context = ctx();
-        context.server_connected = false;
-        let decision = engine.evaluate(&read_action(), &context);
-        assert_eq!(decision.outcome, Decision::Deny);
-        assert_eq!(decision.matched_rule, "server_disconnected");
-    }
-
-    #[test]
-    fn connected_only_allows_when_connected() {
-        let engine = engine(ServerAvailability::ConnectedOnly, "readonly");
-        let decision = engine.evaluate(&read_action(), &ctx());
-        assert_eq!(decision.outcome, Decision::Allow);
-    }
-
-    #[test]
-    fn on_demand_ask_asks_when_disconnected() {
-        let engine = engine(ServerAvailability::OnDemandAsk, "readonly");
-        let mut context = ctx();
-        context.server_connected = false;
-        let decision = engine.evaluate(&read_action(), &context);
-        assert_eq!(decision.outcome, Decision::Ask);
-        assert_eq!(decision.matched_rule, "on_demand_ask");
-        let mut context = ctx();
-        context.server_connected = true;
-        assert_eq!(
-            engine.evaluate(&read_action(), &context).outcome,
-            Decision::Allow
-        );
-    }
-
-    #[test]
-    fn headless_availability_works_without_connection() {
-        let engine = engine(ServerAvailability::Headless, "readonly");
-        let mut context = ctx();
-        context.server_connected = false;
-        assert_eq!(
-            engine.evaluate(&read_action(), &context).outcome,
-            Decision::Allow
-        );
-    }
-
-    #[test]
-    fn unknown_server_is_denied() {
-        let engine = engine(ServerAvailability::ConnectedOnly, "readonly");
-        let action = McpAction::FsRead {
+    fn availability_decides_before_the_action() {
+        use Decision::{Allow, Ask, Deny};
+        use ServerAvailability::{ConnectedOnly, Disabled, Headless, OnDemandAsk};
+        let describe = || McpAction::DescribePermissions {
+            server_id: "srv".to_owned(),
+        };
+        let unknown = McpAction::FsRead {
             server_id: "desconocido".to_owned(),
-            path: "/srv/api/app.js".to_owned(),
+            path: FILE.to_owned(),
             canonical_path: None,
         };
-        assert_eq!(engine.evaluate(&action, &ctx()).outcome, Decision::Deny);
-    }
-
-    #[test]
-    fn edits_conflict_denies_write_patch_delete_and_move() {
-        let engine = engine(ServerAvailability::ConnectedOnly, "development");
-        let mut context = ctx();
-        context.open_in_edits_dirty = true;
-        let actions = [
-            McpAction::FsWrite {
-                server_id: "srv".to_owned(),
-                path: "/srv/api/app.js".to_owned(),
-                canonical_path: None,
-                size: Some(10),
-            },
-            McpAction::FsPatch {
-                server_id: "srv".to_owned(),
-                path: "/srv/api/app.js".to_owned(),
-                canonical_path: None,
-                size: None,
-            },
-            McpAction::FsDelete {
-                server_id: "srv".to_owned(),
-                path: "/srv/api/app.js".to_owned(),
-                canonical_path: None,
-            },
-            McpAction::FsMove {
-                server_id: "srv".to_owned(),
-                from: "/srv/api/a".to_owned(),
-                from_canonical_path: None,
-                to: "/srv/api/b".to_owned(),
-                to_canonical_path: None,
-            },
-        ];
-        for action in actions {
+        let on = true;
+        let off = false;
+        // MCP, availability, connected, action, outcome and rule.
+        for (enabled, availability, connected, action, outcome, rule) in [
+            (
+                off,
+                ConnectedOnly,
+                on,
+                read(FILE),
+                Deny,
+                Some("mcp_disabled"),
+            ),
+            (on, Disabled, on, read(FILE), Deny, Some("server_disabled")),
+            (
+                on,
+                ConnectedOnly,
+                off,
+                read(FILE),
+                Deny,
+                Some("server_disconnected"),
+            ),
+            (on, ConnectedOnly, on, read(FILE), Allow, None),
+            (on, OnDemandAsk, off, read(FILE), Ask, Some("on_demand_ask")),
+            (on, OnDemandAsk, on, read(FILE), Allow, None),
+            (on, Headless, off, read(FILE), Allow, None),
+            (on, ConnectedOnly, on, unknown, Deny, None),
+            // What only gives information needs no connection.
+            (
+                on,
+                ConnectedOnly,
+                on,
+                McpAction::ListServers,
+                Allow,
+                Some("info_allowed"),
+            ),
+            (
+                on,
+                ConnectedOnly,
+                off,
+                describe(),
+                Allow,
+                Some("info_allowed"),
+            ),
+            (
+                on,
+                OnDemandAsk,
+                off,
+                describe(),
+                Allow,
+                Some("info_allowed"),
+            ),
+            (on, Disabled, on, describe(), Deny, None),
+            (off, ConnectedOnly, on, describe(), Deny, None),
+        ] {
+            let mut engine = engine(availability, "readonly");
+            engine.config_mut().enabled = enabled;
+            let mut context = ctx();
+            context.server_connected = connected;
             let decision = engine.evaluate(&action, &context);
-            assert_eq!(decision.outcome, Decision::Deny);
-            assert_eq!(decision.matched_rule, "edits_conflict");
-            assert!(decision.warnings.contains(&PolicyWarning::EditsConflict));
+            let case =
+                format!("{availability:?}, MCP {enabled}, connected {connected}: {action:?}");
+            assert_eq!(decision.outcome, outcome, "{case}");
+            if let Some(rule) = rule {
+                assert_eq!(decision.matched_rule, rule, "{case}");
+            }
         }
     }
 
     #[test]
-    fn headless_deny_fails_closed() {
-        let engine = engine(ServerAvailability::ConnectedOnly, "supervised");
-        let action = McpAction::FsWrite {
-            server_id: "srv".to_owned(),
-            path: "/srv/api/app.js".to_owned(),
-            canonical_path: None,
-            size: Some(12),
+    fn an_edit_with_changes_denies_whatever_would_overwrite_it() {
+        let local = if cfg!(windows) {
+            "C:/Users/Alice/projects/app.js"
+        } else {
+            "/home/alice/projects/app.js"
         };
+        for (profile, action, clean) in [
+            ("development", write(FILE, Some(10)), Decision::Allow),
+            ("development", patch(FILE, None), Decision::Allow),
+            ("development", delete(FILE), Decision::Ask),
+            (
+                "development",
+                rename("/srv/api/a", "/srv/api/b"),
+                Decision::Allow,
+            ),
+            ("supervised", upload(local, FILE), Decision::Ask),
+        ] {
+            let engine = engine(ServerAvailability::ConnectedOnly, profile);
+            let mut context = ctx();
+            assert_eq!(
+                engine.evaluate(&action, &context).outcome,
+                clean,
+                "{action:?}"
+            );
+            context.open_in_edits_dirty = true;
+            let decision = engine.evaluate(&action, &context);
+            assert_eq!(decision.outcome, Decision::Deny, "{action:?}");
+            assert_eq!(decision.matched_rule, "edits_conflict", "{action:?}");
+            assert!(
+                decision.warnings.contains(&PolicyWarning::EditsConflict),
+                "{action:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_question_without_vela_open_is_denied_or_opens_vela() {
+        let mut engine = engine(ServerAvailability::ConnectedOnly, "supervised");
+        let action = write(FILE, Some(12));
         let mut context = ctx();
         context.vela_gui_open = false;
         let decision = engine.evaluate(&action, &context);
         assert_eq!(decision.outcome, Decision::Deny);
         assert_eq!(decision.matched_rule, "headless_fail_closed");
         assert!(!decision.requires_launch_vela);
-    }
 
-    #[test]
-    fn headless_open_vela_keeps_ask_and_requests_launch() {
-        let mut policy_engine = engine(ServerAvailability::ConnectedOnly, "supervised");
-        policy_engine.config_mut().headless_ask = HeadlessAskBehavior::OpenVela;
-        let action = McpAction::FsWrite {
-            server_id: "srv".to_owned(),
-            path: "/srv/api/app.js".to_owned(),
-            canonical_path: None,
-            size: None,
-        };
-        let mut context = ctx();
-        context.vela_gui_open = false;
-        let decision = policy_engine.evaluate(&action, &context);
+        engine.config_mut().headless_ask = HeadlessAskBehavior::OpenVela;
+        let decision = engine.evaluate(&action, &context);
         assert_eq!(decision.outcome, Decision::Ask);
         assert!(decision.requires_launch_vela);
         context.vela_gui_open = true;
-        let decision = policy_engine.evaluate(&action, &context);
-        assert!(!decision.requires_launch_vela);
+        assert!(!engine.evaluate(&action, &context).requires_launch_vela);
     }
 
     #[test]
@@ -1352,108 +1409,119 @@ mod tests {
     }
 
     #[test]
-    fn fs_move_validates_both_paths() {
-        let policy_engine = engine(ServerAvailability::ConnectedOnly, "development");
-        let make_move = |to: &str| McpAction::FsMove {
-            server_id: "srv".to_owned(),
-            from: "/srv/api/a".to_owned(),
-            from_canonical_path: None,
-            to: to.to_owned(),
-            to_canonical_path: None,
-        };
-        assert_eq!(
-            policy_engine
-                .evaluate(&make_move("/srv/api/b"), &ctx())
-                .outcome,
-            Decision::Allow
-        );
-        let outside = policy_engine.evaluate(&make_move("/tmp/b"), &ctx());
-        assert_eq!(outside.outcome, Decision::Deny);
-        assert_eq!(outside.matched_rule, "outside_shared_folders");
-        assert!(outside.reason.contains("/srv/api/**"));
-        let denied = McpAction::FsMove {
-            server_id: "srv".to_owned(),
-            from: "/srv/api/a".to_owned(),
-            from_canonical_path: None,
-            to: "/srv/api/.env".to_owned(),
-            to_canonical_path: None,
-        };
-        assert_eq!(
-            policy_engine.evaluate(&denied, &ctx()).outcome,
-            Decision::Deny
-        );
+    fn every_path_of_an_action_is_checked() {
+        use Decision::{Allow, Deny};
+        for (profile, action, outcome) in [
+            ("development", rename("/srv/api/a", "/srv/api/b"), Allow),
+            ("development", rename("/srv/api/a", "/tmp/b"), Deny),
+            ("development", rename("/srv/api/a", "/srv/api/.env"), Deny),
+            ("development", upload(LOCAL, FILE), Allow),
+            ("development", download(FILE, "~/.ssh/id_rsa"), Deny),
+            ("development", upload(LOCAL, "/etc/shadow"), Deny),
+            // A path outside the folders doesn't turn a denial into a question.
+            ("readonly", delete("/tmp/app.js"), Deny),
+            ("readonly", read_link("/srv/api/x", "/etc/shadow"), Deny),
+        ] {
+            let decision =
+                engine(ServerAvailability::ConnectedOnly, profile).evaluate(&action, &ctx());
+            assert_eq!(decision.outcome, outcome, "{profile}: {action:?}");
+            if action == rename("/srv/api/a", "/tmp/b") {
+                assert_eq!(decision.matched_rule, "outside_shared_folders");
+                assert!(decision.reason.contains("/srv/api/**"));
+            }
+        }
     }
 
     #[test]
-    fn transfers_validate_local_and_remote_paths() {
-        let policy_engine = engine(ServerAvailability::ConnectedOnly, "development");
-        let upload = McpAction::TransferUpload {
-            server_id: "srv".to_owned(),
-            local_path: "~/projects/app.js".to_owned(),
-            local_canonical_path: None,
-            remote_path: "/srv/api/app.js".to_owned(),
-            remote_canonical_path: None,
-            size: Some(100),
-        };
-        assert_eq!(
-            policy_engine.evaluate(&upload, &ctx()).outcome,
-            Decision::Allow
-        );
-        let bad_local = McpAction::TransferDownload {
-            server_id: "srv".to_owned(),
-            local_path: "~/.ssh/id_rsa".to_owned(),
-            local_canonical_path: None,
-            remote_path: "/srv/api/app.js".to_owned(),
-            remote_canonical_path: None,
-            size: None,
-        };
-        assert_eq!(
-            policy_engine.evaluate(&bad_local, &ctx()).outcome,
-            Decision::Deny
-        );
-        let bad_remote = McpAction::TransferUpload {
-            server_id: "srv".to_owned(),
-            local_path: "~/projects/app.js".to_owned(),
-            local_canonical_path: None,
-            remote_path: "/etc/shadow".to_owned(),
-            remote_canonical_path: None,
-            size: None,
-        };
-        assert_eq!(
-            policy_engine.evaluate(&bad_remote, &ctx()).outcome,
-            Decision::Deny
-        );
-    }
-
-    #[test]
-    fn base_deny_is_not_escalated_to_ask_by_out_of_scope_path() {
-        let policy_engine = engine(ServerAvailability::ConnectedOnly, "readonly");
-        let action = McpAction::FsDelete {
-            server_id: "srv".to_owned(),
-            path: "/tmp/app.js".to_owned(),
-            canonical_path: None,
-        };
-        assert_eq!(
-            policy_engine.evaluate(&action, &ctx()).outcome,
-            Decision::Deny
-        );
-    }
-
-    #[test]
-    fn scoped_allow_keeps_out_of_scope_path_allowed() {
-        let mut policy_engine = engine(ServerAvailability::ConnectedOnly, "readonly");
-        policy_engine
-            .jit_mut()
-            .grant_scoped_allow("srv", "fs_read", "/tmp/app.log", at(900));
-        let action = McpAction::FsRead {
-            server_id: "srv".to_owned(),
-            path: "/tmp/app.log".to_owned(),
-            canonical_path: None,
-        };
-        assert_eq!(
-            policy_engine.evaluate(&action, &ctx()).outcome,
-            Decision::Allow
-        );
+    fn a_temporary_approval_covers_exactly_what_it_names() {
+        use Decision::{Allow, Ask, Deny};
+        const JIT: Option<&str> = Some("jit_scoped_allow");
+        // Profile, operation and scope of the approval, action, seconds,
+        // outcome and rule.
+        for (profile, operation, scope, action, now, outcome, rule) in [
+            // The folders of the server don't limit it.
+            (
+                "readonly",
+                "fs_read",
+                "/tmp/app.log",
+                read("/tmp/app.log"),
+                100,
+                Allow,
+                None,
+            ),
+            // The path and what it resolves to both have to match.
+            (
+                "readonly",
+                "fs_read",
+                "/srv/api/tmp.log",
+                read_link("/srv/api/tmp.log", "/var/backups/db.sql"),
+                100,
+                Deny,
+                Some("outside_shared_folders"),
+            ),
+            (
+                "readonly",
+                "fs_read",
+                "/var/backups/db.sql",
+                read_link("/srv/api/tmp.log", "/var/backups/db.sql"),
+                100,
+                Deny,
+                None,
+            ),
+            (
+                "supervised",
+                "fs_write",
+                "/srv//api/./app.js",
+                write(FILE, Some(10)),
+                100,
+                Allow,
+                JIT,
+            ),
+            // It has ended.
+            (
+                "supervised",
+                "fs_write",
+                "/srv//api/./app.js",
+                write(FILE, Some(10)),
+                900,
+                Ask,
+                None,
+            ),
+            (
+                "development",
+                "exec_command",
+                "printf a",
+                exec("printf a"),
+                100,
+                Allow,
+                JIT,
+            ),
+            (
+                "development",
+                "exec_command",
+                "printf a",
+                exec("printf b"),
+                100,
+                Ask,
+                None,
+            ),
+        ] {
+            let mut engine = engine(ServerAvailability::ConnectedOnly, profile);
+            if outcome == Allow {
+                let before = engine.evaluate(&action, &ctx()).outcome;
+                assert_ne!(before, Allow, "without approval: {action:?}");
+            }
+            let jit = engine.jit_mut();
+            jit.grant_scoped_allow("srv", operation, scope, at(900));
+            let mut context = ctx();
+            context.now = at(now);
+            let decision = engine.evaluate(&action, &context);
+            let case = format!("{operation} {scope} at {now}: {action:?}");
+            assert_eq!(decision.outcome, outcome, "{case}");
+            if let Some(rule) = rule {
+                assert_eq!(decision.matched_rule, rule, "{case}");
+            }
+        }
     }
 
     /// Older versions wrote a recursive delete's scope in Spanish.
@@ -1523,14 +1591,7 @@ mod tests {
                 .outcome,
             Decision::Allow
         );
-        let download = McpAction::TransferDownload {
-            server_id: "srv".into(),
-            local_path: "~/app.log".into(),
-            local_canonical_path: None,
-            remote_path: "/srv/api/app.log".into(),
-            remote_canonical_path: None,
-            size: None,
-        };
+        let download = download("/srv/api/app.log", "~/app.log");
         let result = engine.evaluate(&download, &ctx());
         assert_eq!(result.outcome, Decision::Ask);
         assert_eq!(result.matched_rule, "out_of_scope_path");
@@ -1604,170 +1665,71 @@ mod tests {
     }
 
     #[test]
-    fn canonical_path_escape_is_denied_by_the_engine() {
-        let policy_engine = engine(ServerAvailability::ConnectedOnly, "readonly");
-        let action = McpAction::FsRead {
-            server_id: "srv".to_owned(),
-            path: "/srv/api/x".to_owned(),
-            canonical_path: Some("/etc/shadow".to_owned()),
-        };
-        assert_eq!(
-            policy_engine.evaluate(&action, &ctx()).outcome,
-            Decision::Deny
-        );
-    }
-
-    #[test]
-    fn exec_respects_mode_and_sudo() {
-        let readonly = engine(ServerAvailability::ConnectedOnly, "readonly");
-        let exec = |command: &str| McpAction::ExecCommand {
-            server_id: "srv".to_owned(),
-            command: command.to_owned(),
-        };
-        assert_eq!(
-            readonly
-                .evaluate(&exec("systemctl status api"), &ctx())
-                .outcome,
-            Decision::Allow
-        );
-        let denied_sudo = readonly.evaluate(&exec("sudo nginx -t"), &ctx());
-        assert_eq!(denied_sudo.outcome, Decision::Deny);
-        assert!(
-            denied_sudo
-                .warnings
-                .contains(&PolicyWarning::Command(CommandWarning::ContainsSudo))
-        );
-
-        let mut development = engine(ServerAvailability::ConnectedOnly, "development");
-        development
-            .config_mut()
-            .servers
-            .get_mut("srv")
-            .unwrap()
-            .sudo = Some(Decision::Ask);
-        let asked = development.evaluate(&exec("sudo nginx -t"), &ctx());
-        assert_eq!(asked.outcome, Decision::Ask);
-        assert_eq!(asked.matched_rule, "sudo_requires_approval");
-    }
-
-    #[test]
-    fn exec_mode_override_wins_over_profile() {
-        let mut policy_engine = engine(ServerAvailability::ConnectedOnly, "readonly");
-        let action = McpAction::ExecCommand {
-            server_id: "srv".to_owned(),
-            command: "printf hello".to_owned(),
-        };
-        assert_eq!(
-            policy_engine.evaluate(&action, &ctx()).outcome,
-            Decision::Deny
-        );
-        policy_engine
-            .config_mut()
-            .servers
-            .get_mut("srv")
-            .unwrap()
-            .exec_mode = Some(ExecMode::AllowExceptDenylist);
-        assert_eq!(
-            policy_engine.evaluate(&action, &ctx()).outcome,
-            Decision::Allow
-        );
-    }
-
-    #[test]
-    fn simulator_parses_paths_and_commands() {
-        let policy_engine = engine(ServerAvailability::ConnectedOnly, "readonly");
-        assert_eq!(
-            policy_engine
-                .simulate("readonly", "fs_read /etc/nginx/.env")
-                .outcome,
-            Decision::Deny
-        );
-        let patch = policy_engine.simulate("readonly", "fs_patch /srv/api/app.js");
-        assert_eq!(patch.outcome, Decision::Deny);
-        assert_eq!(
-            policy_engine
-                .simulate("readonly", "exec systemctl status api")
-                .outcome,
-            Decision::Allow
-        );
-        let sudo = policy_engine.simulate("development", "exec sudo nginx -t");
-        assert_eq!(sudo.outcome, Decision::Ask);
-        assert!(
-            sudo.warnings
-                .contains(&PolicyWarning::Command(CommandWarning::ContainsSudo))
-        );
-        assert_eq!(
-            policy_engine
-                .simulate("readonly", "fs_move /srv/api/a /tmp/b")
-                .outcome,
-            Decision::Deny
-        );
-        assert_eq!(
-            policy_engine.simulate("readonly", "nonsense").outcome,
-            Decision::Deny
-        );
-    }
-
-    #[test]
-    fn simulator_uses_configured_server_when_id_matches() {
-        let policy_engine = engine(ServerAvailability::ConnectedOnly, "readonly");
-        let decision = policy_engine.simulate("srv", "exec systemctl status api");
-        assert_eq!(decision.outcome, Decision::Allow);
-    }
-
-    #[test]
-    fn scoped_allow_does_not_follow_symlinks_to_another_path() {
-        let mut policy_engine = engine(ServerAvailability::ConnectedOnly, "readonly");
-        policy_engine
-            .jit_mut()
-            .grant_scoped_allow("srv", "fs_read", "/srv/api/tmp.log", at(900));
-        let action = McpAction::FsRead {
-            server_id: "srv".to_owned(),
-            path: "/srv/api/tmp.log".to_owned(),
-            canonical_path: Some("/var/backups/db.sql".to_owned()),
-        };
-        let decision = policy_engine.evaluate(&action, &ctx());
-        assert_eq!(decision.outcome, Decision::Deny);
-        assert_eq!(decision.matched_rule, "outside_shared_folders");
-
-        // Granting only the real path isn't enough either: the requested one
-        // doesn't match.
-        let mut policy_engine = engine(ServerAvailability::ConnectedOnly, "readonly");
-        policy_engine.jit_mut().grant_scoped_allow(
-            "srv",
-            "fs_read",
-            "/var/backups/db.sql",
-            at(900),
-        );
-        assert_eq!(
-            policy_engine.evaluate(&action, &ctx()).outcome,
-            Decision::Deny
-        );
-    }
-
-    #[test]
-    fn transfer_upload_denies_overwriting_a_dirty_edit() {
-        let engine = engine(ServerAvailability::ConnectedOnly, "supervised");
-        let action = McpAction::TransferUpload {
-            server_id: "srv".into(),
-            local_path: if cfg!(windows) {
-                "C:/Users/Alice/projects/app.js"
-            } else {
-                "/home/alice/projects/app.js"
+    fn exec_follows_the_profile_and_what_the_server_overrides() {
+        use Decision::{Allow, Ask, Deny};
+        for (profile, mode, sudo, command, outcome) in [
+            ("readonly", None, None, "systemctl status api", Allow),
+            ("readonly", None, None, "sudo nginx -t", Deny),
+            ("development", None, Some(Ask), "sudo nginx -t", Ask),
+            ("readonly", None, None, "printf hello", Deny),
+            (
+                "readonly",
+                Some(ExecMode::AllowExceptDenylist),
+                None,
+                "printf hello",
+                Allow,
+            ),
+        ] {
+            let mut engine = engine(ServerAvailability::ConnectedOnly, profile);
+            let policy = engine.config_mut().servers.get_mut("srv").unwrap();
+            policy.exec_mode = mode;
+            policy.sudo = sudo;
+            let decision = engine.evaluate(&exec(command), &ctx());
+            let case = format!("{profile}, {mode:?}, sudo {sudo:?}: {command}");
+            assert_eq!(decision.outcome, outcome, "{case}");
+            assert_eq!(
+                decision
+                    .warnings
+                    .contains(&PolicyWarning::Command(CommandWarning::ContainsSudo)),
+                command.starts_with("sudo"),
+                "{case}"
+            );
+            if outcome == Ask {
+                assert_eq!(decision.matched_rule, "sudo_requires_approval", "{case}");
             }
-            .into(),
-            local_canonical_path: None,
-            remote_path: "/srv/api/app.js".into(),
-            remote_canonical_path: None,
-            size: Some(10),
-        };
-        let mut ctx = ctx();
-        assert_eq!(engine.evaluate(&action, &ctx).outcome, Decision::Ask);
-        ctx.open_in_edits_dirty = true;
-        let decision = engine.evaluate(&action, &ctx);
-        assert_eq!(decision.outcome, Decision::Deny);
-        assert_eq!(decision.matched_rule, "edits_conflict");
-        assert!(decision.warnings.contains(&PolicyWarning::EditsConflict));
+        }
+    }
+
+    #[test]
+    fn the_simulator_takes_a_profile_or_a_server_even_a_disabled_one() {
+        use Decision::{Allow, Ask, Deny};
+        let connected = engine(ServerAvailability::ConnectedOnly, "readonly");
+        let disabled = engine(ServerAvailability::Disabled, "development");
+        assert_eq!(
+            disabled.evaluate(&exec("uname -a"), &ctx()).outcome,
+            Decision::Deny
+        );
+        for (engine, target, input, outcome) in [
+            (&connected, "readonly", "fs_read /etc/nginx/.env", Deny),
+            (&connected, "readonly", "fs_patch /srv/api/app.js", Deny),
+            (&connected, "readonly", "exec systemctl status api", Allow),
+            (&connected, "development", "exec sudo nginx -t", Ask),
+            (&connected, "readonly", "fs_move /srv/api/a /tmp/b", Deny),
+            (&connected, "readonly", "nonsense", Deny),
+            (&connected, "srv", "exec systemctl status api", Allow),
+            (&disabled, "srv", "exec uname -a", Allow),
+            (&disabled, "development", "exec uname -a", Allow),
+        ] {
+            let decision = engine.simulate(target, input);
+            assert_eq!(decision.outcome, outcome, "{target}: {input}");
+            assert_eq!(
+                decision
+                    .warnings
+                    .contains(&PolicyWarning::Command(CommandWarning::ContainsSudo)),
+                input.contains("sudo"),
+                "{target}: {input}"
+            );
+        }
     }
 
     #[test]
@@ -1833,126 +1795,66 @@ mod tests {
     }
 
     #[test]
-    fn scoped_allow_promotes_in_scope_write_ask() {
-        let mut policy_engine = engine(ServerAvailability::ConnectedOnly, "supervised");
-        policy_engine.jit_mut().grant_scoped_allow(
-            "srv",
-            "fs_write",
-            "/srv//api/./app.js",
-            at(900),
-        );
-        let action = McpAction::FsWrite {
-            server_id: "srv".to_owned(),
-            path: "/srv/api/app.js".to_owned(),
-            canonical_path: None,
-            size: Some(10),
-        };
-        let decision = policy_engine.evaluate(&action, &ctx());
-        assert_eq!(decision.outcome, Decision::Allow);
-        assert_eq!(decision.matched_rule, "jit_scoped_allow");
-        let mut later = ctx();
-        later.now = at(900);
-        assert_eq!(
-            policy_engine.evaluate(&action, &later).outcome,
-            Decision::Ask
-        );
-    }
+    fn a_temporary_approval_never_bypasses_a_denial() {
+        // Profile, operation and scope of the approval, and the action.
+        for (profile, operation, scope, action, dirty) in [
+            (
+                "development",
+                "fs_read",
+                "/etc/shadow",
+                read("/etc/shadow"),
+                false,
+            ),
+            (
+                "development",
+                "exec_command",
+                "sudo nginx -t",
+                exec("sudo nginx -t"),
+                false,
+            ),
+            (
+                "development",
+                "exec_command",
+                "rm -rf /",
+                exec("rm -rf /"),
+                false,
+            ),
+            // An edit of the file has changes.
+            ("development", "fs_write", FILE, write(FILE, Some(10)), true),
+            // The level doesn't allow it.
+            (
+                "readonly",
+                "fs_write",
+                "/srv/api/a",
+                write("/srv/api/a", None),
+                false,
+            ),
+            (
+                "readonly",
+                "exec_command",
+                "touch /srv/api/a",
+                exec("touch /srv/api/a"),
+                false,
+            ),
+        ] {
+            let mut engine = engine(ServerAvailability::ConnectedOnly, profile);
+            let policy = engine.config_mut().servers.get_mut("srv").unwrap();
+            policy.sudo = Some(Decision::Deny);
+            let jit = engine.jit_mut();
+            jit.grant_scoped_allow("srv", operation, scope, at(900));
+            let mut context = ctx();
+            context.open_in_edits_dirty = dirty;
+            let decision = engine.evaluate(&action, &context);
+            assert_eq!(decision.outcome, Decision::Deny, "{profile}: {action:?}");
+        }
 
-    #[test]
-    fn scoped_allow_promotes_exact_exec_command() {
-        let mut policy_engine = engine(ServerAvailability::ConnectedOnly, "development");
-        let exec = |command: &str| McpAction::ExecCommand {
-            server_id: "srv".to_owned(),
-            command: command.to_owned(),
-        };
-        assert_eq!(
-            policy_engine.evaluate(&exec("printf a"), &ctx()).outcome,
-            Decision::Ask
-        );
-        policy_engine
-            .jit_mut()
-            .grant_scoped_allow("srv", "exec_command", "printf a", at(900));
-        let decision = policy_engine.evaluate(&exec("printf a"), &ctx());
-        assert_eq!(decision.outcome, Decision::Allow);
-        assert_eq!(decision.matched_rule, "jit_scoped_allow");
-        assert_eq!(
-            policy_engine.evaluate(&exec("printf b"), &ctx()).outcome,
-            Decision::Ask
-        );
-    }
-
-    #[test]
-    fn scoped_allow_never_bypasses_a_deny() {
-        let mut policy_engine = engine(ServerAvailability::ConnectedOnly, "development");
-        policy_engine
-            .config_mut()
-            .servers
-            .get_mut("srv")
-            .unwrap()
-            .sudo = Some(Decision::Deny);
-        policy_engine
-            .jit_mut()
-            .grant_scoped_allow("srv", "fs_read", "/etc/shadow", at(900));
-        policy_engine
-            .jit_mut()
-            .grant_scoped_allow("srv", "exec_command", "sudo nginx -t", at(900));
-        policy_engine
-            .jit_mut()
-            .grant_scoped_allow("srv", "exec_command", "rm -rf /", at(900));
-        policy_engine
-            .jit_mut()
-            .grant_scoped_allow("srv", "fs_write", "/srv/api/app.js", at(900));
-
-        let shadow = McpAction::FsRead {
-            server_id: "srv".to_owned(),
-            path: "/etc/shadow".to_owned(),
-            canonical_path: None,
-        };
-        assert_eq!(
-            policy_engine.evaluate(&shadow, &ctx()).outcome,
-            Decision::Deny
-        );
-        let sudo = McpAction::ExecCommand {
-            server_id: "srv".to_owned(),
-            command: "sudo nginx -t".to_owned(),
-        };
-        assert_eq!(
-            policy_engine.evaluate(&sudo, &ctx()).outcome,
-            Decision::Deny
-        );
-        let catastrophic = McpAction::ExecCommand {
-            server_id: "srv".to_owned(),
-            command: "rm -rf /".to_owned(),
-        };
-        assert_eq!(
-            policy_engine.evaluate(&catastrophic, &ctx()).outcome,
-            Decision::Deny
-        );
-        let mut conflict = ctx();
-        conflict.open_in_edits_dirty = true;
-        let write = McpAction::FsWrite {
-            server_id: "srv".to_owned(),
-            path: "/srv/api/app.js".to_owned(),
-            canonical_path: None,
-            size: Some(10),
-        };
-        assert_eq!(
-            policy_engine.evaluate(&write, &conflict).outcome,
-            Decision::Deny
-        );
-
+        // Nor the question to connect.
         let mut on_demand = engine(ServerAvailability::OnDemandAsk, "readonly");
-        on_demand
-            .jit_mut()
-            .grant_scoped_allow("srv", "fs_read", "/tmp/app.log", at(900));
-        let outside = McpAction::FsRead {
-            server_id: "srv".to_owned(),
-            path: "/tmp/app.log".to_owned(),
-            canonical_path: None,
-        };
+        let jit = on_demand.jit_mut();
+        jit.grant_scoped_allow("srv", "fs_read", "/tmp/app.log", at(900));
         let mut disconnected = ctx();
         disconnected.server_connected = false;
-        let decision = on_demand.evaluate(&outside, &disconnected);
+        let decision = on_demand.evaluate(&read("/tmp/app.log"), &disconnected);
         assert_eq!(decision.outcome, Decision::Ask);
         assert_eq!(decision.matched_rule, "on_demand_ask");
     }
@@ -1992,41 +1894,10 @@ mod tests {
     }
 
     #[test]
-    fn describe_permissions_does_not_require_a_connection() {
-        let action = McpAction::DescribePermissions {
-            server_id: "srv".to_owned(),
-        };
-        for availability in [
-            ServerAvailability::ConnectedOnly,
-            ServerAvailability::OnDemandAsk,
-        ] {
-            let policy_engine = engine(availability, "readonly");
-            let mut context = ctx();
-            context.server_connected = false;
-            let decision = policy_engine.evaluate(&action, &context);
-            assert_eq!(decision.outcome, Decision::Allow, "{availability:?}");
-            assert_eq!(decision.matched_rule, "info_allowed");
-        }
-        let disabled = engine(ServerAvailability::Disabled, "readonly");
-        assert_eq!(disabled.evaluate(&action, &ctx()).outcome, Decision::Deny);
-        let mut globally_disabled = engine(ServerAvailability::ConnectedOnly, "readonly");
-        globally_disabled.config_mut().enabled = false;
-        assert_eq!(
-            globally_disabled.evaluate(&action, &ctx()).outcome,
-            Decision::Deny
-        );
-    }
-
-    #[test]
     fn rollback_warns_only_for_large_files_when_enabled() {
         let mut policy_engine = engine(ServerAvailability::ConnectedOnly, "development");
         policy_engine.config_mut().rollback.max_file_bytes = 100;
-        let write = |size| McpAction::FsWrite {
-            server_id: "srv".to_owned(),
-            path: "/srv/api/app.js".to_owned(),
-            canonical_path: None,
-            size: Some(size),
-        };
+        let write = |size| write(FILE, Some(size));
         let big = policy_engine.evaluate(&write(101), &ctx());
         assert_eq!(big.outcome, Decision::Allow);
         assert!(
@@ -2054,73 +1925,12 @@ mod tests {
         );
 
         policy_engine.config_mut().rollback.enabled = true;
-        let patch = McpAction::FsPatch {
-            server_id: "srv".to_owned(),
-            path: "/srv/api/app.js".to_owned(),
-            canonical_path: None,
-            size: Some(101),
-        };
+        let patch = patch(FILE, Some(101));
         assert!(policy_engine.evaluate(&patch, &ctx()).warnings.contains(
             &PolicyWarning::FileExceedsRollbackLimit {
                 size: 101,
                 max_bytes: 100,
             }
         ));
-    }
-
-    #[test]
-    fn simulator_previews_rules_of_a_disabled_server() {
-        let policy_engine = engine(ServerAvailability::Disabled, "development");
-        let action = McpAction::ExecCommand {
-            server_id: "srv".to_owned(),
-            command: "uname -a".to_owned(),
-        };
-        assert_eq!(
-            policy_engine.evaluate(&action, &ctx()).outcome,
-            Decision::Deny
-        );
-        assert_eq!(
-            policy_engine.simulate("srv", "exec uname -a").outcome,
-            Decision::Allow
-        );
-        assert_eq!(
-            policy_engine
-                .simulate("development", "exec uname -a")
-                .outcome,
-            Decision::Allow
-        );
-    }
-    #[test]
-    fn ladder_denials_cannot_be_temporarily_approved() {
-        for (profile, operation, input) in [
-            ("readonly", "fs_write", "fs_write /srv/api/a"),
-            ("readonly", "exec_command", "exec touch /srv/api/a"),
-        ] {
-            let mut policy_engine = engine(ServerAvailability::ConnectedOnly, profile);
-            policy_engine.jit_mut().grant_scoped_allow(
-                "srv",
-                operation,
-                if operation == "exec_command" {
-                    "touch /srv/api/a"
-                } else {
-                    "/srv/api/a"
-                },
-                at(900),
-            );
-            let action = parse_simulated_action(
-                "srv",
-                if operation == "exec_command" {
-                    "exec"
-                } else {
-                    operation
-                },
-                input.split_once(' ').unwrap().1,
-            )
-            .unwrap();
-            assert_eq!(
-                policy_engine.evaluate(&action, &ctx()).outcome,
-                Decision::Deny
-            );
-        }
     }
 }

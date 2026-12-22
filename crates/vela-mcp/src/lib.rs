@@ -36,7 +36,7 @@ pub mod tools;
 pub use command::{CommandCheck, CommandError, CommandWarning, OperatorKind, Token};
 pub use config::{
     Decision, ExecMode, HeadlessAskBehavior, McpConfig, RollbackConfig, ServerAvailability,
-    ServerMcpPolicy, to_json,
+    ServerMcpPolicy,
 };
 pub use executor::{
     ApprovalMode, ApprovalPreview, ChmodOutput, DeleteOutput, DescribePermissionsInput,

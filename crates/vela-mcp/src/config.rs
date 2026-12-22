@@ -224,11 +224,6 @@ impl McpConfig {
     }
 }
 
-/// Serializes the configuration to JSON for the MCP transport layer.
-pub fn to_json(config: &McpConfig) -> Result<String, serde_json::Error> {
-    serde_json::to_string(config)
-}
-
 /// Loads `mcp.toml` from `dir`. A missing file means the default configuration.
 pub fn load(dir: &Path) -> io::Result<McpConfig> {
     Ok(ConfigSnapshot::load(dir)?.config)
@@ -590,8 +585,9 @@ mod tests {
     }
 
     #[test]
-    fn defaults_are_fail_closed_and_private() {
-        let config = McpConfig::default();
+    fn a_missing_file_gives_fail_closed_and_private_defaults() {
+        let config = load(temp_dir().path()).unwrap();
+        assert_eq!(config, McpConfig::default());
         assert_eq!(config.version, FILE_VERSION);
         assert!(!config.enabled);
         assert_eq!(config.headless_ask, HeadlessAskBehavior::Deny);
@@ -604,10 +600,7 @@ mod tests {
         assert_eq!(config.rollback.retention_hours, 24);
         assert!(config.servers.is_empty());
         assert!(config.profiles.is_empty());
-    }
 
-    #[test]
-    fn server_policy_defaults_are_restrictive() {
         let policy = ServerMcpPolicy::default();
         assert_eq!(policy.availability, ServerAvailability::Disabled);
         assert_eq!(policy.profile_id, "readonly");
@@ -616,13 +609,6 @@ mod tests {
         assert!(policy.allowed_local_paths.is_empty());
         assert_eq!(policy.exec_mode, None);
         assert_eq!(policy.sudo, None);
-    }
-
-    #[test]
-    fn load_missing_file_returns_defaults() {
-        let dir = temp_dir();
-        let config = load(dir.path()).unwrap();
-        assert_eq!(config, McpConfig::default());
     }
 
     #[test]
@@ -700,37 +686,17 @@ mod tests {
     }
 
     #[test]
-    fn config_serializes_to_json_for_inspection() {
-        let json = super::to_json(&McpConfig::default()).unwrap();
-        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(value["version"], FILE_VERSION);
-        assert_eq!(value["enabled"], false);
-        assert_eq!(value["hide_server_identity"], true);
-    }
-
-    #[test]
-    fn validate_clamps_approval_timeout() {
-        let mut config = McpConfig {
-            approval_timeout_secs: 1,
-            ..McpConfig::default()
-        };
-        config.validate();
-        assert_eq!(config.approval_timeout_secs, 30);
-        config.approval_timeout_secs = 10_000;
-        config.validate();
-        assert_eq!(config.approval_timeout_secs, 600);
-    }
-
-    #[test]
-    fn load_clamps_timeout_from_file() {
+    fn the_approval_timeout_is_clamped_on_load() {
         let dir = temp_dir();
-        fs::write(
-            dir.path().join(CONFIG_FILE_NAME),
-            "approval_timeout_secs = 5000\n",
-        )
-        .unwrap();
-        let config = load(dir.path()).unwrap();
-        assert_eq!(config.approval_timeout_secs, 600);
+        for (written, read) in [(1, 30), (90, 90), (5_000, 600), (10_000, 600)] {
+            fs::write(
+                dir.path().join(CONFIG_FILE_NAME),
+                format!("approval_timeout_secs = {written}\n"),
+            )
+            .unwrap();
+            let config = load(dir.path()).unwrap();
+            assert_eq!(config.approval_timeout_secs, read, "{written} s");
+        }
     }
 
     #[test]
@@ -749,41 +715,48 @@ mod tests {
     }
 
     #[test]
-    fn save_refuses_to_overwrite_corrupt_file() {
+    fn a_corrupt_file_is_neither_loaded_nor_overwritten() {
         let dir = temp_dir();
         let path = dir.path().join(CONFIG_FILE_NAME);
-        fs::write(&path, "this is not toml = = =").unwrap();
-        let before = fs::read(&path).unwrap();
-        let error = save(dir.path(), &McpConfig::default()).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-        assert_eq!(fs::read(&path).unwrap(), before);
+        for corrupt in ["[mcp\n", "this is not toml = = ="] {
+            fs::write(&path, corrupt).unwrap();
+            let error = load(dir.path()).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData, "load {corrupt:?}");
+            let error = save(dir.path(), &McpConfig::default()).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData, "save {corrupt:?}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), corrupt);
+        }
     }
 
     #[test]
-    fn load_rejects_corrupt_file() {
-        let dir = temp_dir();
-        fs::write(dir.path().join(CONFIG_FILE_NAME), "[mcp\n").unwrap();
-        let error = load(dir.path()).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-    }
-
-    #[test]
-    fn validate_drops_empty_and_duplicate_profile_ids() {
+    fn validate_drops_profiles_without_an_id_and_keeps_the_last_duplicate() {
+        let profile = |id: &str, name: &str| PermissionProfile {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            ..PermissionProfile::default()
+        };
         let mut config = McpConfig {
             profiles: vec![
-                PermissionProfile {
-                    id: String::new(),
-                    ..PermissionProfile::default()
-                },
-                crate::presets::builtin_profile("readonly").unwrap(),
-                crate::presets::builtin_profile("readonly").unwrap(),
+                profile("", "nameless"),
+                profile("custom", "first"),
+                profile("other", "other"),
+                profile("custom", "last"),
             ],
             ..McpConfig::default()
         };
         config.validate();
-        assert_eq!(config.profiles.len(), 1);
-        assert_eq!(config.profiles[0].id, "readonly");
-        assert!(config.servers.is_empty());
+        let kept: Vec<_> = config
+            .profiles
+            .iter()
+            .map(|profile| (profile.id.as_str(), profile.name.as_str()))
+            .collect();
+        assert_eq!(kept, [("other", "other"), ("custom", "last")]);
+        assert_eq!(
+            crate::presets::resolve_profile(&config, "custom")
+                .unwrap()
+                .name,
+            "last"
+        );
     }
 
     #[test]
@@ -809,42 +782,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn validate_keeps_the_last_duplicate_profile() {
-        let mut config = McpConfig {
-            profiles: vec![
-                PermissionProfile {
-                    id: "custom".to_owned(),
-                    name: "primero".to_owned(),
-                    ..PermissionProfile::default()
-                },
-                PermissionProfile {
-                    id: "other".to_owned(),
-                    name: "other".to_owned(),
-                    ..PermissionProfile::default()
-                },
-                PermissionProfile {
-                    id: "custom".to_owned(),
-                    name: "ultimo".to_owned(),
-                    ..PermissionProfile::default()
-                },
-            ],
-            ..McpConfig::default()
-        };
-        config.validate();
-        let ids: Vec<&str> = config
-            .profiles
-            .iter()
-            .map(|profile| profile.id.as_str())
-            .collect();
-        assert_eq!(ids, vec!["other", "custom"]);
-        assert_eq!(
-            crate::presets::resolve_profile(&config, "custom")
-                .unwrap()
-                .name,
-            "ultimo"
-        );
-    }
     #[test]
     fn snapshot_preserves_comments_order_and_unknown_fields() {
         let dir = temp_dir();

@@ -389,60 +389,55 @@ mod tests {
     }
 
     #[test]
-    fn readonly_allows_reads_and_download_but_denies_delete() {
-        let profile = readonly_profile();
-        assert_eq!(profile.fs_list, Decision::Allow);
-        assert_eq!(profile.fs_stat, Decision::Allow);
-        assert_eq!(profile.fs_read, Decision::Allow);
-        assert_eq!(profile.fs_delete, Decision::Deny);
-        assert_eq!(profile.fs_write, Decision::Deny);
-        assert_eq!(profile.fs_patch, Decision::Deny);
-        assert_eq!(profile.fs_mkdir, Decision::Deny);
-        assert_eq!(profile.fs_move, Decision::Deny);
-        assert_eq!(profile.fs_chmod, Decision::Deny);
-        assert_eq!(profile.transfer_upload, Decision::Deny);
-        assert_eq!(profile.transfer_download, Decision::Allow);
-        assert_eq!(profile.exec_mode, ExecMode::AllowlistOnly);
-        assert_eq!(profile.sudo, Decision::Deny);
-    }
-
-    #[test]
-    fn development_permits_editing_and_asks_for_elevation() {
-        let profile = development_profile();
-        for operation in [
+    fn each_builtin_profile_decides_every_operation() {
+        use Decision::{Allow, Ask, Deny};
+        const OPERATIONS: [&str; 11] = [
+            "fs_list",
+            "fs_stat",
+            "fs_read",
+            "transfer_download",
             "fs_write",
             "fs_patch",
             "fs_mkdir",
             "fs_move",
             "transfer_upload",
-            "transfer_download",
-        ] {
-            assert_eq!(profile.decision_for(operation), Some(Decision::Allow));
-        }
-        for operation in ["fs_delete", "fs_chmod"] {
-            assert_eq!(profile.decision_for(operation), Some(Decision::Ask));
-        }
-        assert_eq!(profile.exec_mode, ExecMode::Allowlist);
-        assert_eq!(profile.sudo, Decision::Ask);
-    }
-
-    #[test]
-    fn supervised_asks_for_every_write() {
-        let profile = supervised_profile();
-        assert_eq!(profile.fs_read, Decision::Allow);
-        for operation in [
-            "fs_write",
-            "fs_patch",
-            "fs_mkdir",
-            "fs_move",
             "fs_delete",
             "fs_chmod",
-            "transfer_upload",
+        ];
+        for (profile, [read, write, delete], exec_mode, sudo) in [
+            (
+                readonly_profile(),
+                [Allow, Deny, Deny],
+                ExecMode::AllowlistOnly,
+                Deny,
+            ),
+            (
+                supervised_profile(),
+                [Allow, Ask, Ask],
+                ExecMode::Allowlist,
+                Deny,
+            ),
+            (
+                development_profile(),
+                [Allow, Allow, Ask],
+                ExecMode::Allowlist,
+                Ask,
+            ),
         ] {
-            assert_eq!(profile.decision_for(operation), Some(Decision::Ask));
+            let expected = [
+                read, read, read, read, write, write, write, write, write, delete, delete,
+            ];
+            for (operation, expected) in OPERATIONS.into_iter().zip(expected) {
+                assert_eq!(
+                    profile.decision_for(operation),
+                    Some(expected),
+                    "{} {operation}",
+                    profile.id
+                );
+            }
+            assert_eq!(profile.exec_mode, exec_mode, "{}", profile.id);
+            assert_eq!(profile.sudo, sudo, "{}", profile.id);
         }
-        assert_eq!(profile.exec_mode, ExecMode::Allowlist);
-        assert_eq!(profile.sudo, Decision::Deny);
     }
 
     #[test]

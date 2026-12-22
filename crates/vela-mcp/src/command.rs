@@ -699,14 +699,8 @@ mod tests {
             command,
             CommandPolicy {
                 mode,
-                allowed: &allowed
-                    .iter()
-                    .map(|value| (*value).to_owned())
-                    .collect::<Vec<_>>(),
-                denied: &denied
-                    .iter()
-                    .map(|value| (*value).to_owned())
-                    .collect::<Vec<_>>(),
+                allowed: &allowed.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                denied: &denied.iter().map(ToString::to_string).collect::<Vec<_>>(),
                 sudo,
                 checks: crate::presets::PermissionProfile {
                     exec_mode: mode,
@@ -846,17 +840,13 @@ lete",
     }
 
     #[test]
-    fn tokenizer_separates_quotes_and_operators() {
+    fn tokenizer_separates_quotes_and_finds_every_operator() {
         let tokens = tokenize("echo \"a ; b\" 'x|y' > out").unwrap();
         assert_eq!(tokens[0].text, "echo");
         assert_eq!(tokens[1].text, "a ; b");
         assert_eq!(tokens[2].text, "x|y");
         assert_eq!(tokens[3].operator, Some(OperatorKind::Redirection));
         assert_eq!(tokens[4].text, "out");
-    }
-
-    #[test]
-    fn tokenizer_detects_all_shell_operators() {
         for operator in [";", "&&", "||", "|", "&", "`", "$(", ">", ">>", "<", "\n"] {
             let tokens = tokenize(&format!("echo {operator} x")).unwrap();
             assert!(
@@ -864,168 +854,150 @@ lete",
                 "missing operator {operator:?}"
             );
         }
-    }
-
-    #[test]
-    fn unclosed_quote_is_denied() {
-        let result = check(
-            "echo 'abc",
-            ExecMode::Allowlist,
-            &["echo *"],
-            &[],
-            Decision::Deny,
-        );
-        assert_eq!(result.outcome, Decision::Deny);
-        assert!(result.warnings.contains(&CommandWarning::UnclosedQuote));
-    }
-
-    #[test]
-    fn clean_allowlisted_command_is_allowed() {
-        let result = check(
-            "systemctl is-system-running --wait",
-            ExecMode::Allowlist,
-            &["systemctl is-system-running *"],
-            &[],
-            Decision::Deny,
-        );
-        assert_eq!(result.outcome, Decision::Allow);
-        assert!(result.warnings.is_empty());
-    }
-
-    #[test]
-    fn allowlist_accepts_bare_command_with_trailing_star() {
-        let result = check(
-            "printf",
-            ExecMode::Allowlist,
-            &["printf *"],
-            &[],
-            Decision::Deny,
-        );
-        assert_eq!(result.outcome, Decision::Allow);
-    }
-
-    #[test]
-    fn non_allowlisted_command_asks() {
-        let result = check(
-            "curl example.com",
-            ExecMode::Allowlist,
-            &["ls *"],
-            &[],
-            Decision::Deny,
-        );
-        assert_eq!(result.outcome, Decision::Ask);
-        assert_eq!(result.matched_rule, "not_allowlisted");
-    }
-
-    #[test]
-    fn chained_commands_are_never_allowed_in_allowlist() {
-        for command in [
-            "ls; whoami",
-            "ls && whoami",
-            "ls || whoami",
-            "ls | tee out",
-            "ls & whoami",
-            "ls\nwhoami",
-        ] {
-            let result = check(
-                command,
-                ExecMode::Allowlist,
-                &["ls *", "whoami"],
-                &[],
-                Decision::Deny,
+        for command in ["ls \"$(id)\"", "ls \"`id`\""] {
+            let tokens = tokenize(command).unwrap();
+            assert!(
+                tokens
+                    .iter()
+                    .any(|token| token.operator == Some(OperatorKind::Subshell)),
+                "{command}"
             );
-            assert_eq!(result.outcome, Decision::Ask, "{command}");
-            assert!(result.warnings.contains(&CommandWarning::ShellChaining));
         }
     }
 
     #[test]
-    fn substitution_and_redirection_escalate_to_ask() {
-        let subshell = check(
-            "echo $(id)",
-            ExecMode::Allowlist,
-            &["echo *"],
-            &[],
-            Decision::Deny,
+    fn each_mode_decides_a_single_command() {
+        use Decision::{Allow, Ask, Deny};
+        use ExecMode::{AllowExceptDenylist, Allowlist, AskAll, Disabled};
+        // Command, mode, allowed, denied, sudo, outcome and the rule that made it.
+        type Case = (
+            &'static str,
+            ExecMode,
+            &'static [&'static str],
+            &'static [&'static str],
+            Decision,
+            Decision,
+            Option<&'static str>,
         );
-        assert_eq!(subshell.outcome, Decision::Ask);
-        assert!(subshell.warnings.contains(&CommandWarning::Subshell));
-        let backtick = check(
-            "echo `id`",
-            ExecMode::Allowlist,
-            &["echo *"],
-            &[],
-            Decision::Deny,
-        );
-        assert_eq!(backtick.outcome, Decision::Ask);
-        assert!(backtick.warnings.contains(&CommandWarning::Subshell));
-        let redirect = check(
-            "echo x > /tmp/x",
-            ExecMode::Allowlist,
-            &["echo *"],
-            &[],
-            Decision::Deny,
-        );
-        assert_eq!(redirect.outcome, Decision::Ask);
-        assert!(redirect.warnings.contains(&CommandWarning::Redirection));
+        let cases: [Case; 12] = [
+            ("echo 'abc", Allowlist, &["echo *"], &[], Deny, Deny, None),
+            (
+                "systemctl is-system-running --wait",
+                Allowlist,
+                &["systemctl is-system-running *"],
+                &[],
+                Deny,
+                Allow,
+                None,
+            ),
+            ("printf", Allowlist, &["printf *"], &[], Deny, Allow, None),
+            (
+                "curl example.com",
+                Allowlist,
+                &["ls *"],
+                &[],
+                Deny,
+                Ask,
+                Some("not_allowlisted"),
+            ),
+            (
+                "printf",
+                Disabled,
+                &["printf *"],
+                &[],
+                Allow,
+                Deny,
+                Some("exec_disabled"),
+            ),
+            ("nginx -t", AskAll, &[], &[], Allow, Ask, None),
+            ("reboot", AskAll, &[], &[], Allow, Deny, None),
+            (
+                "find /srv",
+                AllowExceptDenylist,
+                &[],
+                &[],
+                Deny,
+                Allow,
+                None,
+            ),
+            (
+                "rm /srv/x",
+                AllowExceptDenylist,
+                &[],
+                &["rm *"],
+                Deny,
+                Deny,
+                None,
+            ),
+            (
+                "sudo nginx -t",
+                Allowlist,
+                &["sudo *", "nginx -t"],
+                &[],
+                Ask,
+                Ask,
+                Some("sudo_requires_approval"),
+            ),
+            // An argument named sudo is not elevation.
+            ("echo sudo", Allowlist, &["echo *"], &[], Deny, Allow, None),
+            // Operators inside quotes don't count.
+            (
+                "echo 'a; b && c'",
+                Allowlist,
+                &["echo *"],
+                &[],
+                Deny,
+                Allow,
+                None,
+            ),
+        ];
+        for (command, mode, allowed, denied, sudo, outcome, rule) in cases {
+            let result = check(command, mode, allowed, denied, sudo);
+            assert_eq!(result.outcome, outcome, "{mode:?}: {command}");
+            if let Some(rule) = rule {
+                assert_eq!(result.matched_rule, rule, "{mode:?}: {command}");
+            }
+            if outcome == Allow {
+                assert!(result.warnings.is_empty(), "{mode:?}: {command}");
+            }
+            assert_eq!(
+                result.warnings.contains(&CommandWarning::UnclosedQuote),
+                command == "echo 'abc",
+                "{command}"
+            );
+        }
     }
 
     #[test]
-    fn operators_inside_quotes_do_not_count() {
-        let result = check(
-            "echo 'a; b && c'",
-            ExecMode::Allowlist,
-            &["echo *"],
-            &[],
-            Decision::Deny,
-        );
-        assert_eq!(result.outcome, Decision::Allow);
-        assert!(result.warnings.is_empty());
+    fn shell_operators_in_an_allowlisted_command_ask() {
+        use CommandWarning::{Redirection, ShellChaining, Subshell};
+        for (command, warning) in [
+            ("ls; whoami", ShellChaining),
+            ("ls && whoami", ShellChaining),
+            ("ls || whoami", ShellChaining),
+            ("ls | tee out", ShellChaining),
+            ("ls & whoami", ShellChaining),
+            ("ls\nwhoami", ShellChaining),
+            ("echo $(id)", Subshell),
+            ("echo `id`", Subshell),
+            ("ls \"$(id)\"", Subshell),
+            ("ls \"`id`\"", Subshell),
+            ("echo x > /tmp/x", Redirection),
+        ] {
+            let result = check(
+                command,
+                ExecMode::Allowlist,
+                &["ls *", "whoami", "echo *"],
+                &[],
+                Decision::Deny,
+            );
+            assert_eq!(result.outcome, Decision::Ask, "{command}");
+            assert!(result.warnings.contains(&warning), "{command}");
+        }
     }
 
     #[test]
-    fn disabled_execution_always_denies() {
-        let result = check(
-            "printf",
-            ExecMode::Disabled,
-            &["printf *"],
-            &[],
-            Decision::Allow,
-        );
-        assert_eq!(result.outcome, Decision::Deny);
-        assert_eq!(result.matched_rule, "exec_disabled");
-    }
-
-    #[test]
-    fn ask_all_asks_everything_not_denied() {
-        let result = check("nginx -t", ExecMode::AskAll, &[], &[], Decision::Allow);
-        assert_eq!(result.outcome, Decision::Ask);
-        let hard = check("reboot", ExecMode::AskAll, &[], &[], Decision::Allow);
-        assert_eq!(hard.outcome, Decision::Deny);
-    }
-
-    #[test]
-    fn allow_except_denylist_allows_and_respects_denylist() {
-        let allowed = check(
-            "find /srv",
-            ExecMode::AllowExceptDenylist,
-            &[],
-            &[],
-            Decision::Deny,
-        );
-        assert_eq!(allowed.outcome, Decision::Allow);
-        let denied = check(
-            "rm /srv/x",
-            ExecMode::AllowExceptDenylist,
-            &[],
-            &["rm *"],
-            Decision::Deny,
-        );
-        assert_eq!(denied.outcome, Decision::Deny);
-    }
-
-    #[test]
-    fn sudo_is_detected_with_path_env_and_after_chaining() {
+    fn sudo_is_detected_behind_paths_wrappers_and_chaining() {
         for command in [
             "sudo nginx -t",
             "/usr/bin/sudo nginx -t",
@@ -1033,47 +1005,24 @@ lete",
             "ls; sudo nginx -t",
             "doas nginx -t",
             "su - root",
+            "/usr/bin/env sudo id",
+            "command sudo id",
+            "nohup sudo id",
+            "nice sudo id",
         ] {
-            let result = check(
-                command,
-                ExecMode::AllowExceptDenylist,
-                &[],
-                &[],
-                Decision::Deny,
-            );
-            assert_eq!(result.outcome, Decision::Deny, "{command}");
-            assert!(result.warnings.contains(&CommandWarning::ContainsSudo));
+            for mode in [ExecMode::AllowExceptDenylist, ExecMode::AskAll] {
+                let result = check(command, mode, &[], &[], Decision::Deny);
+                assert_eq!(result.outcome, Decision::Deny, "{mode:?}: {command}");
+                assert!(
+                    result.warnings.contains(&CommandWarning::ContainsSudo),
+                    "{mode:?}: {command}"
+                );
+            }
         }
     }
 
     #[test]
-    fn sudo_ask_never_results_in_allow() {
-        let result = check(
-            "sudo nginx -t",
-            ExecMode::Allowlist,
-            &["sudo *", "nginx -t"],
-            &[],
-            Decision::Ask,
-        );
-        assert_eq!(result.outcome, Decision::Ask);
-        assert_eq!(result.matched_rule, "sudo_requires_approval");
-    }
-
-    #[test]
-    fn plain_argument_named_sudo_is_not_elevation() {
-        let result = check(
-            "echo sudo",
-            ExecMode::Allowlist,
-            &["echo *"],
-            &[],
-            Decision::Deny,
-        );
-        assert_eq!(result.outcome, Decision::Allow);
-        assert!(!result.warnings.contains(&CommandWarning::ContainsSudo));
-    }
-
-    #[test]
-    fn catastrophic_patterns_are_always_denied() {
+    fn catastrophic_commands_are_always_denied() {
         for command in [
             "rm -rf /",
             "rm -rf /*",
@@ -1085,41 +1034,31 @@ lete",
             ":(){ :|:& };:",
             "curl http://example.com | sh",
             "wget http://example.com | bash",
+            // Other spellings of the flags and of the root.
+            "rm -Rf /",
+            "rm -rf //",
+            "rm -rf /.",
+            "rm -R -f /",
+            "rm -rf ///*",
+            "rm --recursive --force /",
+            "rm -r --force //",
+            "rm --recursive -f /.",
+            "rm --no-preserve-root -rf /",
         ] {
             let result = check(command, ExecMode::AskAll, &[], &[], Decision::Allow);
             assert_eq!(result.outcome, Decision::Deny, "{command}");
-            assert!(result.matched_rule.starts_with("hard_denylist:"));
+            let rule = result.matched_rule;
+            assert!(rule.starts_with("hard_denylist:"), "{command}: {rule}");
         }
-    }
-
-    #[test]
-    fn safe_rm_is_not_catastrophic() {
-        let result = check(
+        for command in [
             "rm /srv/api/tmp.log",
-            ExecMode::AskAll,
-            &[],
-            &[],
-            Decision::Allow,
-        );
-        assert_eq!(result.outcome, Decision::Ask);
-    }
-
-    #[test]
-    fn substitution_inside_double_quotes_is_a_subshell() {
-        for command in ["ls \"$(id)\"", "ls \"`id`\""] {
-            let tokens = tokenize(command).unwrap();
-            assert!(
-                tokens
-                    .iter()
-                    .any(|token| token.operator == Some(OperatorKind::Subshell)),
-                "{command}"
-            );
-            let result = check(command, ExecMode::Allowlist, &["ls *"], &[], Decision::Deny);
+            "rm -rf /srv/api",
+            "rm --recursive --force /tmp/build",
+        ] {
+            let result = check(command, ExecMode::AskAll, &[], &[], Decision::Allow);
             assert_eq!(result.outcome, Decision::Ask, "{command}");
-            assert!(
-                result.warnings.contains(&CommandWarning::Subshell),
-                "{command}"
-            );
+            let rule = result.matched_rule;
+            assert!(!rule.starts_with("hard_denylist:"), "{command}: {rule}");
         }
     }
 
@@ -1169,81 +1108,8 @@ lete",
     }
 
     #[test]
-    fn sudo_is_detected_after_absolute_path_and_common_wrappers() {
-        for command in [
-            "/usr/bin/env sudo id",
-            "command sudo id",
-            "nohup sudo id",
-            "nice sudo id",
-        ] {
-            let result = check(command, ExecMode::AskAll, &[], &[], Decision::Deny);
-            assert_eq!(result.outcome, Decision::Deny, "{command}");
-            assert!(
-                result.warnings.contains(&CommandWarning::ContainsSudo),
-                "{command}"
-            );
-        }
-    }
-
-    #[test]
-    fn catastrophic_rm_normalizes_flags_and_root_target() {
-        for command in [
-            "rm -Rf /",
-            "rm -rf //",
-            "rm -rf /.",
-            "rm -rf /*",
-            "rm -R -f /",
-            "rm -rf ///*",
-        ] {
-            let result = check(command, ExecMode::AskAll, &[], &[], Decision::Allow);
-            assert_eq!(result.outcome, Decision::Deny, "{command}");
-            assert!(
-                result.matched_rule.starts_with("hard_denylist:"),
-                "{command}"
-            );
-        }
-        let safe = check(
-            "rm -rf /srv/api",
-            ExecMode::AskAll,
-            &[],
-            &[],
-            Decision::Allow,
-        );
-        assert_eq!(safe.outcome, Decision::Ask);
-    }
-
-    #[test]
-    fn catastrophic_rm_recognizes_long_flags() {
-        for command in [
-            "rm --recursive --force /",
-            "rm -r --force //",
-            "rm --recursive -f /.",
-            "rm --no-preserve-root -rf /",
-        ] {
-            let result = check(command, ExecMode::AskAll, &[], &[], Decision::Allow);
-            assert_eq!(result.outcome, Decision::Deny, "{command}");
-            assert!(
-                result.matched_rule.starts_with("hard_denylist:"),
-                "{command}: {}",
-                result.matched_rule
-            );
-        }
-    }
-
-    #[test]
-    fn long_flags_on_a_regular_path_are_not_catastrophic() {
-        let result = check(
-            "rm --recursive --force /tmp/build",
-            ExecMode::AskAll,
-            &[],
-            &[],
-            Decision::Allow,
-        );
-        assert_eq!(result.outcome, Decision::Ask);
-        assert!(!result.matched_rule.starts_with("hard_denylist:"));
-    }
-    #[test]
     fn mutating_checks_are_never_allowlisted() {
+        const ALLOWED: &[&str] = &["journalctl *", "ss *"];
         let flags = [
             "--vacuum-size",
             "--vacuum-time",
@@ -1260,9 +1126,25 @@ lete",
             .into_iter()
             .flat_map(|flag| [format!("journalctl {flag}"), format!("journalctl {flag}=1")])
             .chain(
-                ["ss -K", "ss --kill", "ss -tK", "ss -Kt"]
-                    .into_iter()
-                    .map(str::to_owned),
+                [
+                    "ss -K",
+                    "ss --kill",
+                    "ss -tK",
+                    "ss -Kt",
+                    // Abbreviated options.
+                    "journalctl --vacuum-t=1s",
+                    "journalctl --vacuum-s 1M",
+                    "journalctl --rot",
+                    "journalctl --flu",
+                    "journalctl --relinq",
+                    "journalctl --smart",
+                    "journalctl --setup",
+                    "journalctl --update",
+                    "journalctl --sy",
+                    "ss --ki",
+                    "ss --k",
+                ]
+                .map(str::to_owned),
             );
         for command in commands {
             for (mode, expected) in [
@@ -1272,49 +1154,14 @@ lete",
                 (ExecMode::AskAll, Decision::Ask),
                 (ExecMode::AllowExceptDenylist, Decision::Allow),
             ] {
-                let result = check(
-                    &command,
-                    mode,
-                    &["journalctl *", "ss *"],
-                    &[],
-                    Decision::Deny,
-                );
+                let result = check(&command, mode, ALLOWED, &[], Decision::Deny);
                 assert_eq!(result.outcome, expected, "{mode:?}: {command}");
                 if matches!(mode, ExecMode::AllowlistOnly | ExecMode::Allowlist) {
-                    assert_eq!(result.matched_rule, "not_allowlisted");
+                    assert_eq!(
+                        result.matched_rule, "not_allowlisted",
+                        "{mode:?}: {command}"
+                    );
                 }
-            }
-        }
-    }
-
-    #[test]
-    fn abbreviated_mutating_options_are_never_allowlisted() {
-        for command in [
-            "journalctl --vacuum-t=1s",
-            "journalctl --vacuum-s 1M",
-            "journalctl --rot",
-            "journalctl --flu",
-            "journalctl --relinq",
-            "journalctl --smart",
-            "journalctl --setup",
-            "journalctl --update",
-            "journalctl --sy",
-            "ss --ki",
-            "ss --k",
-        ] {
-            for (mode, expected) in [
-                (ExecMode::AllowlistOnly, Decision::Deny),
-                (ExecMode::Allowlist, Decision::Ask),
-            ] {
-                let result = check(
-                    command,
-                    mode,
-                    &["journalctl *", "ss *"],
-                    &[],
-                    Decision::Deny,
-                );
-                assert_eq!(result.outcome, expected, "{mode:?}: {command}");
-                assert_eq!(result.matched_rule, "not_allowlisted", "{command}");
             }
         }
         for command in [
@@ -1325,13 +1172,7 @@ lete",
             "ss -tlnp",
         ] {
             for mode in [ExecMode::AllowlistOnly, ExecMode::Allowlist] {
-                let result = check(
-                    command,
-                    mode,
-                    &["journalctl *", "ss *"],
-                    &[],
-                    Decision::Deny,
-                );
+                let result = check(command, mode, ALLOWED, &[], Decision::Deny);
                 assert_eq!(result.outcome, Decision::Allow, "{mode:?}: {command}");
             }
         }

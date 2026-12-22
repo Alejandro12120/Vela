@@ -400,8 +400,6 @@ pub fn check_local_path(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
-    use std::path::PathBuf;
 
     #[test]
     fn windows_local_normalization_and_scopes() {
@@ -476,37 +474,21 @@ mod tests {
         }
     }
     #[test]
-    fn normalize_collapses_separators_and_dot_segments() {
-        assert_eq!(
-            normalize_lexical("/srv//api/./app.js").unwrap(),
-            "/srv/api/app.js"
-        );
-        assert_eq!(
-            normalize_lexical("/srv/api/../api/x").unwrap(),
-            "/srv/api/x"
-        );
-        assert_eq!(normalize_lexical("/").unwrap(), "/");
-        assert_eq!(normalize_lexical("/a/..").unwrap(), "/");
-    }
-
-    #[test]
-    fn normalize_rejects_relative_paths() {
-        assert_eq!(
-            normalize_lexical("srv/api"),
-            Err(PathError::NotAbsolute("srv/api".to_owned()))
-        );
-        assert_eq!(
-            normalize_lexical("./srv"),
-            Err(PathError::NotAbsolute("./srv".to_owned()))
-        );
-    }
-
-    #[test]
-    fn normalize_rejects_traversal_above_root() {
-        assert!(matches!(
-            normalize_lexical("../../etc/shadow"),
-            Err(PathError::NotAbsolute(_))
-        ));
+    fn normalize_resolves_dots_and_rejects_what_leaves_the_root() {
+        let relative = |path: &str| Err(PathError::NotAbsolute(path.to_owned()));
+        for (path, expected) in [
+            ("/srv//api/./app.js", Ok("/srv/api/app.js")),
+            ("/srv/api/../api/x", Ok("/srv/api/x")),
+            ("/", Ok("/")),
+            ("/a/..", Ok("/")),
+            ("srv/api", relative("srv/api")),
+            ("./srv", relative("./srv")),
+            ("../../etc/shadow", relative("../../etc/shadow")),
+            ("/srv/\0api", Err(PathError::NulByte)),
+        ] {
+            let result = normalize_lexical(path);
+            assert_eq!(result.as_deref(), expected.as_ref().copied(), "{path:?}");
+        }
         assert!(matches!(
             normalize_lexical("/srv/../../etc/shadow"),
             Err(PathError::Traversal(_))
@@ -514,208 +496,172 @@ mod tests {
     }
 
     #[test]
-    fn normalize_rejects_nul_bytes() {
-        assert_eq!(normalize_lexical("/srv/\0api"), Err(PathError::NulByte));
-        assert!(!glob_match("**", "/srv/\0api"));
+    fn globs_match_whole_segments() {
+        for (pattern, path, matches) in [
+            // `**` is zero or more segments.
+            ("**/.env", "/.env", true),
+            ("**/.env*", "/etc/nginx/.env", true),
+            ("**/.env*", "/srv/api/.env.local", true),
+            ("/srv/api/**", "/srv/api", true),
+            ("/srv/api/**", "/srv/api/a/b.ts", true),
+            ("/srv/api/**", "/srv/apiv2/a", false),
+            // `*` stays in its segment.
+            ("/srv/*/app.js", "/srv/api/app.js", true),
+            ("/srv/*/app.js", "/srv/api/sub/app.js", false),
+            ("**/*.key", "/etc/ssl/private.key", true),
+            // `?` is one character.
+            ("/srv/api?.js", "/srv/api1.js", true),
+            ("/srv/api?.js", "/srv/api12.js", false),
+            ("/srv/api?.js", "/srv/api/.js", false),
+            ("**", "/srv/\0api", false),
+        ] {
+            assert_eq!(glob_match(pattern, path), matches, "{pattern} on {path:?}");
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Access {
+        Allowed,
+        Denied,
+        Outside,
+    }
+
+    fn kind(access: &PathAccess) -> Access {
+        match access {
+            PathAccess::Allowed { .. } => Access::Allowed,
+            PathAccess::Denied { .. } => Access::Denied,
+            PathAccess::OutsideScope { .. } => Access::Outside,
+        }
     }
 
     #[test]
-    fn glob_double_star_matches_zero_or_more_segments() {
-        assert!(glob_match("**/.env", "/.env"));
-        assert!(glob_match("**/.env*", "/etc/nginx/.env"));
-        assert!(glob_match("**/.env*", "/srv/api/.env.local"));
-        assert!(glob_match("/srv/api/**", "/srv/api"));
-        assert!(glob_match("/srv/api/**", "/srv/api/a/b.ts"));
-        assert!(!glob_match("/srv/api/**", "/srv/apiv2/a"));
-    }
-
-    #[test]
-    fn glob_single_star_does_not_cross_segments() {
-        assert!(glob_match("/srv/*/app.js", "/srv/api/app.js"));
-        assert!(!glob_match("/srv/*/app.js", "/srv/api/sub/app.js"));
-        assert!(glob_match("**/*.key", "/etc/ssl/private.key"));
-    }
-
-    #[test]
-    fn glob_question_mark_matches_exactly_one_character() {
-        assert!(glob_match("/srv/api?.js", "/srv/api1.js"));
-        assert!(!glob_match("/srv/api?.js", "/srv/api12.js"));
-        assert!(!glob_match("/srv/api?.js", "/srv/api/.js"));
-    }
-
-    #[test]
-    fn remote_path_allowed_and_outside_scope() {
-        assert_eq!(
-            check_remote_path("/srv/api/app.js", None, &["/srv/api/**".to_owned()], &[]),
-            PathAccess::Allowed {
-                matched_rule: "/srv/api/**".to_owned()
-            }
+    fn remote_paths_need_the_scope_and_never_pass_a_denylist() {
+        use Access::{Allowed, Denied, Outside};
+        // Requested path, canonical path, scope, denylist, access and rule.
+        type Case = (
+            &'static str,
+            Option<&'static str>,
+            &'static [&'static str],
+            &'static [&'static str],
+            Access,
+            Option<&'static str>,
         );
-        assert!(matches!(
-            check_remote_path("/etc/passwd", None, &["/srv/api/**".to_owned()], &[]),
-            PathAccess::OutsideScope { .. }
-        ));
-        assert!(matches!(
-            check_remote_path("/srv/api/app.js", None, &[], &[]),
-            PathAccess::OutsideScope { .. }
-        ));
-    }
-
-    #[test]
-    fn remote_denylist_always_wins() {
-        assert_eq!(
-            check_remote_path(
+        let cases: [Case; 9] = [
+            (
+                "/srv/api/app.js",
+                None,
+                &["/srv/api/**"],
+                &[],
+                Allowed,
+                Some("/srv/api/**"),
+            ),
+            ("/etc/passwd", None, &["/srv/api/**"], &[], Outside, None),
+            ("/srv/api/app.js", None, &[], &[], Outside, None),
+            (
                 "/srv/api/.env.local",
                 None,
-                &["/srv/**".to_owned()],
-                &["/srv/api/.env*".to_owned()]
+                &["/srv/**"],
+                &["/srv/api/.env*"],
+                Denied,
+                Some("/srv/api/.env*"),
             ),
-            PathAccess::Denied {
-                matched_rule: "/srv/api/.env*".to_owned()
-            }
-        );
-        assert!(matches!(
-            check_remote_path("/etc/shadow", None, &["/**".to_owned()], &[]),
-            PathAccess::Denied { .. }
-        ));
-    }
-
-    #[test]
-    fn remote_canonical_path_is_checked_too() {
-        assert!(matches!(
-            check_remote_path(
+            ("/etc/shadow", None, &["/**"], &[], Denied, None),
+            // What the path resolves to is checked too.
+            (
                 "/srv/api/x",
                 Some("/etc/shadow"),
-                &["/srv/api/**".to_owned()],
-                &[]
+                &["/srv/api/**"],
+                &[],
+                Denied,
+                None,
             ),
-            PathAccess::Denied { .. }
-        ));
-        assert!(matches!(
-            check_remote_path(
+            (
                 "/srv/api/x",
                 Some("/var/lib/data"),
-                &["/srv/api/**".to_owned()],
-                &[]
-            ),
-            PathAccess::OutsideScope { .. }
-        ));
-    }
-
-    #[test]
-    fn remote_traversal_and_nul_are_denied() {
-        assert!(matches!(
-            check_remote_path("/srv/../../etc/passwd", None, &["/**".to_owned()], &[]),
-            PathAccess::Denied { .. }
-        ));
-        assert!(matches!(
-            check_remote_path("/srv/\0x", None, &["/**".to_owned()], &[]),
-            PathAccess::Denied { .. }
-        ));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn local_tilde_expands_and_scopes() {
-        let home = PathBuf::from("/home/alice");
-        assert_eq!(
-            check_local_path(
-                "~/projects/app.js",
+                &["/srv/api/**"],
+                &[],
+                Outside,
                 None,
-                Some(&home),
-                None,
-                &["~/projects/**".to_owned()]
             ),
-            PathAccess::Allowed {
-                matched_rule: "~/projects/**".to_owned()
+            ("/srv/../../etc/passwd", None, &["/**"], &[], Denied, None),
+            ("/srv/\0x", None, &["/**"], &[], Denied, None),
+        ];
+        for (path, canonical, scope, denied, expected, rule) in cases {
+            let owned = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
+            let access = check_remote_path(path, canonical, &owned(scope), &owned(denied));
+            let case = format!("{path:?} resolved to {canonical:?}: {access:?}");
+            assert_eq!(kind(&access), expected, "{case}");
+            if let Some(rule) = rule {
+                let (PathAccess::Allowed { matched_rule } | PathAccess::Denied { matched_rule }) =
+                    &access
+                else {
+                    panic!("{case}");
+                };
+                assert_eq!(matched_rule, rule, "{case}");
             }
-        );
-        assert!(matches!(
-            check_local_path(
-                "~/other/app.js",
-                None,
-                Some(&home),
-                None,
-                &["~/projects/**".to_owned()]
-            ),
-            PathAccess::OutsideScope { .. }
-        ));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn local_fixed_denylist_blocks_ssh_even_with_broad_allowlist() {
-        let home = PathBuf::from("/home/alice");
-        assert!(matches!(
-            check_local_path(
-                "~/.ssh/id_ed25519",
-                None,
-                Some(&home),
-                None,
-                &["~/**".to_owned()]
-            ),
-            PathAccess::Denied { .. }
-        ));
-        assert!(matches!(
-            check_local_path(
-                "/home/alice/.ssh",
-                None,
-                Some(&home),
-                None,
-                &["/home/alice/**".to_owned()]
-            ),
-            PathAccess::Denied { .. }
-        ));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn local_ssh_paths_are_denied_even_without_a_home_directory() {
-        for path in [
-            "/home/alice/.ssh/id_rsa",
-            "/home/alice/.ssh",
-            "/root/.ssh/config",
-        ] {
-            assert!(
-                matches!(
-                    check_local_path(path, None, None, None, &["/**".to_owned()]),
-                    PathAccess::Denied { .. }
-                ),
-                "{path}"
-            );
         }
     }
 
     #[cfg(unix)]
     #[test]
-    fn local_fixed_denylist_blocks_vela_config_dir() {
-        let home = PathBuf::from("/home/alice");
-        let config = PathBuf::from("/home/alice/.config/vela");
-        assert!(matches!(
-            check_local_path(
+    fn local_paths_expand_the_home_and_protect_keys_and_configuration() {
+        use Access::{Allowed, Denied, Outside};
+        const HOME: Option<&str> = Some("/home/alice");
+        const CONFIG: Option<&str> = Some("/home/alice/.config/vela");
+        // Requested path, canonical path, home, configuration, scope, access.
+        for (path, canonical, home, config, scope, expected) in [
+            (
+                "~/projects/app.js",
+                None,
+                HOME,
+                None,
+                "~/projects/**",
+                Allowed,
+            ),
+            ("~/other/app.js", None, HOME, None, "~/projects/**", Outside),
+            ("~/.ssh/id_ed25519", None, HOME, None, "~/**", Denied),
+            (
+                "/home/alice/.ssh",
+                None,
+                HOME,
+                None,
+                "/home/alice/**",
+                Denied,
+            ),
+            // Without a home folder.
+            ("/home/alice/.ssh/id_rsa", None, None, None, "/**", Denied),
+            ("/home/alice/.ssh", None, None, None, "/**", Denied),
+            ("/root/.ssh/config", None, None, None, "/**", Denied),
+            (
                 "/home/alice/.config/vela/mcp.toml",
                 None,
-                Some(&home),
-                Some(&config),
-                &["/**".to_owned()]
+                HOME,
+                CONFIG,
+                "/**",
+                Denied,
             ),
-            PathAccess::Denied { .. }
-        ));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn local_canonical_symlink_escape_is_blocked() {
-        let home = PathBuf::from("/home/alice");
-        assert!(matches!(
-            check_local_path(
+            // A symlink out of the scope.
+            (
                 "/home/alice/projects/app.js",
                 Some("/home/alice/.ssh/id_rsa"),
-                Some(&home),
+                HOME,
                 None,
-                &["/home/alice/projects/**".to_owned()]
+                "/home/alice/projects/**",
+                Denied,
             ),
-            PathAccess::Denied { .. }
-        ));
+        ] {
+            let access = check_local_path(
+                path,
+                canonical,
+                home.map(Path::new),
+                config.map(Path::new),
+                &[scope.to_owned()],
+            );
+            let case = format!("{path} in {scope} with home {home:?}");
+            assert_eq!(kind(&access), expected, "{case}: {access:?}");
+            if let PathAccess::Allowed { matched_rule } = access {
+                assert_eq!(matched_rule, scope, "{case}");
+            }
+        }
     }
 }

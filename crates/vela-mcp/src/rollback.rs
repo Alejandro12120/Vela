@@ -382,60 +382,47 @@ mod tests {
     }
 
     #[test]
-    fn disabled_and_oversized_files_are_not_snapshotted() {
-        let (_dir, limited) = store(RollbackConfig {
-            max_file_bytes: 4,
-            ..RollbackConfig::default()
-        });
-        assert!(
-            limited
-                .record_snapshot("srv", "/grande", b"12345".to_vec(), None, at(100))
-                .unwrap()
-                .is_none()
-        );
-        let (_dir, disabled) = store(RollbackConfig {
-            enabled: false,
-            ..RollbackConfig::default()
-        });
-        assert!(
-            disabled
-                .record_snapshot("srv", "/x", b"x".to_vec(), None, at(100))
-                .unwrap()
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn snapshots_larger_than_the_total_quota_and_zero_retention_are_skipped() {
-        let (_dir, quota_store) = store(RollbackConfig {
-            max_total_bytes: 4,
-            ..RollbackConfig::default()
-        });
-        assert!(
-            quota_store
-                .record_snapshot("srv", "/grande", b"12345".to_vec(), None, at(100))
-                .unwrap()
-                .is_none()
-        );
-        assert!(quota_store.list(at(100)).unwrap().is_empty());
-        assert_eq!(
-            fs::read_dir(quota_store.dir().join(BLOBS_DIR))
-                .unwrap()
-                .count(),
-            0
-        );
-
-        let (_dir, no_retention) = store(RollbackConfig {
-            retention_hours: 0,
-            ..RollbackConfig::default()
-        });
-        assert!(
-            no_retention
-                .record_snapshot("srv", "/x", b"x".to_vec(), None, at(100))
-                .unwrap()
-                .is_none()
-        );
-        assert!(no_retention.list(at(100)).unwrap().is_empty());
+    fn snapshots_over_a_limit_or_switched_off_are_skipped() {
+        let defaults = RollbackConfig::default;
+        for (label, config) in [
+            (
+                "file limit",
+                RollbackConfig {
+                    max_file_bytes: 4,
+                    ..defaults()
+                },
+            ),
+            (
+                "total quota",
+                RollbackConfig {
+                    max_total_bytes: 4,
+                    ..defaults()
+                },
+            ),
+            (
+                "disabled",
+                RollbackConfig {
+                    enabled: false,
+                    ..defaults()
+                },
+            ),
+            (
+                "no retention",
+                RollbackConfig {
+                    retention_hours: 0,
+                    ..defaults()
+                },
+            ),
+        ] {
+            let (_dir, store) = store(config);
+            let skipped = store
+                .record_snapshot("srv", "/big", b"12345".to_vec(), None, at(100))
+                .unwrap();
+            assert!(skipped.is_none(), "{label}");
+            assert!(store.list(at(100)).unwrap().is_empty(), "{label}");
+            let blobs = fs::read_dir(store.dir().join(BLOBS_DIR)).unwrap().count();
+            assert_eq!(blobs, 0, "{label}");
+        }
     }
 
     #[test]

@@ -16,10 +16,10 @@ use tempfile::TempDir;
 use tokio::time::timeout;
 use vela_core::Session;
 use vela_mcp::{
-    ApprovalMode, ApprovalPreview, BackupEntry, Executor, ExecutorError, FsDeleteInput,
-    FsListInput, FsMoveInput, FsReadInput, McpBackend, McpConfig, RollbackStore,
-    ServerAvailability, ServerIdentity, ServerMcpPolicy, TextEdit, ToolOutcome, config::Decision,
-    config::ExecMode, protocol::ToolResponse, restore_snapshot,
+    ApprovalMode, Executor, ExecutorError, FsDeleteInput, FsListInput, FsMoveInput, FsReadInput,
+    McpBackend, McpConfig, RollbackStore, ServerAvailability, ServerIdentity, ServerMcpPolicy,
+    TextEdit, ToolOutcome, config::Decision, config::ExecMode, protocol::ToolResponse,
+    restore_snapshot,
 };
 
 mod common;
@@ -1382,32 +1382,4 @@ async fn describe_permissions_and_ui_context_work_without_a_live_transfer() {
         context.current_remote_path,
         fixture.root().to_string_lossy().as_ref()
     );
-}
-
-#[test]
-fn approval_preview_round_trips_as_json() {
-    let preview = ApprovalPreview {
-        operation: "fs_patch".into(),
-        server_id: "srv".into(),
-        unified_diff: Some("@@ -1 +1 @@\n-a\n+b\n".into()),
-        ..ApprovalPreview::default()
-    };
-    let json = serde_json::to_string(&preview).unwrap();
-    let decoded: ApprovalPreview = serde_json::from_str(&json).unwrap();
-    assert_eq!(decoded, preview);
-}
-
-#[test]
-fn backup_entry_round_trips_as_json() {
-    let entry = BackupEntry {
-        id: "id".into(),
-        server_id: "srv".into(),
-        remote_path: "/srv/a".into(),
-        size_bytes: 2,
-        sha256: sha256(b"ab"),
-        mode: Some(0o600),
-        created_at_secs: 100,
-    };
-    let json = serde_json::to_string(&entry).unwrap();
-    assert_eq!(serde_json::from_str::<BackupEntry>(&json).unwrap(), entry);
 }

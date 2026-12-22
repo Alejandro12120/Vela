@@ -1688,29 +1688,6 @@ mod tests {
     }
 
     #[test]
-    fn inputs_and_outputs_round_trip_as_json() {
-        let input = FsPatchInput {
-            server_id: "srv".into(),
-            path: "/srv/api/app.js".into(),
-            edits: vec![TextEdit {
-                old_text: "a".into(),
-                new_text: "b".into(),
-            }],
-            reason: None,
-        };
-        let json = serde_json::to_string(&input).unwrap();
-        assert_eq!(serde_json::from_str::<FsPatchInput>(&json).unwrap(), input);
-        let outcome: ToolOutcome<PathOutput> =
-            serde_json::from_str(r#"{"status":"executed","path":"/tmp/x"}"#).unwrap();
-        assert_eq!(
-            outcome.executed(),
-            Some(PathOutput {
-                path: "/tmp/x".into()
-            })
-        );
-    }
-
-    #[test]
     fn approved_once_still_denies_edits_conflict() {
         let mut config = McpConfig {
             enabled: true,

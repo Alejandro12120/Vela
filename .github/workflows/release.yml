@@ -174,22 +174,13 @@ jobs:
           python="$(command -v python3 || command -v python)"
           "$python" scripts/release-version.py --stamp "$VERSION"
 
+      # The build links only libc: Rune opens Wayland, xkbcommon and Vulkan at
+      # run time. The tests need fonts, fontconfig and OpenSSH.
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config \
-            libwayland-dev \
-            libxkbcommon-dev \
-            libxkbcommon-x11-dev \
-            libvulkan-dev \
-            libfontconfig1-dev \
-            libfreetype-dev \
-            libx11-dev \
-            libxcb1-dev \
-            libxcb-shape0-dev \
-            libxcb-xfixes0-dev \
             fontconfig \
             fonts-dejavu-core \
             openssh-client \

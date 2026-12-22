@@ -189,7 +189,8 @@ pin name.
 - `crates/vela-app`: the app.
   - `theme` covers tokens, appearance, glass, reduced transparency and the
     type scale. The UI font is GPUI's `.SystemUIFont`: IBM Plex Sans on
-    Linux, the system font on macOS and Segoe UI on Windows. Text is 13 px
+    Linux, embedded in the binary, the system font on macOS and Segoe UI on
+    Windows. See [Fonts](#fonts). Text is 13 px
     on an 18 px line.
   - `icons` embeds the Lucide SVGs from `crates/vela-app/assets/icons`.
   - `components` has the controls.
@@ -606,6 +607,43 @@ pin name.
     tests there. Also unverified: X11, and Wayland compositors other than
     Hyprland.
 
+## Fonts
+
+On a Linux system without IBM Plex Sans, the interface drew every digit and
+space with Noto Color Emoji: pale, wide digits and wide gaps, with the letters
+in Inter.
+
+- **Cause.** The interface named IBM Plex Sans alone, and it was not embedded.
+  When no family of a list is installed, Rune loads its symbol families
+  (DejaVu Sans, Noto Sans, …, Noto Color Emoji) and tries them before the
+  generic families, where its bundled Inter is. A colour emoji font has glyphs
+  for the digits, the space, `#` and `*`, so without DejaVu or Noto Sans it
+  drew those. The missing family alone loads the emoji font; no emoji has to
+  be on screen.
+- **The terminal had it too.** Noto Color Emoji is fixed-width for fontconfig,
+  so with no other monospace font `fc-match` chose it. Without any font the
+  terminal was drawn in Inter, which is proportional.
+- **Fix.** `crates/vela-app/src/fonts.rs` embeds IBM Plex Sans (400, 500 and
+  600) and IBM Plex Mono on Linux and registers them with `add_static_font`
+  before the first frame. Every monospace list ends in a font that is always
+  there: IBM Plex Mono on Linux, Menlo on macOS, and Consolas and Inter on
+  Windows. The default monospace family needs all of ASCII and no colours,
+  which also excludes icon fonts such as Symbols Nerd Font Mono.
+- **Rune embeds IBM Plex Mono only on the web.** Naming it on Linux did
+  nothing until Vela embedded it. Inter is there on every platform.
+- **An installed IBM Plex** is not used for the interface, so versions never
+  mix. The embedded Sans files are those of `@ibm/plex-sans@1.1.0`.
+- **macOS** keeps `system-ui` alone. Rune has no family for it and loads the
+  system font as the first symbol family, before Apple Color Emoji. Naming
+  Inter after it would stop that and draw the interface in Inter.
+- **Cost.** The binary grows by 0.8 MiB. Registering a font reads all of it,
+  so its pages are released afterwards, as for the mapped fonts. Idle PSS on
+  a later launch stays at about 62 MiB, and the first frame comes about 10 ms
+  sooner without the `fc-list` lookup of the interface font.
+- **Tests.** `font_tests.rs` runs the app with a fontconfig setup that holds
+  only a small emoji font, and checks the family of each character. On macOS
+  and Windows it uses the system's fonts.
+
 ## Memory
 
 F2 and F3 idled almost as high as GPUI, although the spike had idled at about
@@ -622,9 +660,9 @@ half. The extra memory was font files copied onto the heap, in every view.
 - **Not the cause.** CPU frame buffers (`RUNE_CPU_FIRST=off` left the blocks
   in place), glass, the `dev` feature or growth over time (RSS was flat from
   5 to 26 s).
-- **Fix.** `crates/vela-app/src/fonts.rs` maps the faces Vela draws and
-  registers them with Rune's zero-copy `add_static_font` before Rune looks
-  the family up. If a face is missing, the whole family is left to Rune. It
+- **Fix.** `crates/vela-app/src/fonts.rs` maps the installed faces Vela draws
+  and registers them with Rune's zero-copy `add_static_font` before Rune looks
+  the family up. The interface font is embedded since then. If a face is missing, the whole family is left to Rune. It
   does nothing on macOS and Windows, which were not measured.
 
 Median of three runs per cell (1100 × 700 at scale 1.25, dark, connected to

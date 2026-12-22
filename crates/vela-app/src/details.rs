@@ -125,7 +125,7 @@ impl SessionHeaderLayout {
 pub fn label_width(label: &str, size: f32) -> f32 {
     let line = label.split('\n').next().unwrap_or_default();
     let mut style = rune::TextStyle::new(size, 500.);
-    style.family = rune::Family::Named(crate::theme::UI_FAMILY);
+    style.family = rune::Family::Named(crate::fonts::UI);
     let width = rune::text::advance(line, style);
     if width > 0. {
         width.ceil()

@@ -259,15 +259,6 @@ impl Appearance {
     }
 }
 
-/// The system UI font of each platform.
-pub const UI_FAMILY: &str = if cfg!(target_os = "macos") {
-    "system-ui"
-} else if cfg!(windows) {
-    "Segoe UI"
-} else {
-    "IBM Plex Sans"
-};
-
 /// The type scale: 13 px body on an 18 px line, 12 px metadata and 16 px dialog
 /// titles, regular (400) or medium (500).
 pub mod type_ {
@@ -280,7 +271,7 @@ pub mod type_ {
     pub const META_MEDIUM: TextStyle = TextStyle::new(12., 500.).lh(LINE);
     pub const HEADING: TextStyle = TextStyle::new(18., 500.).lh(LINE);
     pub const TITLE: TextStyle = TextStyle::new(16., 500.).lh(LINE);
-    /// The monospace slot, set to `monospace()` at startup.
+    /// The monospace slot, which starts with `monospace()`.
     pub const MONO_META: TextStyle = TextStyle::new(12., 400.).lh(LINE).mono();
 }
 
@@ -290,7 +281,7 @@ pub fn family_key_eq(left: &str, right: &str) -> bool {
 }
 
 /// The default monospace family: Menlo on macOS, Consolas on Windows and
-/// fontconfig's monospace match elsewhere.
+/// fontconfig's monospace match elsewhere, or IBM Plex Mono without one.
 pub fn monospace() -> &'static str {
     #[cfg(target_os = "macos")]
     {
@@ -302,57 +293,110 @@ pub fn monospace() -> &'static str {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        use std::sync::OnceLock;
+        use std::{process::Command, sync::OnceLock};
         static FAMILY: OnceLock<String> = OnceLock::new();
         FAMILY.get_or_init(|| {
-            let matched = std::process::Command::new("fc-match")
-                .args(["-f", "%{family[0]}", "monospace:spacing=100"])
-                .output()
-                .ok()
-                .filter(|output| output.status.success())
-                .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-                .filter(|family| {
-                    !family.is_empty() && !family.to_ascii_lowercase().contains("cjk")
-                });
-            if let Some(family) = matched {
-                return family;
-            }
-            let installed = std::process::Command::new("fc-list")
-                .args([":spacing=mono", "family"])
-                .output()
-                .ok()
-                .filter(|output| output.status.success())
-                .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
-                .unwrap_or_default();
-            const CANDIDATES: [&str; 10] = [
-                "JetBrainsMono Nerd Font",
-                "JetBrains Mono",
-                "CaskaydiaCove Nerd Font Mono",
-                "Cascadia Mono",
-                "FiraCode Nerd Font",
-                "Fira Code",
-                "Hack",
-                "DejaVu Sans Mono",
-                "Noto Sans Mono",
-                "Liberation Mono",
-            ];
-            CANDIDATES
-                .iter()
-                .copied()
-                .find(|family| {
-                    installed
-                        .lines()
-                        .any(|line| line.split(',').any(|name| family_key_eq(name, family)))
-                })
-                .unwrap_or("DejaVu Sans Mono")
-                .to_owned()
+            let run = |command: &mut Command| {
+                command
+                    .output()
+                    .ok()
+                    .filter(|output| output.status.success())
+                    .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+                    .unwrap_or_default()
+            };
+            let text = format!(":spacing=100:color=false:charset={ASCII}");
+            let matched = run(Command::new("fc-match").args([
+                "-f",
+                "%{family[0]}\t%{spacing}\t%{color}\t%{charset}",
+                &format!("monospace{text}"),
+            ]));
+            choose_monospace(&matched, || {
+                run(Command::new("fc-list").args([text.as_str(), "family"]))
+            })
         })
     }
+}
+
+/// The characters a monospace family must have, as a fontconfig charset. An
+/// emoji or icon font can be fixed-width too, and lacks most of them.
+#[cfg(all(unix, not(target_os = "macos")))]
+const ASCII: &str = "20-7e";
+
+/// Chooses from fontconfig's best match, as family, spacing, colour and
+/// charset, and the list of installed monospace families.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn choose_monospace(matched: &str, installed: impl FnOnce() -> String) -> String {
+    const CANDIDATES: [&str; 10] = [
+        "JetBrainsMono Nerd Font",
+        "JetBrains Mono",
+        "CaskaydiaCove Nerd Font Mono",
+        "Cascadia Mono",
+        "FiraCode Nerd Font",
+        "Fira Code",
+        "Hack",
+        "DejaVu Sans Mono",
+        "Noto Sans Mono",
+        "Liberation Mono",
+    ];
+    let mut fields = matched.split('\t').map(str::trim);
+    let mut field = || fields.next().unwrap_or_default();
+    let (family, spacing, color, charset) = (field(), field(), field(), field());
+    // fontconfig returns some font even when none fits.
+    let usable = !family.is_empty()
+        && !family.to_ascii_lowercase().contains("cjk")
+        && color != "True"
+        && charset.split(' ').any(|range| {
+            let (first, last) = range.split_once('-').unwrap_or((range, range));
+            let code = |hex| u32::from_str_radix(hex, 16).ok();
+            code(first).is_some_and(|first| first <= 0x20)
+                && code(last).is_some_and(|last| last >= 0x7e)
+        });
+    if usable && !spacing.is_empty() {
+        return family.to_owned();
+    }
+    let installed = installed();
+    let names = installed.lines().flat_map(|line| line.split(','));
+    // A proportional match over installed monospace fonts is the user's choice.
+    if usable && names.clone().next().is_some() {
+        return family.to_owned();
+    }
+    CANDIDATES
+        .into_iter()
+        .find(|family| names.clone().any(|name| family_key_eq(name, family)))
+        .unwrap_or(crate::fonts::MONO_FALLBACK)
+        .to_owned()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An emoji font, an icon font and nothing at all match `monospace` when
+    /// they are what is installed.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn the_monospace_family_has_letters_and_digits() {
+        let choose =
+            |matched: &str, installed: &str| choose_monospace(matched, || installed.to_owned());
+        let fallback = crate::fonts::MONO_FALLBACK;
+        assert_eq!(choose("Iosevka\t100\tFalse\td 20-7f a0-ff", ""), "Iosevka");
+        for unusable in [
+            "",
+            "Noto Color Emoji\t100\tTrue\t20 23 2a 30-39 a9",
+            "Symbols Nerd Font Mono\t100\tFalse\t2630 e0a0-e0d7",
+            "Liberation Sans\t\tFalse\t20-7e a0-ff",
+        ] {
+            assert_eq!(choose(unusable, ""), fallback, "{unusable}");
+        }
+        assert_eq!(
+            choose(
+                "Noto Sans Mono CJK KR\t100\tFalse\t20-7e",
+                "Hack,Hack Regular\nCascadia Mono\n"
+            ),
+            "Cascadia Mono"
+        );
+        assert_eq!(choose("Preferred\t\tFalse\t20-7e", "Hack\n"), "Preferred");
+    }
 
     #[test]
     fn each_variant_uses_its_selected_theme() {

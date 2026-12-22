@@ -71,9 +71,10 @@ pub struct Lifecycle {
     pub exited: bool,
 }
 
-/// The families each style variant draws with: regular, bold, italic and bold
-/// italic. A variant without its own installed family uses the regular family
-/// with synthetic weight or slant.
+/// The families each style variant draws with, as CSS lists that end in the
+/// monospace fallback: regular, bold, italic and bold italic. A variant
+/// without its own installed family uses the regular family with synthetic
+/// weight or slant.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Fonts {
     families: [&'static str; 4],
@@ -162,7 +163,7 @@ impl TermPane {
             color_source: TerminalColorSource::default(),
             glassy: false,
             fonts: Fonts {
-                families: [leak(crate::theme::monospace()); 4],
+                families: [leak(crate::fonts::MONO_FALLBACK); 4],
             },
             scale: 1.,
             cell: (8., 16.),
@@ -441,18 +442,15 @@ impl TermPane {
         let installed = |family: &str| names.iter().any(|name| name.eq_ignore_ascii_case(family));
         self.fonts = Fonts {
             families: std::array::from_fn(|index| {
-                leak(
-                    index
-                        .checked_sub(1)
-                        .and_then(|index| settings.variants[index].as_deref())
-                        .filter(|family| installed(family))
-                        .unwrap_or(&settings.family),
-                )
+                let family = index
+                    .checked_sub(1)
+                    .and_then(|index| settings.variants[index].as_deref())
+                    .filter(|family| installed(family))
+                    .unwrap_or(&settings.family);
+                crate::fonts::register_terminal(family);
+                leak(&crate::fonts::mono_list(family))
             }),
         };
-        for family in self.fonts.families {
-            crate::fonts::register_terminal(family);
-        }
         self.imported_size = settings.size;
         settings.size = font_size;
         if let Some(terminal) = &self.terminal {
@@ -521,7 +519,7 @@ impl TermPane {
         )
     }
 
-    fn style(&self) -> TextStyle {
+    pub(crate) fn style(&self) -> TextStyle {
         let mut style = TextStyle::new(self.settings.size, 400.).lh(self.cell.1);
         style.family = Family::Named(self.fonts.families[0]);
         style.features = "'calt' 0, 'liga' 0";

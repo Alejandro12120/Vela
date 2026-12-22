@@ -34,7 +34,7 @@ use vela_core::appearance::TerminalColors;
 
 use crate::{
     components::session_switch::SessionView,
-    theme::{Appearance, Theme, UI_FAMILY},
+    theme::{Appearance, Theme},
     workspace::{Connection, Workspace},
 };
 
@@ -274,7 +274,7 @@ fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
         // The monospace family comes from fontconfig on Linux, so it is set
         // at runtime instead of in `AppSpec::families`.
         s.fonts_set = true;
-        tx.set_font_families(UI_FAMILY, theme::monospace());
+        tx.set_font_families(fonts::UI, fonts::mono_list(theme::monospace()));
         changed = true;
     }
     if let Some((colors, glassy)) = s.terminal_theme.get() {
@@ -428,7 +428,7 @@ fn spec() -> AppSpec<App> {
     };
     AppSpec {
         min_size: Some((MIN_WINDOW.0, MIN_WINDOW.1 + titlebar)),
-        families: (UI_FAMILY, "ui-monospace"),
+        families: (fonts::UI, fonts::MONO_FALLBACK),
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
@@ -442,6 +442,7 @@ fn spec() -> AppSpec<App> {
 
 /// The app with its keyboard and quit hooks, as the tests run it too.
 fn app(state: App) -> rune::App<App> {
+    fonts::register_embedded();
     rune::App::new(spec())
         .with_state(state)
         .on_ime(on_ime)
@@ -453,7 +454,7 @@ fn app(state: App) -> rune::App<App> {
 
 pub fn run() {
     let started = Instant::now();
-    let fonts = std::thread::spawn(fonts::register_ui);
+    let fonts = std::thread::spawn(fonts::register_monospace);
     let state = App::load();
     let transparent = state.ws.appearance.transparent(false);
     terminal::install_hooks();
@@ -498,6 +499,8 @@ pub fn run() {
     window.run();
 }
 
+#[cfg(test)]
+mod font_tests;
 #[cfg(all(test, unix))]
 mod header_tests;
 #[cfg(all(test, unix))]

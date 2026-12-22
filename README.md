@@ -95,7 +95,7 @@ Vela carries forward indexed remote-edit copies, including pending changes and c
 ## Requirements
 
 - **macOS.** Apple Silicon, macOS 14 or newer, and system OpenSSH.
-- **Linux.** An x86_64 machine running a Wayland compositor, `libwayland-client`, `libxkbcommon`, fontconfig, system OpenSSH, and `xdg-open`. A Vulkan driver such as `vulkan-intel` or `vulkan-radeon` is recommended; without one, Vela draws on the CPU.
+- **Linux.** An x86_64 machine running a Wayland compositor, `libwayland-client`, `libxkbcommon`, fontconfig, system OpenSSH, and `xdg-open`. A Vulkan driver such as `vulkan-intel` or `vulkan-radeon` is recommended; without one, Vela draws on the CPU. The interface font is built in.
 - **Windows.** Windows 10 or 11 on x86_64, the built-in OpenSSH Client (`C:\Windows\System32\OpenSSH\ssh.exe`, an optional Windows feature that is installed by default on current releases), and preferably a GPU with a DirectX 12 driver; without one, Vela draws on the CPU. Vela uses the system `ssh.exe`, `curl.exe` and `tar.exe`; it needs neither Git Bash nor MSYS2.
 
 On Windows, Win32-OpenSSH has no dependable connection multiplexing, so the integrated terminal and MCP commands open their own SSH connections. Background MCP operations reuse cached askpass credentials and fail without prompting when the cache is empty or rejected. Vela answers its password prompt with the password it keeps in memory for the session, so you type it once per session. The SSH agent defaults to the `\\.\pipe\openssh-ssh-agent` pipe served by the OpenSSH Authentication Agent service or Bitwarden Desktop. Deleted local items go to the Recycle Bin. Copying, pasting and dragging files to or from Explorer is not available yet. Copying between Vela's panes works.
@@ -172,4 +172,4 @@ cargo build --release
 
 ## License
 
-Vela is licensed under the [GNU General Public License v3.0 or later](LICENSE).
+Vela is licensed under the [GNU General Public License v3.0 or later](LICENSE). The Linux build embeds [IBM Plex](https://github.com/IBM/plex) under the [SIL Open Font License 1.1](crates/vela-app/assets/fonts/LICENSE).

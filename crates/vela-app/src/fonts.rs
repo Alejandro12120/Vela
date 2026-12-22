@@ -1,24 +1,61 @@
-//! Memory-mapped installed fonts on Linux.
+//! The fonts Vela draws with.
 //!
-//! Rune maps a font file only under `/usr/share/fonts` and
-//! `/usr/local/share/fonts`. It copies any other onto the heap, with every
-//! face of a named family: 40 MiB for a Nerd Font in `~/.local/share/fonts`.
-//! This module maps the faces Vela draws and registers them with Rune's
-//! zero-copy `add_static_font` before Rune looks the family up, so their pages
-//! stay in the page cache. Rune still loads whatever is not registered here.
+//! Rune falls back to its symbol families before its bundled Inter, and the
+//! last of them is the colour emoji font, which has glyphs for the digits, the
+//! space, `#` and `*`. So every family list has to end in a text font that is
+//! always there. On Linux nothing is, so IBM Plex is embedded: Sans for the
+//! interface, Mono for the terminal when no other monospace font will do.
+//!
+//! The rest of this module maps installed fonts on Linux. Rune maps a font
+//! file only under `/usr/share/fonts` and `/usr/local/share/fonts`. It copies
+//! any other onto the heap, with every face of a named family: 40 MiB for a
+//! Nerd Font in `~/.local/share/fonts`. The faces Vela draws are mapped and
+//! registered with Rune's zero-copy `add_static_font` before Rune looks the
+//! family up, so their pages stay in the page cache. Rune still loads whatever
+//! is not registered here.
 //!
 //! A mapped file must not be truncated in place while Vela runs. Font packages
 //! replace files instead.
 
-/// The weights the interface draws with (`theme::type_` and the security card).
-const UI: &[u16] = &[400, 500, 600];
-const REGULAR: &[u16] = &[400];
+/// The interface's families, as a CSS list.
+///
+/// On macOS Rune loads the system font for `system-ui`, ahead of the emoji
+/// font, only while the list names no other family, so Inter stays out of it.
+pub const UI: &str = if cfg!(target_os = "macos") {
+    "system-ui"
+} else if cfg!(windows) {
+    "Segoe UI, Inter"
+} else {
+    "IBM Plex Sans"
+};
 
-/// Registers the interface's families. Call it before the window opens, so
-/// the first frame already finds them.
-pub fn register_ui() {
-    register(crate::theme::UI_FAMILY, UI, false);
-    register(crate::theme::monospace(), REGULAR, false);
+/// What monospaced text falls back to: fonts of the system or the build, as a
+/// CSS list.
+pub const MONO_FALLBACK: &str = if cfg!(target_os = "macos") {
+    "Menlo"
+} else if cfg!(windows) {
+    "Consolas, Inter"
+} else {
+    "IBM Plex Mono"
+};
+
+/// The CSS list that draws `family`, a monospace family that may be missing.
+pub fn mono_list(family: &str) -> String {
+    let name = family.replace('\\', r"\\").replace('"', r#"\""#);
+    format!("\"{name}\", {MONO_FALLBACK}")
+}
+
+/// Registers the embedded families. Call it before the first frame; repeated
+/// calls do nothing.
+pub fn register_embedded() {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    embedded::register();
+}
+
+/// Registers the default monospace family. Call it before the window opens,
+/// so the first frame already finds it.
+pub fn register_monospace() {
+    register(crate::theme::monospace(), &[400], false);
 }
 
 /// Registers a terminal family in regular and bold, upright and italic.
@@ -31,6 +68,45 @@ fn register(_: &str, _: &[u16], _: bool) {}
 
 #[cfg(all(unix, not(target_os = "macos")))]
 use mapped::register;
+
+/// IBM Plex from IBM's releases; see `assets/fonts/README.md`.
+#[cfg(all(unix, not(target_os = "macos")))]
+mod embedded {
+    use super::{MONO_FALLBACK, UI};
+
+    macro_rules! faces {
+        ($($name:literal),+ $(,)?) => {
+            [$(include_bytes!(concat!("../assets/fonts/", $name, ".otf")).as_slice()),+]
+        };
+    }
+
+    static FACES: [&[u8]; 7] = faces![
+        "IBMPlexSans-Regular",
+        "IBMPlexSans-Medium",
+        "IBMPlexSans-SemiBold",
+        "IBMPlexMono-Regular",
+        "IBMPlexMono-Bold",
+        "IBMPlexMono-Italic",
+        "IBMPlexMono-BoldItalic",
+    ];
+
+    pub(super) fn register() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            for bytes in FACES {
+                rune::text::add_static_font(bytes);
+                super::mapped::release(bytes);
+            }
+        });
+    }
+
+    /// An installed copy of an embedded family is never mixed in.
+    pub(super) fn has(family: &str) -> bool {
+        [UI, MONO_FALLBACK]
+            .iter()
+            .any(|embedded| crate::theme::family_key_eq(embedded, family))
+    }
+}
 
 #[cfg(all(unix, not(target_os = "macos")))]
 mod mapped {
@@ -58,6 +134,9 @@ mod mapped {
     }
 
     pub(super) fn register(family: &str, weights: &[u16], italics: bool) {
+        if super::embedded::has(family) {
+            return;
+        }
         type Asked = HashSet<(String, Vec<u16>, bool)>;
         static ASKED: Mutex<Option<Asked>> = Mutex::new(None);
         static FILES: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
@@ -211,15 +290,24 @@ mod mapped {
         }
     }
 
-    /// Registering hashes the whole file. Drops those pages from this process;
-    /// the few that glyphs need come back from the page cache.
-    fn release(bytes: &'static [u8]) {
-        // SAFETY: the range is exactly one read-only file mapping from `map`,
-        // which the kernel reads again on the next access.
+    /// Registering hashes the whole font. Drops its pages from this process;
+    /// the few that glyphs need come back from the page cache. An embedded
+    /// font shares its first and last page with other data, so only whole
+    /// pages go.
+    pub(super) fn release(bytes: &'static [u8]) {
+        // SAFETY: sysconf only reads a constant of the system.
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(1) as usize;
+        let start = bytes.as_ptr().align_offset(page);
+        let Some(len) = bytes.len().checked_sub(start).map(|len| len / page * page) else {
+            return;
+        };
+        // SAFETY: these whole pages are inside `bytes`, a read-only private
+        // mapping of a font file or of this executable. Nothing writes to
+        // them, so the kernel reads the same bytes again on the next access.
         unsafe {
             libc::madvise(
-                bytes.as_ptr().cast_mut().cast(),
-                bytes.len(),
+                bytes[start..].as_ptr().cast_mut().cast(),
+                len,
                 libc::MADV_DONTNEED,
             );
         }

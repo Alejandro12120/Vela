@@ -169,6 +169,7 @@ pub fn view(ws: &Workspace, t: &Theme) -> Option<El> {
                             .color(t.text)
                             .wrap(),
                     );
+                    let rejected = matches!(kind, askpass::Kind::Password) && prompt.rejected;
                     if let Some(input) = &prompt.input {
                         let mut field = text_input(input, type_::BODY)
                             .key(PROMPT_INPUT)
@@ -179,7 +180,10 @@ pub fn view(ws: &Workspace, t: &Theme) -> Option<El> {
                             .py(6.)
                             .fill(t.panel)
                             .radius(6.)
-                            .border(1., t.control_border)
+                            .border(
+                                1.,
+                                if rejected { t.danger } else { t.control_border },
+                            )
                             .focus_border(t.accent)
                             .no_focus_ring()
                             .color(t.text)
@@ -194,7 +198,7 @@ pub fn view(ws: &Workspace, t: &Theme) -> Option<El> {
                         }
                         body = body.child(field);
                     }
-                    if matches!(kind, askpass::Kind::Password) && prompt.rejected {
+                    if rejected {
                         body = body.child(form::error_text("The server rejected the password.", t).key("prompt/rejected"));
                     }
                     (

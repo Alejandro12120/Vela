@@ -2,7 +2,7 @@
 
 use std::{f32::consts::PI, path::Path};
 
-use rune::{Color, El, Key, TextStyle, Tx, col, el, row, text};
+use rune::{Color, El, Key, TextStyle, Transition, Tx, col, el, row, text};
 use vela_core::{
     agent::AgentError,
     appearance::{Colors, Scheme, ThemeDef},
@@ -13,7 +13,7 @@ use vela_terminal::colors::{effective_source, terminal_palette};
 
 use super::{
     AGENT_INPUT, arrow_target,
-    field::{group, note, row_with, section, subtitle, value},
+    field::{controls, group, note, row_with, section, subtitle, value},
     focused_field,
     menu::{self, Picker},
 };
@@ -81,7 +81,7 @@ pub fn appearance(ws: &Workspace, columns: usize, t: &Theme) -> El {
     section()
         .child(subtitle("Color Scheme", t))
         .child(
-            row().w_full().gap(12.).children(
+            row().key("settings/schemes").w_full().gap(12.).children(
                 schemes
                     .into_iter()
                     .enumerate()
@@ -90,6 +90,7 @@ pub fn appearance(ws: &Workspace, columns: usize, t: &Theme) -> El {
         )
         .child(
             row()
+                .key("settings/themes-header")
                 .w_full()
                 .mt(12.)
                 .items_center()
@@ -122,14 +123,17 @@ pub fn appearance(ws: &Workspace, columns: usize, t: &Theme) -> El {
                         ),
                 ),
         )
-        .children(
-            ws.settings_page
-                .theme_error
-                .as_deref()
-                .map(|error| text(error).font(type_::META).color(t.danger).wrap()),
-        )
+        .children(ws.settings_page.theme_error.as_deref().map(|error| {
+            text(error)
+                .key("settings/theme-error")
+                .font(type_::META)
+                .color(t.danger)
+                .wrap()
+        }))
         .child(
             col()
+                .key("settings/themes")
+                .child_exit(Transition::none())
                 .w_full()
                 .gap(12.)
                 .children(
@@ -139,6 +143,8 @@ pub fn appearance(ws: &Workspace, columns: usize, t: &Theme) -> El {
                         .enumerate()
                         .map(|(line, themes)| {
                             row()
+                                .key(format!("settings/themes/{line}"))
+                                .child_exit(Transition::none())
                                 .w_full()
                                 .gap(12.)
                                 .children(themes.iter().enumerate().map(|(column, theme)| {
@@ -152,11 +158,19 @@ pub fn appearance(ws: &Workspace, columns: usize, t: &Theme) -> El {
                                     )
                                 }))
                                 // As wide as a card: its padding and borders count too.
-                                .children((themes.len()..columns).map(|_| el().grow(1.).px(17.)))
+                                .children((themes.len()..columns).map(|column| {
+                                    el().key(format!("space/{column}")).grow(1.).px(17.)
+                                }))
                         }),
                 ),
         )
-        .children(appearance.errors.iter().map(|error| note(error, t)))
+        .children(
+            appearance
+                .errors
+                .iter()
+                .enumerate()
+                .map(|(index, error)| note(error, t).key(format!("settings/load-error/{index}"))),
+        )
 }
 
 fn card(key: String, t: &Theme) -> El {
@@ -352,6 +366,7 @@ const EDGE: f32 = (1. - std::f32::consts::FRAC_1_SQRT_2) / 2.;
 fn orb(key: String, colors: &Colors, icon: IconName, ring: Option<f32>, t: &Theme) -> El {
     row()
         .key(key)
+        .child_exit(Transition::none())
         .role("button")
         .focusable(true)
         .size(58., 58.)
@@ -364,13 +379,15 @@ fn orb(key: String, colors: &Colors, icon: IconName, ring: Option<f32>, t: &Them
         .focus_border(t.accent)
         .no_focus_ring()
         .children(ring.map(|alpha| {
-            el().absolute(1., 1.)
+            el().key("ring")
+                .absolute(1., 1.)
                 .size(52., 52.)
                 .radius(26.)
                 .border(2., Theme::fade(t.accent, alpha))
         }))
         .child(
-            el().size(48., 48.)
+            el().key("disc")
+                .size(48., 48.)
                 .radius(24.)
                 .border(1., color(colors.border))
                 .border_layout()
@@ -384,6 +401,7 @@ fn orb(key: String, colors: &Colors, icon: IconName, ring: Option<f32>, t: &Them
         )
         .children(ring.map(|_| {
             row()
+                .key("badge")
                 .absolute(40., 40.)
                 .size(16., 16.)
                 .items_center()
@@ -500,6 +518,7 @@ pub fn agent(ws: &Workspace, t: &Theme) -> El {
     let page = &ws.settings_page;
     let (word, tone) = agent_status(ws, t);
     let status = row()
+        .child_exit(Transition::none())
         .items_center()
         .gap(6.)
         .child(value(
@@ -512,11 +531,17 @@ pub fn agent(ws: &Workspace, t: &Theme) -> El {
         ))
         .child(if page.agent_probe.is_none() {
             motion::spin(sized(IconName::Spinner, 12.).color(t.secondary_text))
+                .key("settings/agent-spinner")
         } else {
-            status_dot(tone, false)
+            status_dot(tone, false).key("settings/agent-dot")
         })
-        .child(text(word).font(type_::META).color(tone));
-    let mut controls = row().items_center().gap(8.).child(status).child(
+        .child(
+            text(word)
+                .key("settings/agent-status")
+                .font(type_::META)
+                .color(tone),
+        );
+    let mut controls = controls().child(status).child(
         small_button("settings/change-agent", "Change…", Button::Secondary, t)
             .on_press(|s: &mut App, tx: &mut Tx| s.ws.edit_agent_socket(tx)),
     );
@@ -535,6 +560,7 @@ pub fn agent(ws: &Workspace, t: &Theme) -> El {
     }
     let socket = match &page.agent_input {
         Some(input) => row()
+            .key("settings/agent-edit")
             .shrink()
             .min_w(0.)
             .items_center()
@@ -580,6 +606,7 @@ pub fn agent(ws: &Workspace, t: &Theme) -> El {
             ws.effective_socket()
                 .map_or_else(|| "None".to_owned(), |path| abbreviate_path(path, 52)),
         )
+        .key("settings/agent-path")
         .font(type_::MONO_META)
         .color(t.secondary_text),
     };
@@ -591,7 +618,7 @@ pub fn agent(ws: &Workspace, t: &Theme) -> El {
                 controls,
                 t,
             ),
-            row_with("Socket", None, socket, t),
+            row_with("Socket", None, socket, t).child_exit(Transition::none()),
         ],
         t,
     ))
@@ -621,7 +648,7 @@ pub fn editor(ws: &Workspace, t: &Theme) -> El {
             format_copies_size(bytes)
         ),
     };
-    let mut control = row().items_center().gap(8.);
+    let mut control = controls();
     if copies.is_some_and(|(_, _, folder)| folder) {
         control = control.child(
             small_button("settings/show-copies", "Show", Button::Secondary, t).on_press(
@@ -783,10 +810,8 @@ pub fn terminal(ws: &Workspace, t: &Theme) -> El {
     let base = imported.size;
     let size = shared.effective_size(base);
 
-    let mut size_control = row()
-        .items_center()
-        .gap(8.)
-        .child(font_stepper(size, base, t));
+    let mut size_control =
+        controls().child(font_stepper(size, base, t).key("settings/font-stepper"));
     if ws.settings.terminal_font_size.is_some() {
         size_control = size_control.child(
             icon_button(
@@ -833,6 +858,7 @@ pub fn terminal(ws: &Workspace, t: &Theme) -> El {
     };
     let unavailable = (!has_palette).then_some("Imported colors unavailable");
     let colors_control = col()
+        .child_exit(Transition::none())
         .items_end()
         .gap(4.)
         .child(segmented(
@@ -850,9 +876,9 @@ pub fn terminal(ws: &Workspace, t: &Theme) -> El {
                 }
             },
         ))
-        .children(unavailable.map(|reason| value(reason, t)));
+        .children(unavailable.map(|reason| value(reason, t).key("settings/no-imported-colors")));
 
-    let mut config_control = row().items_center().gap(8.);
+    let mut config_control = controls();
     if let Some(path) = imported.path.clone() {
         config_control = config_control.child(
             small_button(

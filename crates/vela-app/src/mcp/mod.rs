@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use rune::{Align, Color, El, Key, Side, TextEdit, TextStyle, Tx, col, el, row, text};
+use rune::{Align, Color, El, Key, Side, TextEdit, TextStyle, Transition, Tx, col, el, row, text};
 use vela_mcp::{
     McpConfig, PolicyDecision, ROLLBACK_DIR_NAME, RollbackStore, config::ConfigSnapshot,
     harness::HarnessId, rollback::RollbackUsage,
@@ -741,9 +741,25 @@ fn content(ws: &Workspace, t: &Theme) -> Option<Content> {
     })
 }
 
+/// Names what [`content`] shows.
+fn content_key(ws: &Workspace) -> &'static str {
+    match (&ws.mcp.confirmation, &ws.mcp.dialog) {
+        (Some(_), _) => "mcp-content/confirmation",
+        (_, Some(View::Harnesses)) => "mcp-content/agents",
+        (_, Some(View::Server(_))) => "mcp-content/server",
+        (_, Some(View::ChoosePreset)) => "mcp-content/preset",
+        (_, Some(View::Profile(_))) => "mcp-content/profile",
+        (_, Some(View::Limits(_))) => "mcp-content/limits",
+        (_, None) => "mcp-content",
+    }
+}
+
 /// The open dialog or confirmation, over the window.
 pub fn view(ws: &Workspace, t: &Theme) -> Option<El> {
     let (title, body, hint, action, enabled) = content(ws, t)?;
+    // A dialog and its confirmation take turns in one panel. The key tells
+    // them apart, so the one that goes takes everything with it at once.
+    let body = body.key(content_key(ws));
     let cancel = button(
         CANCEL,
         if action.is_none() { "Close" } else { "Cancel" },
@@ -765,7 +781,14 @@ pub fn view(ws: &Workspace, t: &Theme) -> Option<El> {
         .justify_between()
         .gap(8.)
         .child(muted(hint, t).shrink())
-        .child(row().items_center().gap(8.).child(cancel).children(action));
+        .child(
+            row()
+                .child_exit(Transition::none())
+                .items_center()
+                .gap(8.)
+                .child(cancel)
+                .children(action),
+        );
     let width = if ws.mcp.confirmation.is_some()
         || matches!(ws.mcp.dialog, Some(View::Limits(_) | View::ChoosePreset))
     {
@@ -867,6 +890,7 @@ fn config_error(ws: &Workspace, t: &Theme) -> Option<El> {
     let message = ws.mcp.config_error.as_deref()?;
     Some(
         row()
+            .key("mcp-config-error")
             .w_full()
             .items_center()
             .justify_between()
@@ -978,6 +1002,7 @@ fn ellipsis(value: impl Into<String>, t: &Theme) -> El {
 /// A 24 px button that can't be used now.
 fn disabled_button(label: &str, t: &Theme) -> El {
     row()
+        .key(format!("unavailable/{label}"))
         .role("button")
         .label(label)
         .description("Unavailable")
@@ -1014,8 +1039,9 @@ fn small_danger(key: impl Into<String>, label: &str, t: &Theme) -> El {
         )
 }
 
+/// A column whose parts come and go. Each needs a key, and goes at once.
 fn stack() -> El {
-    col().min_w(0.).gap(8.)
+    col().child_exit(Transition::none()).min_w(0.).gap(8.)
 }
 
 fn line(t: &Theme) -> El {

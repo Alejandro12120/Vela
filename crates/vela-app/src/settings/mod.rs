@@ -858,6 +858,7 @@ fn content(ws: &Workspace, layout: Layout, t: &Theme) -> El {
     };
     let scroller = col()
         .key(SCROLL)
+        .child_exit(Transition::none())
         .role("tabpanel")
         .label(title)
         .w_full()

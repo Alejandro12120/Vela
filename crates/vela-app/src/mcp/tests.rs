@@ -26,6 +26,12 @@ pub(super) fn settled(dir: &Path, servers: Vec<Server>) -> Runtime<App> {
     rt
 }
 
+/// Nothing is being read.
+#[cfg(unix)]
+pub(crate) fn idle(app: &App) -> bool {
+    !app.ws.mcp.scanning && !app.ws.mcp.loading
+}
+
 /// A private directory with a short path: with MCP on, the broker's socket
 /// goes there and needs both.
 pub(crate) fn private_dir() -> tempfile::TempDir {

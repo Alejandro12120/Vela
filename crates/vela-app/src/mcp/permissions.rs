@@ -1,7 +1,7 @@
 //! A server's MCP access sheet and the profile editor. Both edit a draft and
 //! save it only when it changed and is valid; closing with changes asks first.
 
-use rune::{Color, El, Key, TextEdit, TextStyle, Tx, col, row, text};
+use rune::{Color, El, Key, TextEdit, TextStyle, Transition, Tx, col, row, text};
 use vela_core::Auth;
 use vela_mcp::{
     Decision, McpConfig, PermissionProfile, ServerAvailability, ServerMcpPolicy, config::ExecMode,
@@ -561,7 +561,7 @@ pub(super) fn server_dialog(ws: &Workspace, draft: &ServerDraft, t: &Theme) -> C
     let (Some(server), Some(config)) = (server, ws.mcp.config()) else {
         let mut body = stack().w_full().children(config_error(ws, t));
         if ws.mcp.loading {
-            body = body.child(muted("Loading mcp.toml…", t));
+            body = body.child(muted("Loading mcp.toml…", t).key("mcp/busy"));
         }
         return (title, body, hint_text, Some("Save"), false);
     };
@@ -631,10 +631,13 @@ pub(super) fn server_dialog(ws: &Workspace, draft: &ServerDraft, t: &Theme) -> C
             .as_ref()
             .map_or(&[][..], |profile| &profile.default_allowed_remote_paths);
         if policy.allowed_remote_paths.is_empty() && !inherited.is_empty() {
-            list = list.child(ellipsis(
-                format!("Folders from the profile · {}", inherited.join(" · ")),
-                t,
-            ));
+            list = list.child(
+                ellipsis(
+                    format!("Folders from the profile · {}", inherited.join(" · ")),
+                    t,
+                )
+                .key("inherited"),
+            );
         }
         permissions.push(list);
     }
@@ -648,6 +651,7 @@ pub(super) fn server_dialog(ws: &Workspace, draft: &ServerDraft, t: &Theme) -> C
                 format!("{}@{}:{}", server.user, server.host, server.port),
                 t,
             )
+            .key("mcp-server-endpoint")
             .font(type_::MONO_META),
         )
         .child(availability(policy.availability, &server.auth, t))
@@ -683,7 +687,7 @@ fn server_advanced(
         if inherited.is_empty() {
             list
         } else {
-            list.child(ellipsis(format!("{note} · {}", inherited.join(" · ")), t))
+            list.child(ellipsis(format!("{note} · {}", inherited.join(" · ")), t).key("inherited"))
         }
     };
     let commands = vec![
@@ -778,6 +782,7 @@ fn server_advanced(
         ),
     ];
     let mut body = stack()
+        .key("mcp-server-advanced-settings")
         .w_full()
         .gap(12.)
         .child(permission_group("Commands", None, commands, t))
@@ -912,6 +917,7 @@ fn availability(selected: ServerAvailability, auth: &Auth, t: &Theme) -> El {
         })
         .collect();
     stack()
+        .key("mcp-server-access-group")
         .w_full()
         .gap(4.)
         .child(heading("Access", t))
@@ -933,6 +939,7 @@ pub(super) fn profile_dialog(ws: &Workspace, draft: &ProfileDraft, t: &Theme) ->
         let id = profile.id.clone();
         body = body.child(
             row()
+                .key("mcp-profile-builtin")
                 .w_full()
                 .items_center()
                 .justify_between()
@@ -943,11 +950,12 @@ pub(super) fn profile_dialog(ws: &Workspace, draft: &ProfileDraft, t: &Theme) ->
                 )),
         );
         if !profile.description.is_empty() {
-            body = body.child(muted(profile.description.clone(), t));
+            body = body.child(muted(profile.description.clone(), t).key("mcp-profile-summary"));
         }
     } else {
         let labelled = |label: &str, field: El| {
             stack()
+                .key(format!("mcp-profile-field/{label}"))
                 .w_full()
                 .gap(4.)
                 .child(heading(label, t))
@@ -1022,6 +1030,8 @@ pub(super) fn profile_dialog(ws: &Workspace, draft: &ProfileDraft, t: &Theme) ->
             .map_or(0, |config| profile_usage(config, &profile.id));
         let id = profile.id.clone();
         let mut remove = row()
+            .key("mcp-profile-remove")
+            .child_exit(Transition::none())
             .items_center()
             .gap(8.)
             .child(if count == 0 && !ws.mcp.conflict {
@@ -1273,10 +1283,16 @@ fn rule_list(
             .max_w_full()
             .radius(5.)
     };
-    let mut chips = row().w_full().flex_wrap().gap(4.);
-    for value in inherited {
+    let mut chips = row()
+        .key("chips")
+        .child_exit(Transition::none())
+        .w_full()
+        .flex_wrap()
+        .gap(4.);
+    for (index, value) in inherited.iter().enumerate() {
         chips = chips.child(
             chip()
+                .key(format!("inherited/{index}"))
                 .fill(t.hover)
                 .child(sized(IconName::Lock, 11.).color(t.secondary_text))
                 .child(
@@ -1288,6 +1304,7 @@ fn rule_list(
     }
     for (index, value) in own.iter().enumerate() {
         let mut chip = chip()
+            .key(format!("own/{index}"))
             .border(1., t.control_border)
             .border_layout()
             .fill(t.selection)
@@ -1313,16 +1330,18 @@ fn rule_list(
         chips = chips.child(chip);
     }
     let mut list = stack()
+        .key(format!("{}/rules", rule_field_key(rule)))
         .w_full()
         .px(12.)
         .py(8.)
         .gap(4.)
-        .child(text(label).font(type_::BODY).color(t.text));
+        .child(text(label).key("label").font(type_::BODY).color(t.text));
     // An empty chip row still counts for the gap above the field.
     list = list.child(chips);
     let Some(inputs) = inputs else { return list };
     list.child(
         row()
+            .key("add")
             .w_full()
             .items_center()
             .gap(8.)
@@ -1351,7 +1370,7 @@ fn rule_list(
         inputs
             .error
             .filter(|(field, _)| *field == rule)
-            .map(|(_, error)| muted(error, t).color(t.danger)),
+            .map(|(_, error)| muted(error, t).key("error").color(t.danger)),
     )
 }
 
@@ -1410,6 +1429,7 @@ fn summary_row(category: PermissionCategory, decision: Option<Decision>, t: &The
         PermissionCategory::Sudo => IconName::Shield,
     };
     row()
+        .key(format!("mcp-summary/{}", category.label()))
         .w_full()
         .items_center()
         .gap(8.)
@@ -1433,6 +1453,7 @@ fn summary_row(category: PermissionCategory, decision: Option<Decision>, t: &The
 
 fn permission_group(title: &str, detail: Option<&str>, rows: Vec<El>, t: &Theme) -> El {
     stack()
+        .key(format!("mcp-group/{title}"))
         .w_full()
         .pt(4.)
         .child(

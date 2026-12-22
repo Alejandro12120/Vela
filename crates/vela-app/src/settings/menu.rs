@@ -275,7 +275,8 @@ pub fn view(ws: &Workspace, t: &Theme) -> Option<El> {
     for (index, (label, value)) in menu.entries.iter().enumerate() {
         if *value == Value::OtherEditor {
             panel = panel.child(
-                el().w_full()
+                el().key(format!("{MENU}/separator"))
+                    .w_full()
                     .h(9.)
                     .py(4.)
                     .child(el().w_full().h(1.).fill(t.border)),
@@ -300,5 +301,5 @@ pub fn error(ws: &Workspace, t: &Theme) -> Option<El> {
     ws.settings_page
         .error
         .as_deref()
-        .map(|error| field::error(error, t))
+        .map(|error| field::error(error, t).key("settings/page-error"))
 }

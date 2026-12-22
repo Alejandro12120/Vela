@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use rune::{El, Key, TextEdit, Tx, col, el, row, text};
+use rune::{El, Key, TextEdit, Transition, Tx, col, el, row, text};
 use vela_core::{
     EntryKind, Session,
     permissions::{self, BitState, ChmodOutcome, Draft, GRID, SPECIAL, Scope, Summary},
@@ -454,7 +454,7 @@ fn octal_row(dialog: &PermissionsDialog, server: &str, t: &Theme) -> El {
             dialog.octal_focused = focused;
         }
     });
-    let mut section = col().gap(4.).child(
+    let mut section = col().gap(4.).child_exit(Transition::none()).child(
         row()
             .items_center()
             .gap(12.)
@@ -470,6 +470,7 @@ fn octal_row(dialog: &PermissionsDialog, server: &str, t: &Theme) -> El {
     if dialog.octal_error {
         section = section.child(
             text(INVALID_OCTAL)
+                .key("permissions-octal-error")
                 .font(type_::META)
                 .color(t.danger)
                 .pl(84.),
@@ -500,51 +501,55 @@ fn ownership(dialog: &PermissionsDialog, t: &Theme) -> El {
 
 fn scope_rows(dialog: &PermissionsDialog, server: &str, t: &Theme) -> El {
     let enabled = dialog.running.is_none();
-    col().gap(4.).child(section_heading("Apply to", t)).child(
-        col()
-            .key("permissions-scope-group")
-            .role("radiogroup")
-            .label("Apply to")
-            .children(Scope::ALL.into_iter().enumerate().map(|(index, scope)| {
-                let selected = dialog.scope == scope;
-                let mut item = row()
-                    .key(format!("permissions-scope/{index}"))
-                    .role("radio")
-                    .label(scope.label())
-                    .checked(selected)
-                    .items_center()
-                    .gap(8.)
-                    .h(28.)
-                    .px(8.)
-                    .radius(6.)
-                    .child(radio_dot(selected, t))
-                    .child(
-                        text(scope.label())
-                            .font(type_::BODY)
-                            .color(t.text)
-                            .shrink()
-                            .min_w(0.)
-                            .truncate()
-                            .a11y_hidden(),
-                    );
-                if selected {
-                    item = item.fill(t.selection);
-                }
-                if enabled {
-                    let server = server.to_owned();
-                    item = item.focusable(true).focus_border(t.accent).no_focus_ring();
-                    if !selected {
-                        item = item.hover_fill(t.hover);
+    col()
+        .key("permissions-scope")
+        .gap(4.)
+        .child(section_heading("Apply to", t))
+        .child(
+            col()
+                .key("permissions-scope-group")
+                .role("radiogroup")
+                .label("Apply to")
+                .children(Scope::ALL.into_iter().enumerate().map(|(index, scope)| {
+                    let selected = dialog.scope == scope;
+                    let mut item = row()
+                        .key(format!("permissions-scope/{index}"))
+                        .role("radio")
+                        .label(scope.label())
+                        .checked(selected)
+                        .items_center()
+                        .gap(8.)
+                        .h(28.)
+                        .px(8.)
+                        .radius(6.)
+                        .child(radio_dot(selected, t))
+                        .child(
+                            text(scope.label())
+                                .font(type_::BODY)
+                                .color(t.text)
+                                .shrink()
+                                .min_w(0.)
+                                .truncate()
+                                .a11y_hidden(),
+                        );
+                    if selected {
+                        item = item.fill(t.selection);
                     }
-                    item = item.on_press(move |s: &mut App| {
-                        if let Some(dialog) = dialog_mut(s, &server) {
-                            dialog.set_scope(scope);
+                    if enabled {
+                        let server = server.to_owned();
+                        item = item.focusable(true).focus_border(t.accent).no_focus_ring();
+                        if !selected {
+                            item = item.hover_fill(t.hover);
                         }
-                    });
-                }
-                item
-            })),
-    )
+                        item = item.on_press(move |s: &mut App| {
+                            if let Some(dialog) = dialog_mut(s, &server) {
+                                dialog.set_scope(scope);
+                            }
+                        });
+                    }
+                    item
+                })),
+        )
 }
 
 fn advanced_section(dialog: &PermissionsDialog, server: &str, t: &Theme) -> El {
@@ -584,7 +589,11 @@ fn advanced_section(dialog: &PermissionsDialog, server: &str, t: &Theme) -> El {
                 dialog.advanced = !dialog.advanced;
             }
         });
-    let mut section = col().gap(4.).child(row().child(toggle));
+    let mut section = col()
+        .key("permissions-advanced-section")
+        .gap(4.)
+        .child_exit(Transition::none())
+        .child(row().child(toggle));
     if dialog.advanced {
         section = section
             .children(SPECIAL.into_iter().zip(SPECIAL_COPY).enumerate().map(
@@ -658,6 +667,7 @@ fn footer(dialog: &PermissionsDialog, server: &str, t: &Theme) -> El {
             } else {
                 format!("{} symbolic links will be skipped", dialog.target.symlinks)
             })
+            .key("permissions-symlinks")
             .font(type_::META)
             .color(t.secondary_text)
             .grow(1.)

@@ -307,6 +307,7 @@ fn body(ws: &Workspace, t: &Theme) -> El {
     let heading_zone = reorder.filter(|_| !grouped);
     let mut heading = row()
         .key("sidebar/heading")
+        .child_exit(Transition::none())
         .items_center()
         .justify_between()
         .h(32.);
@@ -317,7 +318,12 @@ fn body(ws: &Workspace, t: &Theme) -> El {
                 .w_full()
                 .h_full(),
         ),
-        None => heading.child(text("Servers").font(type_::BODY_MEDIUM).color(t.text)),
+        None => heading.child(
+            text("Servers")
+                .key("sidebar/title")
+                .font(type_::BODY_MEDIUM)
+                .color(t.text),
+        ),
     };
     if ws.dir.is_some() && heading_zone.is_none() {
         heading = heading.child(
@@ -336,6 +342,7 @@ fn body(ws: &Workspace, t: &Theme) -> El {
     }
     let sidebar = col()
         .key("sidebar/body")
+        .child_exit(Transition::none())
         .w(WIDTH)
         .h_full()
         .min_h(0.)
@@ -352,6 +359,7 @@ fn body(ws: &Workspace, t: &Theme) -> El {
         return sidebar
             .child(
                 col()
+                    .key("sidebar/empty")
                     .items_start()
                     .gap(8.)
                     .py(8.)
@@ -361,7 +369,7 @@ fn body(ws: &Workspace, t: &Theme) -> El {
                             .on_press(|s: &mut App, tx: &mut Tx| s.ws.open_form(None, tx)),
                     ),
             )
-            .child(el().grow(1.))
+            .child(el().key("sidebar/space").grow(1.))
             .child(footer(ws, t));
     }
 
@@ -443,9 +451,11 @@ fn body(ws: &Workspace, t: &Theme) -> El {
 fn footer(ws: &Workspace, t: &Theme) -> El {
     col()
         .key("sidebar/footer")
+        .child_exit(Transition::none())
         .children(update_banner(ws, t))
         .child(
             row()
+                .key("sidebar/buttons")
                 .items_center()
                 .justify_between()
                 .pt(8.)
@@ -495,6 +505,7 @@ fn update_banner(ws: &Workspace, t: &Theme) -> Option<El> {
 fn square(key: &'static str, label: &str) -> El {
     row()
         .key(key)
+        .child_exit(Transition::none())
         .role("button")
         .label(label)
         .size(26., 26.)
@@ -917,7 +928,7 @@ pub fn row_menu(
                 _ => false,
             })
             .children((0..last).map(item))
-            .child(separator(t).mx(4.))
+            .child(separator(t).key(format!("{MENU_KEY}/separator")).mx(4.))
             .child(item(last)),
         3.,
     )

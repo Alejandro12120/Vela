@@ -962,6 +962,7 @@ impl TermPane {
         let ended = self.terminal.as_ref().is_some_and(Terminal::ended) || self.error.is_some();
         let mut column = rune::col()
             .key(format!("{}/column", self.key()))
+            .child_exit(rune::Transition::none())
             .grow(1.)
             .w_full()
             .min_h(0.)
@@ -970,6 +971,7 @@ impl TermPane {
         if let Some(error) = &self.external_launch_error {
             column = column.child(
                 text(error.clone())
+                    .key(format!("{}/launch-error", self.key()))
                     .font(type_::BODY)
                     .color(t.danger)
                     .px(8.)

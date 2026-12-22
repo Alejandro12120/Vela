@@ -4,7 +4,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use rune::{Color, El, KeyEvent, Tx, row, text};
+use rune::{Color, El, KeyEvent, Transition, Tx, row, text};
 use vela_core::{Session, run_script_command, shell_quote, terminal_start_command};
 
 use super::{TermPane, input::Shortcut, surface::RunTarget};
@@ -688,6 +688,7 @@ pub fn strip(server: &str, terminals: &Terminals, t: &Theme) -> Option<El> {
     }
     let mut strip = row()
         .key(STRIP_KEY)
+        .child_exit(Transition::none())
         .w_full()
         .h(STRIP_HEIGHT)
         .min_w(0.)
@@ -731,10 +732,11 @@ pub fn strip(server: &str, terminals: &Terminals, t: &Theme) -> Option<El> {
                 .hover_fill(t.chrome(t.hover))
         };
         if tab.failed() {
-            item = item.child(text("•").font(type_::META).color(t.danger));
+            item = item.child(text("•").key("failed").font(type_::META).color(t.danger));
         }
         item = item.child(
             text(label)
+                .key("label")
                 .font(type_::META)
                 .color(if active { foreground } else { t.secondary_text })
                 .grow(1.)
@@ -755,6 +757,7 @@ pub fn strip(server: &str, terminals: &Terminals, t: &Theme) -> Option<El> {
         strip = strip.child(item.child(close));
     }
     let mut add = row()
+        .key("terminal-tabs-add")
         .h_full()
         .items_center()
         .px(4.)
@@ -770,6 +773,7 @@ pub fn strip(server: &str, terminals: &Terminals, t: &Theme) -> Option<El> {
     );
     strip = strip.child(add).child(
         rune::el()
+            .key("terminal-tabs-space")
             .h_full()
             .grow(1.)
             .border_sides([0., 0., 1., 0.], t.border)

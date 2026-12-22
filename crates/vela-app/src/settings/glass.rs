@@ -121,6 +121,7 @@ pub fn view(ws: &Workspace, t: &Theme) -> El {
             "Reduce Transparency is on in macOS. The window stays opaque.",
             t,
         )
+        .key("settings/reduced-transparency")
     }))
 }
 

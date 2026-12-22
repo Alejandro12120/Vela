@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use rune::{Align, El, Side, Tx, col, row, text};
+use rune::{Align, El, Side, Transition, Tx, col, row, text};
 use vela_core::{
     Session,
     edit::{
@@ -987,11 +987,13 @@ pub fn popover(ws: &Workspace, t: &Theme) -> Option<El> {
         .collect();
     let mut list = col()
         .key("edit-list")
+        .child_exit(Transition::none())
         .max_h(360.)
         .scroll(rune::ScrollSpec::default());
     if rows.is_empty() {
         list = list.child(
             text("No files being edited")
+                .key("edit-none")
                 .font(type_::BODY)
                 .color(t.secondary_text)
                 .padding(12.),
@@ -1099,6 +1101,7 @@ fn edit_row(ws: &Workspace, edit: &Edit, i: usize, t: &Theme) -> El {
         ));
     }
     col()
+        .key(format!("edit-row/{i}"))
         .gap(4.)
         .border_sides([1., 0., 0., 0.], t.border)
         .padding(12.)
@@ -1116,10 +1119,11 @@ fn edit_row(ws: &Workspace, edit: &Edit, i: usize, t: &Theme) -> El {
                 )
                 .child(
                     row()
+                        .child_exit(Transition::none())
                         .items_center()
                         .gap(4.)
-                        .children(glyph.map(|glyph| sized(glyph, 14.).color(color)))
-                        .child(text(state).font(type_::META).color(color)),
+                        .children(glyph.map(|glyph| sized(glyph, 14.).key("icon").color(color)))
+                        .child(text(state).key("label").font(type_::META).color(color)),
                 ),
         )
         .child(
@@ -1135,16 +1139,17 @@ fn edit_row(ws: &Workspace, edit: &Edit, i: usize, t: &Theme) -> El {
 }
 
 fn row_bar() -> El {
-    row().flex_wrap().gap(4.)
+    row().child_exit(Transition::none()).flex_wrap().gap(4.)
 }
 
 /// The strip under the session body: watcher errors, the unuploaded-changes
 /// banner and the latest edit notice.
 pub fn status(ws: &Workspace, id: &str, t: &Theme) -> El {
-    let mut strip = col().key("edit-status");
+    let mut strip = col().key("edit-status").child_exit(Transition::none());
     if let Some(error) = &ws.edits.error {
         strip = strip.child(
             row()
+                .key("edit-error")
                 .items_start()
                 .gap(8.)
                 .px(8.)
@@ -1243,6 +1248,8 @@ pub fn status(ws: &Workspace, id: &str, t: &Theme) -> El {
             glyph_icon
         };
         let mut bar = row()
+            .key("edit-notice")
+            .child_exit(Transition::none())
             .items_center()
             .gap(8.)
             .border_sides([1., 0., 0., 0.], t.border)

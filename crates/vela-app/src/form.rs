@@ -7,7 +7,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rune::{Align, Color, El, FileDialogOptions, Key, Side, TextEdit, Tx, col, row, text};
+use rune::{
+    Align, Color, El, FileDialogOptions, Key, Side, TextEdit, Transition, Tx, col, row, text,
+};
 use vela_core::{
     Auth,
     agent::{AgentError, AgentKey, read_public_key},
@@ -535,11 +537,15 @@ fn form_mut(s: &mut App) -> Option<&mut Form> {
     s.ws.editing()
 }
 
+/// Parts come and go with the authentication, Advanced Options and errors.
+/// Every one has a key, so the rest keep their identity, focus and text, and
+/// what goes leaves at once instead of fading where another part now is.
 pub fn view(form: &Form, t: &Theme) -> El {
-    let mut fields = col().key("form").gap(8.);
+    let mut fields = col().key("form").gap(8.).child_exit(Transition::none());
     fields = fields
         .child(
             row()
+                .key("form/identity")
                 .gap(8.)
                 .items_start()
                 .child(icon_field(form, t))
@@ -547,6 +553,7 @@ pub fn view(form: &Form, t: &Theme) -> El {
         )
         .child(
             row()
+                .key("form/address")
                 .gap(8.)
                 .items_start()
                 .child(field(form, Field::Host, t).grow(1.).shrink())
@@ -559,7 +566,12 @@ pub fn view(form: &Form, t: &Theme) -> El {
     }
     fields = fields.child(advanced_options(form, t));
     if let Some(message) = form.message {
-        fields = fields.child(text(message).font(type_::BODY).color(t.danger));
+        fields = fields.child(
+            text(message)
+                .key("form/message")
+                .font(type_::BODY)
+                .color(t.danger),
+        );
     }
     fields
 }
@@ -614,10 +626,12 @@ fn field(form: &Form, field: Field, t: &Theme) -> El {
         }
     });
     col()
+        .key(format!("form/field-{index}"))
         .gap(4.)
+        .child_exit(Transition::none())
         .child(heading)
         .child(input)
-        .children(error.map(|(_, message)| error_text(message, t)))
+        .children(error.map(|(_, message)| error_text(message, t).key("error")))
 }
 
 /// The icon picker trigger: a 30 px square in the same row as Name, with the
@@ -656,7 +670,11 @@ fn icon_field(form: &Form, t: &Theme) -> El {
             }
             false
         });
-    col().gap(4.).child(label_text("Icon", t)).child(trigger)
+    col()
+        .key("form/icon-field")
+        .gap(4.)
+        .child(label_text("Icon", t))
+        .child(trigger)
 }
 
 fn icon_cell_key(id: &str) -> String {
@@ -780,6 +798,7 @@ fn icon_label(name: IconName, label: &str, t: &Theme) -> El {
 
 fn auth(form: &Form, t: &Theme) -> El {
     col()
+        .key("form/authentication")
         .items_start()
         .gap(8.)
         .child(icon_label(IconName::Lock, "Authentication", t))
@@ -803,38 +822,42 @@ fn auth(form: &Form, t: &Theme) -> El {
 
 fn advanced_options(form: &Form, t: &Theme) -> El {
     let open = form.advanced;
-    let mut block = col().gap(8.).child(
-        row()
-            .key("form/advanced")
-            .role("button")
-            .label("Advanced Options")
-            .checked(open)
-            .focusable(true)
-            .self_start()
-            .h(24.)
-            .gap(4.)
-            .items_center()
-            .radius(4.)
-            .border(1., Color::TRANSPARENT)
-            .button_focus(t)
-            .hover_group()
-            .child(motion::chevron(
-                sized(IconName::ChevronRight, 14.).color(t.secondary_text),
-                open,
-            ))
-            .child(
-                text("Advanced Options")
-                    .font(type_::BODY)
-                    .color(t.secondary_text)
-                    .group_color(t.text)
-                    .a11y_hidden(),
-            )
-            .on_press(|s: &mut App| {
-                if let Some(form) = s.ws.editing() {
-                    form.toggle_advanced();
-                }
-            }),
-    );
+    let mut block = col()
+        .key("form/advanced-options")
+        .gap(8.)
+        .child_exit(Transition::none())
+        .child(
+            row()
+                .key("form/advanced")
+                .role("button")
+                .label("Advanced Options")
+                .checked(open)
+                .focusable(true)
+                .self_start()
+                .h(24.)
+                .gap(4.)
+                .items_center()
+                .radius(4.)
+                .border(1., Color::TRANSPARENT)
+                .button_focus(t)
+                .hover_group()
+                .child(motion::chevron(
+                    sized(IconName::ChevronRight, 14.).color(t.secondary_text),
+                    open,
+                ))
+                .child(
+                    text("Advanced Options")
+                        .font(type_::BODY)
+                        .color(t.secondary_text)
+                        .group_color(t.text)
+                        .a11y_hidden(),
+                )
+                .on_press(|s: &mut App| {
+                    if let Some(form) = s.ws.editing() {
+                        form.toggle_advanced();
+                    }
+                }),
+        );
     if open {
         block = block.child(field(form, Field::RemotePath, t));
         if form.agent {
@@ -848,6 +871,7 @@ fn key_section(form: &Form, t: &Theme) -> El {
     let (word, color) = form.status(t);
     let loading = matches!(form.keys, Keys::Loading(_));
     let header = row()
+        .key("form/agent-header")
         .items_center()
         .justify_between()
         .gap(8.)
@@ -858,8 +882,10 @@ fn key_section(form: &Form, t: &Theme) -> El {
             row()
                 .items_center()
                 .gap(4.)
+                .child_exit(Transition::none())
                 .child(
                     text(form.agent_name())
+                        .key("form/agent-name")
                         .font(type_::META)
                         .color(t.secondary_text),
                 )
@@ -867,9 +893,14 @@ fn key_section(form: &Form, t: &Theme) -> El {
                     motion::spin(sized(IconName::Spinner, 12.).color(t.secondary_text))
                         .key("form/agent-spinner")
                 } else {
-                    status_dot(color, false)
+                    status_dot(color, false).key("form/agent-dot")
                 })
-                .child(text(word).font(type_::META).color(color)),
+                .child(
+                    text(word)
+                        .key("form/agent-status")
+                        .font(type_::META)
+                        .color(color),
+                ),
         )
         .child(
             icon_button(
@@ -890,6 +921,7 @@ fn key_section(form: &Form, t: &Theme) -> El {
     let count = rows.len();
     let list = col()
         .key(KEY_LIST)
+        .child_exit(Transition::none())
         .role("listbox")
         .label("Bitwarden Keys")
         .max_h(170.)
@@ -944,10 +976,14 @@ fn key_section(form: &Form, t: &Theme) -> El {
     };
 
     let mut section = col()
+        .key("form/key-section")
         .gap(4.)
+        .child_exit(Transition::none())
         .child(icon_label(IconName::Key, "Key", t))
         .child(
             col()
+                .key("form/key-box")
+                .child_exit(Transition::none())
                 .radius(8.)
                 .border(1., t.control_border)
                 .fill(t.panel)
@@ -958,7 +994,7 @@ fn key_section(form: &Form, t: &Theme) -> El {
                 .child(last),
         );
     if let Some(message) = form.key_error {
-        section = section.child(error_text(message, t));
+        section = section.child(error_text(message, t).key("form/key-error"));
     }
     section
 }
@@ -989,6 +1025,7 @@ fn key_notice(form: &Form, t: &Theme) -> Option<El> {
     let message = message?;
     Some(
         row()
+            .key("form/key-notice")
             .items_start()
             .gap(8.)
             .px(10.)

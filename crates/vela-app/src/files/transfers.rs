@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use rune::{El, Tx, col, el, row, text};
+use rune::{El, Transition, Tx, col, el, row, text};
 use vela_core::{
     Session,
     transfer::{
@@ -626,7 +626,12 @@ pub fn strip(queue: &Transfers, server: &str, width: f32, t: &Theme) -> El {
     let progress = active.map_or(0., Row::progress);
     let caption = caption(queue, active, progress);
     let shown = !queue.rows.is_empty() || queue.error.is_some() || queue.finder_notice.is_some();
-    let mut strip = col().key("transfer-strip").w_full();
+    // Its parts come and go one above another, so each has a key and goes at
+    // once; the panes take the room it leaves.
+    let mut strip = col()
+        .key("transfer-strip")
+        .child_exit(Transition::none())
+        .w_full();
     if shown {
         strip = strip
             .border_sides([1., 0., 0., 0.], t.border)
@@ -642,6 +647,8 @@ pub fn strip(queue: &Transfers, server: &str, width: f32, t: &Theme) -> El {
         };
         strip = strip.child(
             row()
+                .key("transfer-summary")
+                .child_exit(Transition::none())
                 .h(36.)
                 .items_center()
                 .gap(8.)
@@ -702,14 +709,20 @@ pub fn strip(queue: &Transfers, server: &str, width: f32, t: &Theme) -> El {
     if active.is_some() {
         let track = (width - 16.).max(0.);
         strip = strip.child(
-            el().mx(8.).mb(4.).h(3.).radius(3.).fill(t.selection).child(
-                // The fill springs to each new value, so it never jumps.
-                el().key("transfer-progress")
-                    .h(3.)
-                    .radius(3.)
-                    .fill(t.accent)
-                    .animated_width(track * progress.clamp(0., 1.), motion::spring()),
-            ),
+            el().key("transfer-track")
+                .mx(8.)
+                .mb(4.)
+                .h(3.)
+                .radius(3.)
+                .fill(t.selection)
+                .child(
+                    // The fill springs to each new value, so it never jumps.
+                    el().key("transfer-progress")
+                        .h(3.)
+                        .radius(3.)
+                        .fill(t.accent)
+                        .animated_width(track * progress.clamp(0., 1.), motion::spring()),
+                ),
         );
     }
     if !queue.rows.is_empty() {
@@ -735,6 +748,7 @@ pub fn strip(queue: &Transfers, server: &str, width: f32, t: &Theme) -> El {
     {
         strip = strip.child(
             text(notice.as_str())
+                .key("transfer-notice")
                 .font(type_::META)
                 .color(t.secondary_text)
                 .px(8.)
@@ -748,6 +762,7 @@ pub fn strip(queue: &Transfers, server: &str, width: f32, t: &Theme) -> El {
         // below its top, so a wrapped message keeps both on its first line.
         strip = strip.child(
             row()
+                .key("transfer-error")
                 .items_start()
                 .gap(8.)
                 .px(8.)
@@ -794,6 +809,7 @@ fn history(queue: &Transfers, server: &str, t: &Theme) -> El {
     let clear = server.to_owned();
     let mut list = col()
         .key("transfer-history")
+        .child_exit(Transition::none())
         .w_full()
         .max_h(170.)
         .px(8.)
@@ -803,6 +819,7 @@ fn history(queue: &Transfers, server: &str, t: &Theme) -> El {
         list = list.child(history_heading(row, details == 0, t));
         for (index, detail) in row.details.iter().enumerate() {
             let mut line = text(detail.as_str())
+                .key(format!("transfer-job/{}/{index}", row.id))
                 .font(type_::META)
                 .color(t.secondary_text);
             if index + 1 == details {
@@ -879,10 +896,11 @@ fn history_heading(item: &Row, has_bottom_pad: bool, t: &Theme) -> El {
             )
             .child(
                 row()
+                    .child_exit(Transition::none())
                     .items_center()
                     .gap(4.)
                     .children(status_icon.map(|name| {
-                        let glyph = sized(name, 14.).color(status_color);
+                        let glyph = sized(name, 14.).key("icon").color(status_color);
                         if name == IconName::Spinner {
                             motion::spin(glyph)
                         } else {
@@ -891,6 +909,7 @@ fn history_heading(item: &Row, has_bottom_pad: bool, t: &Theme) -> El {
                     }))
                     .child(
                         text(status_label(item.status, item.errors))
+                            .key("label")
                             .font(type_::BODY)
                             .color(status_color),
                     ),
@@ -934,6 +953,7 @@ pub fn dialog(queue: &Transfers, server: &str, t: &Theme) -> Option<El> {
         };
         let apply = on(server, Transfers::toggle_policy);
         let body = col()
+            .key("transfer-conflict")
             .gap(8.)
             .child(metadata_row("Source", &conflict.source))
             .child(metadata_row("Destination", &conflict.existing))
@@ -976,6 +996,7 @@ pub fn dialog(queue: &Transfers, server: &str, t: &Theme) -> Option<El> {
         ];
         let footer = col()
             .gap(8.)
+            .child_exit(Transition::none())
             .child(
                 row().flex_wrap().justify_end().gap(8.).children(
                     choices
@@ -1034,7 +1055,7 @@ pub fn dialog(queue: &Transfers, server: &str, t: &Theme) -> Option<El> {
     } else {
         format!("Move {items} to the Trash?")
     };
-    let body = col().children(remote.then(|| {
+    let body = col().key("transfer-deletion").children(remote.then(|| {
         text("This action can't be undone.")
             .font(type_::BODY)
             .color(t.danger)

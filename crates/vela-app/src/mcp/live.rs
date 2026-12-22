@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use rune::{Color, Cx, El, Key, Side, TextEdit, TextStyle, Tx, col, el, row, text};
+use rune::{Color, Cx, El, Key, Side, TextEdit, TextStyle, Transition, Tx, col, el, row, text};
 use tokio::sync::{mpsc, oneshot};
 use vela_core::Session;
 use vela_mcp::{ServerIdentity, config::ServerAvailability};
@@ -31,6 +31,7 @@ use crate::{
     App,
     components::{
         button::{self, ButtonStyle, Variant, small_icon_text_button},
+        motion,
         text_input::{self, Edits as _},
     },
     details::{HEADER_BUTTON_CHROME, label_width},
@@ -691,7 +692,11 @@ pub fn agents_button(ws: &Workspace, t: &Theme) -> Option<(El, f32)> {
         variant,
         button::header_label(IconName::Activity, "Agents", variant, t)
             .into_iter()
-            .chain(count.map(|count| pill(count, t.warning, t.warning_bg)))
+            .chain(count.map(|count| {
+                pill(count, t.warning, t.warning_bg)
+                    .key("mcp-pending-count")
+                    .transition(motion::only_in(Transition::opacity()))
+            }))
             .chain((temporary > 0).then(|| temporary_pill(temporary, t))),
         t,
     )
@@ -1215,6 +1220,7 @@ fn activity(ws: &Workspace, state: &State, window: f32, t: &Theme) -> [El; 2] {
         format!("{} connected · {}", agents.len(), agents.join(", "))
     };
     let heading = row()
+        .key("mcp-activity-heading")
         .items_center()
         .gap(8.)
         .px(12.)
@@ -1242,28 +1248,33 @@ fn activity(ws: &Workspace, state: &State, window: f32, t: &Theme) -> [El; 2] {
                 s.ws.close_mcp_denial(tx);
             }),
         );
-    let filters = row().gap(4.).px(12.).py(8.).children(
-        [
-            (Filter::All, "All"),
-            (Filter::Approved, "Approved"),
-            (Filter::Blocked, "Blocked"),
-            (Filter::Rollback, "With Backups"),
-        ]
-        .map(|(filter, label)| {
-            button::small_button(
-                filter_key(filter),
-                label,
-                if filter == ws.mcp_live.filter {
-                    Variant::Selected
-                } else {
-                    Variant::Secondary
-                },
-                t,
-            )
-            .help(format!("{label} Request"))
-            .on_press(move |s: &mut App| s.ws.mcp_live.filter = filter)
-        }),
-    );
+    let filters = row()
+        .key("mcp-activity-filters")
+        .gap(4.)
+        .px(12.)
+        .py(8.)
+        .children(
+            [
+                (Filter::All, "All"),
+                (Filter::Approved, "Approved"),
+                (Filter::Blocked, "Blocked"),
+                (Filter::Rollback, "With Backups"),
+            ]
+            .map(|(filter, label)| {
+                button::small_button(
+                    filter_key(filter),
+                    label,
+                    if filter == ws.mcp_live.filter {
+                        Variant::Selected
+                    } else {
+                        Variant::Secondary
+                    },
+                    t,
+                )
+                .help(format!("{label} Request"))
+                .on_press(move |s: &mut App| s.ws.mcp_live.filter = filter)
+            }),
+        );
     let rows: Vec<_> = state
         .history
         .iter()
@@ -1272,12 +1283,14 @@ fn activity(ws: &Workspace, state: &State, window: f32, t: &Theme) -> [El; 2] {
         .collect();
     let empty = rows.is_empty().then(|| {
         text("No matching activity")
+            .key("mcp-activity-none")
             .font(type_::BODY)
             .color(t.secondary_text)
             .padding(12.)
     });
     let list = col()
         .key("mcp-activity-list")
+        .child_exit(Transition::none())
         .w_full()
         .max_h(340.)
         .border_sides([1., 0., 0., 0.], t.border)
@@ -1300,6 +1313,7 @@ fn activity(ws: &Workspace, state: &State, window: f32, t: &Theme) -> [El; 2] {
         panel(ACTIVITY, (window - 24.).min(620.), t)
             .role("dialog")
             .label("Agent Activity")
+            .child_exit(Transition::none())
             .pin(None, Some(68.), Some(12.), None)
             .child(heading)
             .children(temporary_approvals(ws, state, t))
@@ -1379,6 +1393,7 @@ fn temporary_approvals(ws: &Workspace, state: &State, t: &Theme) -> Option<El> {
             .child(
                 col()
                     .key("mcp-temporary-approvals-list")
+                    .child_exit(Transition::none())
                     .w_full()
                     .max_h(160.)
                     .scroll(rune::ScrollSpec::default())
@@ -1426,7 +1441,7 @@ fn activity_row(activity: &Activity, t: &Theme) -> El {
     }
     let restore = activity.backup_id.is_some().then(|| {
         if restored || activity.restoring {
-            row().w(88.).justify_center().child(
+            row().key("restored").w(88.).justify_center().child(
                 text(if restored { "Restored" } else { "Restoring…" })
                     .font(type_::META)
                     .color(t.secondary_text),
@@ -1445,6 +1460,7 @@ fn activity_row(activity: &Activity, t: &Theme) -> El {
     });
     row()
         .key(activity_key(id))
+        .child_exit(Transition::none())
         .items_center()
         .gap(8.)
         .px(12.)

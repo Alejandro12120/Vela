@@ -3,7 +3,7 @@
 
 use std::{io, time::Instant};
 
-use rune::{El, TextStyle, Tx, col, row, text};
+use rune::{El, TextStyle, Transition, Tx, col, row, text};
 use vela_mcp::harness::{self, HarnessEnv, HarnessId};
 use vela_mcp_host::model::{
     Change, DiffLine, HarnessResults, HarnessScan, PendingChanges, classify_diff_line, harness_row,
@@ -192,6 +192,8 @@ pub(super) fn body(ws: &Workspace, t: &Theme) -> El {
     let busy = mcp.scanning || mcp.applying;
     let mut body = stack().w_full().child(
         row()
+            .key("harness-intro")
+            .child_exit(Transition::none())
             .w_full()
             .items_start()
             .gap(12.)
@@ -218,7 +220,13 @@ pub(super) fn body(ws: &Workspace, t: &Theme) -> El {
             }),
     );
     if let Some(error) = &mcp.scan_error {
-        body = body.child(text(error.clone()).font(type_::BODY).color(t.danger).wrap());
+        body = body.child(
+            text(error.clone())
+                .key("harness-error")
+                .font(type_::BODY)
+                .color(t.danger)
+                .wrap(),
+        );
     }
     let Some(scan) = &mcp.scan else {
         return body;
@@ -226,6 +234,7 @@ pub(super) fn body(ws: &Workspace, t: &Theme) -> El {
     if scan.detected_count() == 0 {
         body = body.child(
             muted("No agents found. Use the manual setup below.", t)
+                .key("harness-none")
                 .w_full()
                 .px(12.)
                 .py(8.)
@@ -241,11 +250,12 @@ pub(super) fn body(ws: &Workspace, t: &Theme) -> El {
         .map(|(index, (id, status))| agent(ws, scan, index, *id, status, t))
         .collect();
     let snippet = harness::snippet(HarnessId::Cursor, &scan.command);
-    body = body.child(group(rows, t)).child(
+    body = body.child(group(rows, t).key("harness-agents")).child(
         ellipsis(
             format!("Executable: {}", scan.command.program().display()),
             t,
         )
+        .key("harness-executable")
         .font(type_::MONO_META),
     );
     if scan.development_program {
@@ -254,15 +264,18 @@ pub(super) fn body(ws: &Workspace, t: &Theme) -> El {
                 "Deleting this development build will disconnect agents that use it.",
                 t,
             )
+            .key("harness-development")
             .color(t.warning),
         );
     }
     body.child(
         stack()
+            .key("harness-manual")
             .w_full()
             .gap(4.)
             .child(
                 row()
+                    .child_exit(Transition::none())
                     .w_full()
                     .items_center()
                     .justify_between()
@@ -287,28 +300,36 @@ fn agent(
     let agent = harness_row(status);
     let pending = mcp.pending.get(id);
     let (label, tone) = pending.map_or((agent.label, agent.tone), Change::pending);
-    let mut info = col().min_w(0.).grow(1.).shrink().child(
-        row()
-            .flex_wrap()
-            .items_center()
-            .gap(4.)
-            .child(heading(id.display_name(), t))
-            .child(badge(label, tone, t)),
-    );
+    let mut info = col()
+        .child_exit(Transition::none())
+        .min_w(0.)
+        .grow(1.)
+        .shrink()
+        .child(
+            row()
+                .key("name")
+                .flex_wrap()
+                .items_center()
+                .gap(4.)
+                .child(heading(id.display_name(), t))
+                .child(badge(label, tone, t)),
+        );
     if pending.is_some() {
-        info = info.child(muted(agent.label, t));
+        info = info.child(muted(agent.label, t).key("status"));
     }
     info = info
         .children(agent.path.map(|path| {
-            ellipsis(format!("{} · stdio", scan.display_path(path)), t).font(type_::MONO_META)
+            ellipsis(format!("{} · stdio", scan.display_path(path)), t)
+                .key("path")
+                .font(type_::MONO_META)
         }))
-        .children(agent.detail.map(|detail| ellipsis(detail, t)))
-        .children(
-            mcp.results
-                .get(&id)
-                .map(|(result, tone)| ellipsis(result.clone(), t).color(tone_color(*tone, t))),
-        );
-    let mut actions = row().items_center().gap(4.);
+        .children(agent.detail.map(|detail| ellipsis(detail, t).key("detail")))
+        .children(mcp.results.get(&id).map(|(result, tone)| {
+            ellipsis(result.clone(), t)
+                .key("result")
+                .color(tone_color(*tone, t))
+        }));
+    let mut actions = row().child_exit(Transition::none()).items_center().gap(4.);
     if let Some(action) = agent.action {
         let label = if pending.is_some() {
             "Unmark"
@@ -332,14 +353,20 @@ fn agent(
                 .on_press(move |s: &mut App, _: &mut Tx| s.ws.preview_harness_change(id))
         });
     }
-    let mut element = stack().w_full().px(12.).py(8.).child(
-        row()
-            .w_full()
-            .items_center()
-            .gap(8.)
-            .child(info)
-            .child(actions),
-    );
+    let mut element = stack()
+        .key(format!("harness/{index}"))
+        .w_full()
+        .px(12.)
+        .py(8.)
+        .child(
+            row()
+                .key("summary")
+                .w_full()
+                .items_center()
+                .gap(8.)
+                .child(info)
+                .child(actions),
+        );
     if let Some(snippet) = agent.snippet {
         let expanded = mcp.manual_preview == Some(id);
         let label = if expanded {
@@ -349,6 +376,8 @@ fn agent(
         };
         element = element.child(
             row()
+                .key("configuration")
+                .child_exit(Transition::none())
                 .w_full()
                 .justify_end()
                 .gap(4.)
@@ -382,6 +411,7 @@ fn agent(
     {
         element = element.child(
             stack()
+                .key("changes")
                 .w_full()
                 .gap(4.)
                 .child(muted(change.summary(&scan.display_path(path)), t))
@@ -408,8 +438,10 @@ fn copy_button(ws: &Workspace, key: usize, label: &str, snippet: String, t: &The
 /// Monospace lines that don't wrap and scroll both ways. `diff` colours a
 /// unified diff and shows its scroll position.
 fn code_box(key: impl Into<String>, code: &str, diff: Option<[f32; 3]>, t: &Theme) -> El {
+    let key = key.into();
+    let frame = format!("{key}/frame");
     let mut lines = col()
-        .key(key.into())
+        .key(key)
         .w_full()
         .shrink()
         .min_h(0.)
@@ -437,6 +469,7 @@ fn code_box(key: impl Into<String>, code: &str, diff: Option<[f32; 3]>, t: &Them
         text(line.to_owned()).font(font).color(color)
     }));
     col()
+        .key(frame)
         .w_full()
         .max_h(if diff.is_some() { 152. } else { 190. })
         .radius(6.)

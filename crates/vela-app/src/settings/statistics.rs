@@ -253,47 +253,73 @@ pub fn view(ws: &Workspace, t: &Theme) -> El {
         t,
     );
 
-    let mut rows = vec![header_row(t)];
+    let mut rows = vec![header_row(t).key("settings/usage/header")];
     match reading {
         Some(reading) => {
             let snapshot = &reading.snapshot;
-            rows.push(usage_row("Vela", None, snapshot.app, cpu_ready, false, t));
+            rows.push(
+                usage_row("Vela", None, snapshot.app, cpu_ready, false, t)
+                    .key("settings/usage/vela"),
+            );
             let count = snapshot.ssh_processes();
-            rows.push(usage_row(
-                "SSH Processes",
-                Some(if count == 0 {
-                    "None running".into()
-                } else {
-                    processes_label(count)
-                }),
-                snapshot.ssh_usage(),
-                cpu_ready,
-                false,
-                t,
-            ));
-            for row in reading.servers.iter().chain(&reading.other) {
-                rows.push(usage_row(
-                    &row.name,
-                    Some(processes_label(row.processes)),
-                    row.usage,
+            rows.push(
+                usage_row(
+                    "SSH Processes",
+                    Some(if count == 0 {
+                        "None running".into()
+                    } else {
+                        processes_label(count)
+                    }),
+                    snapshot.ssh_usage(),
                     cpu_ready,
-                    true,
+                    false,
                     t,
-                ));
+                )
+                .key("settings/usage/ssh"),
+            );
+            for (index, row) in reading.servers.iter().chain(&reading.other).enumerate() {
+                rows.push(
+                    usage_row(
+                        &row.name,
+                        Some(processes_label(row.processes)),
+                        row.usage,
+                        cpu_ready,
+                        true,
+                        t,
+                    )
+                    .key(format!("settings/usage/{index}")),
+                );
             }
         }
-        None => rows.push(el().px(14.).py(11.).child(note("Measuring…", t))),
+        None => rows.push(
+            el().px(14.)
+                .py(11.)
+                .child(note("Measuring…", t))
+                .key("settings/measuring"),
+        ),
     }
 
     section()
-        .child(row().w_full().gap(12.).child(cpu_tile).child(memory_tile))
-        .child(el().pt(12.).child(subtitle("Breakdown", t)))
-        .child(group(rows, t))
+        .child(
+            row()
+                .key("settings/usage-tiles")
+                .w_full()
+                .gap(12.)
+                .child(cpu_tile)
+                .child(memory_tile),
+        )
+        .child(
+            el().key("settings/usage-heading")
+                .pt(12.)
+                .child(subtitle("Breakdown", t)),
+        )
+        .child(group(rows, t).key("settings/usage"))
         .children(
             statistics
                 .and_then(|statistics| statistics.error.as_ref())
                 .map(|error| {
                     text(format!("Couldn't read the process table: {error}"))
+                        .key("settings/usage-error")
                         .font(type_::META)
                         .color(t.danger)
                         .wrap()
@@ -301,6 +327,7 @@ pub fn view(ws: &Workspace, t: &Theme) -> El {
         )
         .child(
             col()
+                .key("settings/usage-notes")
                 .w_full()
                 .gap(4.)
                 .child(note(

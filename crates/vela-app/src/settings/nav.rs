@@ -1,7 +1,7 @@
 //! The Settings sections, the nav column with its search and the panel's
 //! measurements.
 
-use rune::{Color, El, Key, Tx, col, el, row, text};
+use rune::{Color, El, Key, Transition, Tx, col, el, row, text};
 
 use super::{KEY, field, focused_field};
 use crate::{
@@ -342,27 +342,40 @@ pub fn view(ws: &Workspace, layout: Layout, t: &Theme) -> El {
         .key("settings/nav")
         .role("tablist")
         .label("Settings sections")
+        .child_exit(Transition::none())
         .orientation(rune::Orientation::Vertical)
         .w_full()
         .grow(1.)
         .shrink()
         .min_h(0.)
         .scroll(rune::ScrollSpec::default());
-    for group in [NavGroup::Top, NavGroup::Connections, NavGroup::Agents] {
+    // The search hides sections and whole groups. What stays keeps its key, and
+    // so its focus; what goes leaves at once, so it never fades over the rest.
+    for (key, group) in [
+        ("settings/nav/top", NavGroup::Top),
+        ("settings/nav/connections", NavGroup::Connections),
+        ("settings/nav/agents", NavGroup::Agents),
+    ] {
         let items = items(group);
         if items.is_empty() {
             continue;
         }
         list = list.child(
             col()
+                .key(key)
+                .child_exit(Transition::none())
                 .w_full()
                 .gap(2.)
                 .children(group.header().map(|header| {
-                    el().px(8.).pt(12.).pb(4.).child(
-                        text(header)
-                            .font(type_::META_MEDIUM)
-                            .color(t.secondary_text),
-                    )
+                    el().key(format!("{key}/header"))
+                        .px(8.)
+                        .pt(12.)
+                        .pb(4.)
+                        .child(
+                            text(header)
+                                .font(type_::META_MEDIUM)
+                                .color(t.secondary_text),
+                        )
                 }))
                 .children(items),
         );
@@ -375,11 +388,13 @@ pub fn view(ws: &Workspace, layout: Layout, t: &Theme) -> El {
                 .child(field::note("No matching settings", t)),
         );
     }
-    list = list.child(el().grow(1.).min_h(8.));
+    list = list.child(el().key("settings/nav/space").grow(1.).min_h(8.));
     let footer = items(NavGroup::Footer);
     if !footer.is_empty() {
         list = list.child(
             col()
+                .key("settings/nav/footer")
+                .child_exit(Transition::none())
                 .w_full()
                 .gap(2.)
                 .pt(8.)

@@ -1,7 +1,7 @@
 //! Settings → MCP: the global switch, agents, behaviour and privacy, the
 //! permission profiles with the rule tester, and rollback storage.
 
-use rune::{El, TextEdit, Tx, col, el, row, text};
+use rune::{El, TextEdit, Transition, Tx, col, el, row, text};
 use vela_mcp::{
     EvalContext, McpConfig, PolicyEngine, ROLLBACK_DIR_NAME, RollbackStore,
     config::{HeadlessAskBehavior, RollbackConfig},
@@ -252,9 +252,9 @@ pub fn page(ws: &Workspace, t: &Theme) -> El {
     );
     let mut panel = section().children(config_error(ws, t));
     let Some(config) = ws.mcp.config() else {
-        panel = panel.child(group(vec![connect], t));
+        panel = panel.child(group(vec![connect], t).key("mcp/server"));
         return if ws.mcp.loading {
-            panel.child(muted("Loading mcp.toml…", t))
+            panel.child(muted("Loading mcp.toml…", t).key("mcp/busy"))
         } else {
             panel
         };
@@ -361,31 +361,35 @@ pub fn page(ws: &Workspace, t: &Theme) -> El {
             element.opacity(0.88)
         }
     };
-    panel = panel.child(group(vec![top, connect], t));
+    panel = panel.child(group(vec![top, connect], t).key("mcp/server"));
     if busy {
-        panel = panel.child(muted(
-            if ws.mcp.conflict {
-                "Reload the configuration to make changes."
-            } else if ws.mcp.loading {
-                "Loading mcp.toml…"
-            } else if ws.mcp.saving {
-                "Saving changes…"
-            } else {
-                "An MCP operation is in progress."
-            },
-            t,
-        ));
+        panel = panel.child(
+            muted(
+                if ws.mcp.conflict {
+                    "Reload the configuration to make changes."
+                } else if ws.mcp.loading {
+                    "Loading mcp.toml…"
+                } else if ws.mcp.saving {
+                    "Saving changes…"
+                } else {
+                    "An MCP operation is in progress."
+                },
+                t,
+            )
+            .key("mcp/busy"),
+        );
     }
     panel
         .child(dimmed(
             stack()
+                .key("mcp/behavior")
                 .w_full()
                 .pt(12.)
                 .child(subtitle("Behavior & Privacy", t))
                 .child(group(details, t)),
         ))
-        .child(dimmed(profiles(ws, config, t)))
-        .child(dimmed(storage(ws, config, t)))
+        .child(dimmed(profiles(ws, config, t).key("mcp/profiles")))
+        .child(dimmed(storage(ws, config, t).key("mcp/storage")))
 }
 
 fn profiles(ws: &Workspace, config: &McpConfig, t: &Theme) -> El {
@@ -399,6 +403,7 @@ fn profiles(ws: &Workspace, config: &McpConfig, t: &Theme) -> El {
         let id = profile.id.clone();
         rows.push(
             row()
+                .key(format!("{}/row", edit_profile_key(&id)))
                 .w_full()
                 .px(14.)
                 .py(8.)
@@ -450,10 +455,14 @@ fn profiles(ws: &Workspace, config: &McpConfig, t: &Theme) -> El {
         );
     }
     let expanded = ws.mcp.simulator_expanded;
-    let mut tester = col().w_full().child(
-        disclosure(TEST_RULE, "Test a Rule", None, expanded, t)
-            .on_press(|s: &mut App| s.ws.toggle_simulator()),
-    );
+    let mut tester = col()
+        .key("mcp/tester")
+        .child_exit(Transition::none())
+        .w_full()
+        .child(
+            disclosure(TEST_RULE, "Test a Rule", None, expanded, t)
+                .on_press(|s: &mut App| s.ws.toggle_simulator()),
+        );
     if expanded {
         tester = tester.child(simulator(ws, t));
     }
@@ -483,6 +492,7 @@ fn simulator(ws: &Workspace, t: &Theme) -> El {
         .find(|(id, _)| *id == selected)
         .map_or("Choose a Profile or Server", |(_, label)| label.as_str());
     let tester = stack()
+        .key("mcp/simulator")
         .w_full()
         .px(14.)
         .py(8.)
@@ -511,28 +521,35 @@ fn simulator(ws: &Workspace, t: &Theme) -> El {
                 .child(small(SIMULATE, "Test", t).on_press(|s: &mut App| s.ws.run_simulation())),
         );
     match &ws.mcp.simulation {
-        Some(Ok(decision)) => tester.child(muted(decision.reason.clone(), t)).child(
-            row()
-                .w_full()
-                .gap(8.)
-                .items_center()
-                .child(
-                    row()
-                        .flex_wrap()
-                        .grow(1.)
-                        .shrink()
-                        .min_w(0.)
-                        .gaps(0., 4.)
-                        .child(muted("Matched rule:", t))
-                        .child(technical(decision.matched_rule.clone(), t)),
-                )
-                .child(badge(
-                    decision_label(decision.outcome),
-                    simulation_tone(decision),
-                    t,
-                )),
+        Some(Ok(decision)) => tester
+            .child(muted(decision.reason.clone(), t).key("mcp/simulator-reason"))
+            .child(
+                row()
+                    .key("mcp/simulator-rule")
+                    .w_full()
+                    .gap(8.)
+                    .items_center()
+                    .child(
+                        row()
+                            .flex_wrap()
+                            .grow(1.)
+                            .shrink()
+                            .min_w(0.)
+                            .gaps(0., 4.)
+                            .child(muted("Matched rule:", t))
+                            .child(technical(decision.matched_rule.clone(), t)),
+                    )
+                    .child(badge(
+                        decision_label(decision.outcome),
+                        simulation_tone(decision),
+                        t,
+                    )),
+            ),
+        Some(Err(error)) => tester.child(
+            muted(error.clone(), t)
+                .key("mcp/simulator-error")
+                .color(t.danger),
         ),
-        Some(Err(error)) => tester.child(muted(error.clone(), t).color(t.danger)),
         None => tester,
     }
 }
@@ -554,16 +571,20 @@ fn storage(ws: &Workspace, config: &McpConfig, t: &Theme) -> El {
     } else {
         "Rollback off".into()
     };
-    let mut storage = col().w_full().child(
-        disclosure(
-            STORAGE,
-            "Advanced & Storage",
-            (!expanded).then_some(summary),
-            expanded,
-            t,
-        )
-        .on_press(|s: &mut App| s.ws.mcp.advanced_expanded = !s.ws.mcp.advanced_expanded),
-    );
+    let mut storage = col()
+        .key("mcp/storage-rows")
+        .child_exit(Transition::none())
+        .w_full()
+        .child(
+            disclosure(
+                STORAGE,
+                "Advanced & Storage",
+                (!expanded).then_some(summary),
+                expanded,
+                t,
+            )
+            .on_press(|s: &mut App| s.ws.mcp.advanced_expanded = !s.ws.mcp.advanced_expanded),
+        );
     if expanded {
         let detail = match &ws.mcp.usage {
             Some(Ok(stored)) if stored.count == 1 => format!("1 backup · {usage}"),
@@ -573,11 +594,12 @@ fn storage(ws: &Workspace, config: &McpConfig, t: &Theme) -> El {
         let socket = vela_mcp::ipc::socket_path(None)
             .map_or_else(|error| error.to_string(), |path| path.display().to_string());
         storage = storage
-            .child(line(t))
-            .child(rollback(ws, limits.enabled, &detail, t))
-            .child(line(t))
+            .child(line(t).key("line/1"))
+            .child(rollback(ws, limits.enabled, &detail, t).key("mcp/rollback"))
+            .child(line(t).key("line/2"))
             .child(
                 stack()
+                    .key("mcp/socket")
                     .w_full()
                     .gap(4.)
                     .px(14.)
@@ -614,6 +636,7 @@ fn rollback(ws: &Workspace, enabled: bool, usage: &str, t: &Theme) -> El {
         });
     }
     col()
+        .child_exit(Transition::none())
         .w_full()
         .child(row_with("Rollback Backups", Some(usage), toggle, t))
         .child(
@@ -640,7 +663,13 @@ fn rollback(ws: &Workspace, enabled: bool, usage: &str, t: &Theme) -> El {
                 .usage
                 .as_ref()
                 .and_then(|usage| usage.as_ref().err())
-                .map(|error| muted(error.clone(), t).color(t.danger).px(14.).pb(8.)),
+                .map(|error| {
+                    muted(error.clone(), t)
+                        .key("mcp/usage-error")
+                        .color(t.danger)
+                        .px(14.)
+                        .pb(8.)
+                }),
         )
 }
 
@@ -649,22 +678,27 @@ pub(super) fn limits_dialog(ws: &Workspace, fields: &[TextEdit; 3], t: &Theme) -
     let mut body = stack().w_full();
     for (index, (field, (label, placeholder))) in fields.iter().zip(LIMIT_LABELS).enumerate() {
         body = body.child(
-            stack().w_full().gap(4.).child(heading(label, t)).child(
-                input(
-                    ws,
-                    limit_key(index),
-                    label,
-                    field,
-                    placeholder,
-                    false,
-                    t,
-                    move |s| match &mut s.ws.mcp.dialog {
-                        Some(View::Limits(fields)) => Some(&mut fields[index]),
-                        _ => None,
-                    },
-                )
-                .on_submit(|s: &mut App, tx: &mut Tx| s.ws.confirm_mcp(tx)),
-            ),
+            stack()
+                .key(format!("{}/field", limit_key(index)))
+                .w_full()
+                .gap(4.)
+                .child(heading(label, t))
+                .child(
+                    input(
+                        ws,
+                        limit_key(index),
+                        label,
+                        field,
+                        placeholder,
+                        false,
+                        t,
+                        move |s| match &mut s.ws.mcp.dialog {
+                            Some(View::Limits(fields)) => Some(&mut fields[index]),
+                            _ => None,
+                        },
+                    )
+                    .on_submit(|s: &mut App, tx: &mut Tx| s.ws.confirm_mcp(tx)),
+                ),
         );
     }
     if !valid {
@@ -673,6 +707,7 @@ pub(super) fn limits_dialog(ws: &Workspace, fields: &[TextEdit; 3], t: &Theme) -
                 "Enter positive whole numbers. The per-file limit must fit within the total limit.",
                 t,
             )
+            .key("mcp/limits-error")
             .color(t.danger),
         );
     }

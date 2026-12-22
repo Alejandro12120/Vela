@@ -3,7 +3,7 @@
 
 use std::{collections::HashMap, ffi::OsStr, path::Path};
 
-use rune::{El, Key, TextEdit, Tx, col, el, row, text};
+use rune::{El, Key, TextEdit, Transition, Tx, col, el, row, text};
 use vela_core::appearance::{
     Colors, TerminalColors, ThemeDef, VELA_LIGHT, contrast, export_theme, hex, new_theme_id,
     parse_hex,
@@ -459,6 +459,7 @@ pub fn view(ws: &Workspace, panel_width: f32, t: &Theme) -> Option<El> {
     let editor = ws.settings_page.editor.as_ref()?;
     let valid = ws.draft_is_valid();
     let header = row()
+        .key("settings/editor/header")
         .w_full()
         .items_center()
         .justify_between()
@@ -494,7 +495,7 @@ pub fn view(ws: &Workspace, panel_width: f32, t: &Theme) -> Option<El> {
         .as_ref()
         .or(ws.settings_page.theme_error.as_ref())
         .map(|error| {
-            el().w_full().px(12.).child(
+            el().key("settings/editor/error").w_full().px(12.).child(
                 text(error.as_str())
                     .font(type_::META)
                     .color(t.danger)
@@ -504,6 +505,7 @@ pub fn view(ws: &Workspace, panel_width: f32, t: &Theme) -> Option<El> {
     Some(
         col()
             .key(EDITOR)
+            .child_exit(Transition::none())
             .role("dialog")
             .label(editor.title())
             .pin(None, Some(INSET), Some(INSET), Some(INSET))
@@ -551,6 +553,7 @@ fn footer(editor: &ThemeEditor, valid: bool, t: &Theme) -> El {
         save = save.on_press(|s: &mut App, _: &mut Tx| s.ws.save_theme_draft());
     }
     row()
+        .key("settings/editor/footer")
         .w_full()
         .items_center()
         .justify_between()
@@ -573,6 +576,7 @@ fn footer(editor: &ThemeEditor, valid: bool, t: &Theme) -> El {
 
 fn editor_row(label: &str, control: El, t: &Theme) -> El {
     row()
+        .key(format!("settings/editor/row/{label}"))
         .w_full()
         .items_center()
         .gap(8.)
@@ -643,6 +647,7 @@ fn body(ws: &Workspace, editor: &ThemeEditor, t: &Theme) -> El {
             .map(|editor| &mut editor.filter)
     });
     let filters = row()
+        .key("settings/editor/filters")
         .w_full()
         .items_center()
         .justify_between()
@@ -675,6 +680,9 @@ fn body(ws: &Workspace, editor: &ThemeEditor, t: &Theme) -> El {
         );
     col()
         .key(SCROLL)
+        // The name's error, the filter and Advanced bring and take rows. Each
+        // has a key and goes at once, so none fades over the row in its place.
+        .child_exit(Transition::none())
         .w_full()
         .grow(1.)
         .shrink()
@@ -683,10 +691,16 @@ fn body(ws: &Workspace, editor: &ThemeEditor, t: &Theme) -> El {
         .padding(12.)
         .scroll(rune::ScrollSpec::default())
         .child(editor_row("Name", name, t))
-        .children(name_error.map(|message| text(message).font(type_::META).color(t.danger)))
+        .children(name_error.map(|message| {
+            text(message)
+                .key("settings/editor/name-error")
+                .font(type_::META)
+                .color(t.danger)
+        }))
         .child(editor_row("Appearance", variants, t))
         .child(
-            el().pt(8.)
+            el().key("settings/editor/colors")
+                .pt(8.)
                 .child(text("Colors").font(type_::BODY_MEDIUM).color(t.text)),
         )
         .child(filters)
@@ -713,13 +727,16 @@ fn color_list(ws: &Workspace, editor: &ThemeEditor, t: &Theme) -> Vec<El> {
         }
         if editor.advanced && token.group() != group {
             group = token.group();
-            let mut heading = el()
-                .pt(16.)
-                .child(text(group).font(type_::META_MEDIUM).color(t.secondary_text));
-            if token.terminal() {
-                heading = heading.key(TERMINAL_GROUP);
-            }
-            list.push(heading);
+            let key = if token.terminal() {
+                TERMINAL_GROUP.to_owned()
+            } else {
+                format!("settings/editor/group/{group}")
+            };
+            list.push(
+                el().key(key)
+                    .pt(16.)
+                    .child(text(group).font(type_::META_MEDIUM).color(t.secondary_text)),
+            );
             if token.terminal() {
                 list.push(terminal_actions(file, t));
             }
@@ -742,6 +759,8 @@ fn terminal_actions(file: Option<&OsStr>, t: &Theme) -> El {
         import = import.on_press(|s: &mut App, _: &mut Tx| s.ws.apply_config_colors(true));
     }
     row()
+        .key("settings/editor/terminal-actions")
+        .child_exit(Transition::none())
         .w_full()
         .flex_wrap()
         .gap(4.)
@@ -758,6 +777,7 @@ fn terminal_actions(file: Option<&OsStr>, t: &Theme) -> El {
         .child(import)
         .children(file.is_none().then(|| {
             text("Imported colors unavailable")
+                .key("settings/editor/no-import")
                 .font(type_::META)
                 .color(t.secondary_text)
         }))
@@ -795,6 +815,7 @@ fn color_row(
     let shown = own.unwrap_or_else(|| fallback_color(token, defaults));
     let mut swatch = el()
         .key(swatch_key(token))
+        .child_exit(Transition::none())
         .role("button")
         .label(token.label())
         .focusable(true)
@@ -814,8 +835,13 @@ fn color_row(
         .on_press(move |s: &mut App, _: &mut Tx| s.ws.open_color_picker(token));
     if shown & 255 != 255 {
         swatch = swatch
-            .child(color_picker::checkerboard(18., 18., t.secondary_text))
-            .child(el().absolute(0., 0.).size(18., 18.).fill(color(shown)));
+            .child(color_picker::checkerboard(18., 18., t.secondary_text).key("checkerboard"))
+            .child(
+                el().key("shade")
+                    .absolute(0., 0.)
+                    .size(18., 18.)
+                    .fill(color(shown)),
+            );
     } else {
         swatch = swatch.fill(color(shown));
     }
@@ -836,18 +862,21 @@ fn color_row(
     .on_input_change(move |s: &mut App, _: &mut Tx| s.ws.edit_hex(token, false));
     let warning = contrast_warning(token, editor.colors(), defaults).map(|warning| {
         row()
+            .key("contrast")
             .items_center()
             .gap(4.)
             .child(sized(IconName::Warning, 12.).color(t.warning))
             .child(text(warning).font(type_::META).color(t.warning))
     });
     row()
+        .key(format!("{}/row", swatch_key(token)))
         .w_full()
         .items_center()
         .justify_between()
         .gap(8.)
         .child(
             row()
+                .child_exit(Transition::none())
                 .shrink()
                 .min_w(0.)
                 .items_center()

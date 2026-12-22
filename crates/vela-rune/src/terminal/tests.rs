@@ -87,7 +87,6 @@ fn fixture() -> Option<(Fixture, Sink)> {
                 security: Security::of(&session),
                 session,
                 view: SessionView::Files,
-                path: "/".into(),
                 terminals: Default::default(),
                 files,
             },

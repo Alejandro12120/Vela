@@ -47,7 +47,6 @@ pub enum Connection {
         session: Session,
         security: Security,
         view: SessionView,
-        path: PathBuf,
         terminals: Terminals,
         files: Box<crate::files::Files>,
     },
@@ -161,7 +160,10 @@ pub struct Environment {
     pub dark: bool,
     pub reduced_transparency: bool,
     pub width: f32,
+    /// The window's height below the title bar the view draws.
     pub height: f32,
+    /// That title bar's height, on macOS.
+    pub titlebar: f32,
 }
 
 pub struct Workspace {
@@ -192,16 +194,16 @@ pub struct Workspace {
     /// The window as the last frame saw it, for actions outside the view.
     pub environment: std::cell::Cell<Environment>,
     update_checks: u64,
-    /// Set while Vela shuts down to restart into an update.
+    /// Set once Vela starts to quit, or to restart into an update.
     pub quitting: bool,
+    /// What is left to close off the UI thread while Vela quits.
+    shutdown: Option<Shutdown>,
     connect_attempts: u64,
     key_requests: u64,
     pub inbox: Inbox<Event>,
     /// What every terminal shares: imported configuration, font size, copy
     /// on select, palette source and the external terminals.
     pub terminals_shared: terminal::Shared,
-    /// Text edits with no form to land in, for keystrokes during a close.
-    scratch: TextEdit,
     /// The Files split, column widths and sorting every connection shares.
     pub files_layout: crate::files::layout::FileLayout,
     pub files_saved: u64,
@@ -215,8 +217,31 @@ pub struct Workspace {
     pub edits: crate::files::edits::Edits,
     pub mcp: crate::mcp::McpView,
     pub mcp_live: crate::mcp::live::Live,
+    /// Where the double click being handled fell in a text field.
+    pub double_click: Option<usize>,
     /// The window has the system's focus.
     pub window_active: bool,
+}
+
+/// What outlives the workspace's own state while Vela quits: the agents'
+/// broker, the terminals and the `ssh` processes of every connection.
+pub struct Shutdown {
+    mcp: std::sync::mpsc::Receiver<()>,
+    terminals: Vec<std::thread::JoinHandle<()>>,
+    client: Option<Client>,
+}
+
+impl Shutdown {
+    /// Blocks until everything has closed. Off the UI thread.
+    pub fn wait(self) {
+        let _ = self.mcp.recv();
+        for terminal in self.terminals {
+            let _ = terminal.join();
+        }
+        if let Some(client) = self.client {
+            block_on(client.shutdown());
+        }
+    }
 }
 
 /// The socket used when a server does not set its own: the global setting
@@ -298,7 +323,7 @@ pub(crate) fn exit_status_one() -> std::process::ExitStatus {
     }
 }
 
-fn fake_release() -> ReleaseInfo {
+pub(crate) fn fake_release() -> ReleaseInfo {
     ReleaseInfo {
         version: "0.2.0".into(),
         is_prerelease: false,
@@ -351,6 +376,7 @@ impl Workspace {
             environment: Default::default(),
             update_checks: 0,
             quitting: false,
+            shutdown: None,
             connect_attempts: 0,
             key_requests: 0,
             inbox,
@@ -365,14 +391,15 @@ impl Workspace {
             finder: Default::default(),
             edits,
             terminals_shared,
-            scratch: TextEdit::default(),
             mcp: Default::default(),
             mcp_live: Default::default(),
+            double_click: None,
             window_active: true,
         }
     }
 
     /// A workspace with servers already loaded, for tests.
+    #[cfg(test)]
     pub fn with_servers(dir: PathBuf, servers: Vec<Server>) -> Self {
         let mut ws = Self::new(None, Settings::default());
         ws.loading = false;
@@ -616,6 +643,7 @@ impl Workspace {
         self.servers = servers;
         self.agent_socket =
             agent.map_or_else(String::new, |path| path.to_string_lossy().into_owned());
+        self.migrate_default_socket();
         self.apply_dev_hooks(tx);
     }
 
@@ -695,7 +723,8 @@ impl Workspace {
         {
             self.select(&id);
             if let Some((x, y)) = sidebar::row_centre(&self.servers, &id) {
-                self.open_row_menu(&id, x, y, tx);
+                let titlebar = self.environment.get().titlebar;
+                self.open_row_menu(&id, x, y + titlebar, tx);
             }
         }
         if let Some((name, dy)) = dev::drag()
@@ -909,12 +938,11 @@ impl Workspace {
                     .iter()
                     .find(|server| server.id == id)
                     .map_or_else(String::new, |server| server.display_name().to_owned());
-                let files = self.new_files(&id, &name, session.clone(), path.clone());
+                let files = self.new_files(&id, &name, session.clone(), path);
                 Connection::Connected {
                     security: Security::of(&session),
                     session,
                     view: SessionView::Files,
-                    path,
                     terminals: Terminals::default(),
                     files,
                 }
@@ -1157,10 +1185,6 @@ impl Workspace {
         }
     }
 
-    pub fn scratch(&mut self) -> &mut TextEdit {
-        &mut self.scratch
-    }
-
     pub fn open_form(&mut self, id: Option<&str>, tx: &mut Tx) {
         if self.dir.is_none() || self.dialog.is_some() || self.saving {
             return;
@@ -1358,8 +1382,48 @@ impl Workspace {
         }
     }
 
+    /// Servers saved before the global socket setting existed hold the
+    /// detected socket themselves; they follow the setting from now on.
+    fn migrate_default_socket(&mut self) {
+        let Some(default) = self.effective_socket().map(Path::to_owned) else {
+            return;
+        };
+        let Some(dir) = self.dir.clone() else { return };
+        if !config::clear_default_sockets(&mut self.servers, &default) {
+            return;
+        }
+        let servers = self.servers.clone();
+        std::thread::spawn(move || {
+            if let Err(error) = config::save(&dir, servers) {
+                dev::log(format_args!("couldn't migrate servers.toml: {error}"));
+            }
+        });
+    }
+
     fn persist(&mut self, input: Option<(Server, Option<AgentKey>)>, existing: Option<String>) {
         let Some(dir) = self.dir.clone() else { return };
+        // An open edit uploads to the server it came from.
+        if let Some(id) = &existing
+            && self.edits.has_server(id)
+            && !self
+                .servers
+                .iter()
+                .find(|old| &old.id == id)
+                .zip(input.as_ref())
+                .is_some_and(|(old, (new, _))| {
+                    old.host == new.host && old.port == new.port && old.user == new.user
+                })
+        {
+            let message =
+                "Close this server's edits before changing its destination or removing it.";
+            if let Some(form) = self.editing() {
+                form.message = Some(message);
+            } else {
+                self.config_error = Some(message);
+                self.dialog = None;
+            }
+            return;
+        }
         let mut servers = self.servers.clone();
         self.saving = true;
         self.inbox.spawn("persist", move || {
@@ -1590,30 +1654,56 @@ impl Workspace {
         }
     }
 
-    /// Closes every terminal and connection off the UI thread, then starts
-    /// the installed binary and quits.
-    fn request_restart(&mut self, target: RelaunchTarget) {
+    /// Leaves the workspace with nothing open and hands what has to end off
+    /// the UI thread to [`Self::take_shutdown`]. Later calls do nothing.
+    pub fn begin_quit(&mut self) {
         if self.quitting {
             return;
         }
         self.quitting = true;
         self.dialog = None;
         self.prompts.clear();
-        self.connections.clear();
         let mcp = self.mcp_live.stop();
-        let client = self.client.clone();
+        let terminals = self
+            .connections
+            .values_mut()
+            .filter_map(|connection| match connection {
+                Connection::Connected { terminals, .. } => Some(terminals),
+                _ => None,
+            })
+            .flat_map(|terminals| terminals.tabs.iter_mut())
+            .filter_map(|pane| pane.close())
+            .collect();
+        self.connections.clear();
+        self.files_quit();
+        self.shutdown = Some(Shutdown {
+            mcp,
+            terminals,
+            client: self.client.clone(),
+        });
+    }
+
+    pub fn take_shutdown(&mut self) -> Option<Shutdown> {
+        self.shutdown.take()
+    }
+
+    /// Closes every terminal and connection, then starts the installed binary
+    /// and quits.
+    fn request_restart(&mut self, target: RelaunchTarget) {
+        if self.quitting {
+            return;
+        }
+        self.begin_quit();
+        let shutdown = self.take_shutdown();
         self.inbox.spawn("shutdown", move || {
-            let _ = mcp.recv();
-            if let Some(client) = client {
-                block_on(client.shutdown());
+            if let Some(shutdown) = shutdown {
+                shutdown.wait();
             }
             Event::Relaunch(target)
         });
     }
 
     fn relaunch(&mut self, target: &RelaunchTarget, tx: &mut Tx) {
-        // `Tx::quit` skips `on_close`.
-        self.files_quit();
         if let Err(error) = vela_core::updater::relaunch(target) {
             eprintln!("Vela: couldn't restart after updating: {error}");
         }

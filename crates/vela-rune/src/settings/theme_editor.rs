@@ -22,7 +22,7 @@ use crate::{
     components::{
         button::{Variant as Button, button, icon_button, icon_text_button, small_button},
         switch::switch,
-        text_input,
+        text_input::{self, Edits as _},
     },
     icons::{IconName, sized},
     theme::{Appearance, Theme, Variant, color, type_},
@@ -599,7 +599,7 @@ fn body(ws: &Workspace, editor: &ThemeEditor, t: &Theme) -> El {
         NAME,
     )
     .w_full()
-    .on_edit_opt(|s: &mut App| {
+    .edits(|s: &mut App| {
         s.ws.settings_page
             .editor
             .as_mut()
@@ -637,7 +637,7 @@ fn body(ws: &Workspace, editor: &ThemeEditor, t: &Theme) -> El {
     .grow(1.)
     .shrink()
     .min_w(0.)
-    .on_edit_opt(|s: &mut App| {
+    .edits(|s: &mut App| {
         s.ws.settings_page
             .editor
             .as_mut()
@@ -828,7 +828,7 @@ fn color_row(
         ws,
         t,
     )
-    .on_edit_opt(move |s: &mut App| {
+    .edits(move |s: &mut App| {
         s.ws.settings_page
             .editor
             .as_mut()

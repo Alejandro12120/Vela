@@ -216,7 +216,7 @@ pub fn card_top(reorder: &ServerReorder, height: f32) -> f32 {
     (reorder.pointer_y - reorder.grab_offset_y).clamp(0., (height - LIST_END - ROW_H).max(0.))
 }
 
-/// The centre of a server's row in window coordinates, for development hooks.
+/// The centre of a server's row below the title bar, for development hooks.
 pub fn row_centre(servers: &[Server], id: &str) -> Option<(f32, f32)> {
     let (pinned, unpinned) = split(servers);
     let y = layout(&pinned, &unpinned, None).row_y(id)?;
@@ -326,6 +326,7 @@ fn body(ws: &Workspace, t: &Theme) -> El {
         .border_sides([0., 1., 0., 0.], t.border)
         .fill(t.chrome(t.sidebar))
         .padding(12.)
+        .pt(12. + ws.environment.get().titlebar)
         .gap(8.)
         .child(heading);
     if ws.servers.is_empty() {
@@ -874,6 +875,8 @@ pub fn row_menu(
             .fill(t.raised)
             .shadow(4., 16., t.overlay)
             .modal_tx(true, |s: &mut App, tx: &mut Tx| s.ws.dismiss_row_menu(tx))
+            // Scrolling the list away from the menu closes it.
+            .modal_wheel_outside(true)
             .on_key(|_: &mut App, event, tx: &mut Tx| match event.key {
                 Key::Down => {
                     tx.focus_next_in(MENU_KEY, true);

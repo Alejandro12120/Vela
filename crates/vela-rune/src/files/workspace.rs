@@ -595,17 +595,6 @@ impl Workspace {
         changed |= self.poll_edits(tx);
         changed
     }
-
-    /// `VELA_DEV_TRANSFER` and the other actions that wait for the first
-    /// listing, once per connection.
-    pub fn files_dev_tick(&mut self, tx: &mut Tx) {
-        for connection in self.connections.values_mut() {
-            if let Connection::Connected { files, .. } = connection {
-                files.dev_tick(tx);
-            }
-        }
-        self.dispatch_files(tx);
-    }
 }
 
 impl Files {
@@ -747,14 +736,5 @@ impl Workspace {
         let clipboard = self.finder.borrow().clipboard_paths();
         self.finder.borrow_mut().quit_cleanup(&clipboard);
         self.edits.shutdown();
-    }
-
-    /// Escape outside any field: closes the left source menu.
-    pub fn files_escape(&mut self, tx: &mut Tx) -> bool {
-        if self.left_menu.is_some() {
-            self.close_left_menu(tx);
-            return true;
-        }
-        false
     }
 }

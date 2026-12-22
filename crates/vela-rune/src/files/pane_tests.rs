@@ -84,7 +84,6 @@ fn open(local: &Path, remote: &Path) -> Option<Fixture> {
                 security: Security::of(&session),
                 session,
                 view: SessionView::Files,
-                path: "/".into(),
                 terminals: Default::default(),
                 files,
             },
@@ -1487,4 +1486,53 @@ fn a_drag_leaving_the_window_unstaged_says_why() {
         t.fixture.rt.window_focus(true);
         frames(&mut t.fixture.rt, 1);
     }
+}
+
+#[test]
+fn a_terminal_here_command_quotes_the_posix_folder() {
+    let command = terminal_here_command(Path::new("/srv/it's a dir")).unwrap();
+    assert!(command.ends_with(r"sh '/srv/it'\''s a dir'"), "{command}");
+    assert!(terminal_here_command(Path::new("/srv/a\nb")).is_err());
+}
+
+#[test]
+fn runs_files_with_an_execute_bit_or_a_sh_name() {
+    assert!(runnable(Some(0o100755), "tool"));
+    assert!(runnable(Some(0o100010), "x"));
+    assert!(runnable(Some(0o100644), "deploy.sh"));
+    assert!(runnable(None, "deploy.sh"));
+    assert!(!runnable(Some(0o100644), "notes.txt"));
+    assert!(!runnable(None, "notes"));
+}
+
+#[test]
+fn resizing_a_column_never_sorts_by_its_header() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a"), "1").unwrap();
+    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    let sort = left(rt).tree.sort;
+    let handle = format!("{}/resize/{}", left(rt).key(), SortColumn::Size as u32);
+    let (x, y) = rt.find(&handle).unwrap();
+    let before = rt.state.ws.files_layout.settings.left.widths.size;
+    rt.pointer_down(x, y);
+    rt.pointer_move(x - 40., y);
+    frames(rt, 1);
+    rt.pointer_up(x - 40., y);
+    frames(rt, 2);
+    assert_eq!(
+        rt.state.ws.files_layout.settings.left.widths.size,
+        before + 40.
+    );
+    assert_eq!(left(rt).tree.sort, sort);
+    let (x, y) = rt.find(&handle).unwrap();
+    for _ in 0..2 {
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        frames(rt, 1);
+    }
+    assert_eq!(rt.state.ws.files_layout.settings.left.widths.size, before);
+    assert_eq!(left(rt).tree.sort, sort);
 }

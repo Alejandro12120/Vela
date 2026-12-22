@@ -20,6 +20,8 @@ thread_local! {
     /// process environment.
     pub static TEST_CONFIG: std::cell::RefCell<Option<PathBuf>> =
         const { std::cell::RefCell::new(None) };
+    /// Draws the macOS title bar at this height.
+    pub static TEST_TITLEBAR: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
     /// Shows the editor picker over this folder of fake `.app` bundles.
     pub static TEST_EDITORS: std::cell::RefCell<Option<PathBuf>> =
         const { std::cell::RefCell::new(None) };
@@ -234,9 +236,7 @@ pub fn window_width() -> Option<f32> {
         .map(f32::from)
 }
 
-/// GPUI maps this to `WindowKind::Floating`. Rune has no window kind, and
-/// on Hyprland neither app floats from it (captures use the exec rule), so
-/// the Rune app reads it only for parity and the window stays normal.
+/// Asks a tiling window manager to float the window.
 pub fn floating_window() -> bool {
     value("VELA_DEV_WINDOW_FLOAT").as_deref() == Some("1")
 }
@@ -285,6 +285,7 @@ pub fn form_password() -> bool {
     value("VELA_DEV_FORM_PASSWORD").as_deref() == Some("1")
 }
 
+#[cfg(any(test, feature = "dev"))]
 pub fn prompt() -> Option<String> {
     value("VELA_DEV_PROMPT")
 }

@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rune::{Align, Color, El, FileDialogOptions, Key, Side, TextEdit, Tx, col, el, row, text};
+use rune::{Align, Color, El, FileDialogOptions, Key, Side, TextEdit, Tx, col, row, text};
 use vela_core::{
     Auth,
     agent::{AgentError, AgentKey, read_public_key},
@@ -22,7 +22,7 @@ use crate::{
         radio::radio_dot,
         segmented::segmented,
         status_dot::status_dot,
-        text_input,
+        text_input::{self, Edits as _},
     },
     icons::{IconName, sized},
     server_icons,
@@ -600,7 +600,7 @@ fn field(form: &Form, field: Field, t: &Theme) -> El {
         t,
     )
     .w_full()
-    .on_edit_opt(move |s: &mut App| form_mut(s).map(|form| &mut form.inputs[index]))
+    .edits(move |s: &mut App| form_mut(s).map(|form| &mut form.inputs[index]))
     .on_submit(|s: &mut App, tx: &mut Tx| s.ws.confirm_dialog(tx))
     .on_focus_change(move |s: &mut App, focused, tx: &mut Tx| {
         let Some(form) = form_mut(s) else { return };
@@ -1140,11 +1140,6 @@ fn choose_identity(s: &mut App, tx: &mut Tx) {
             }
         },
     );
-}
-
-/// An empty spacer, used by the dialog to keep the footer apart.
-pub fn spacer() -> El {
-    el()
 }
 
 #[cfg(test)]

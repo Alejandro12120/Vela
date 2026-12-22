@@ -89,6 +89,14 @@ impl Edits {
             .is_some_and(|activity| activity.schedule.busy() || activity.timer.is_some())
     }
 
+    #[cfg(test)]
+    pub fn open_for_test(&mut self, server: &vela_core::config::Server) {
+        let mut activity = Activity::default();
+        activity.schedule.begin(Instant::now(), true);
+        self.activity
+            .insert(Target::new(server, "/notes.txt".into()), activity);
+    }
+
     pub fn has_server(&self, id: &str) -> bool {
         self.rows.iter().any(|row| row.target.server_id == id)
             || self

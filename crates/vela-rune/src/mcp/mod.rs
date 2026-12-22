@@ -29,7 +29,8 @@ use crate::{
     App,
     components::{
         button::{self, Variant, button, small_button},
-        dropdown, modal, motion, text_input,
+        dropdown, modal, motion,
+        text_input::{self, Edits as _},
     },
     dev,
     icons::{IconName, icon, sized},
@@ -888,13 +889,13 @@ fn input(
     placeholder: &str,
     mono: bool,
     t: &Theme,
-    edit: impl Fn(&mut App) -> Option<&mut TextEdit> + 'static,
+    edit: impl Fn(&mut App) -> Option<&mut TextEdit> + Clone + 'static,
 ) -> El {
     let key = key.into();
     let focused = ws.settings_page.focused.as_ref() == Some(&key);
     let field = text_input::field(key.as_str(), label, value, placeholder, false, focused, t)
         .w_full()
-        .on_edit_opt(edit);
+        .edits(edit);
     let field = crate::settings::focused_field(field, key);
     if mono { field.font(MONO_BODY) } else { field }
 }

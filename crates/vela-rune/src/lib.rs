@@ -2,30 +2,36 @@
 //! this crate grows screen by screen beside the GPUI app in crates/vela-app,
 //! with the same look, behaviour and `VELA_DEV_*` hooks.
 
-pub mod components;
-pub mod details;
-pub mod dev;
-pub mod dialogs;
-pub mod external_terminal;
-pub mod files;
-pub mod fonts;
-pub mod form;
+mod components;
+mod details;
+mod dev;
+mod dialogs;
+mod external_terminal;
+mod files;
+mod fonts;
+mod form;
 pub mod heap;
-pub mod icons;
-pub mod keys;
-pub mod mcp;
-pub mod security;
-pub mod server_icons;
-pub mod settings;
-pub mod sidebar;
-pub mod terminal;
-pub mod theme;
-pub mod worker;
-pub mod workspace;
+mod icons;
+mod keys;
+mod mcp;
+mod security;
+mod server_icons;
+mod settings;
+mod sidebar;
+mod terminal;
+mod theme;
+mod worker;
+mod workspace;
 
-use std::{cell::Cell, time::Instant};
+use std::{
+    cell::Cell,
+    time::{Duration, Instant},
+};
 
-use rune::{AppSpec, Cx, El, Ime, Key, KeyEvent, Tx, Waker, WindowBackdrop, el, row};
+use rune::{
+    AppSpec, Cx, El, Ime, Key, KeyEvent, QuitCleanup, Titlebar, Tx, Waker, WindowBackdrop, col, el,
+    row, text,
+};
 use vela_core::appearance::TerminalColors;
 
 use crate::{
@@ -44,7 +50,17 @@ pub const WHEEL_NOTCH: f32 = WHEEL_LINES * theme::type_::LINE;
 pub const WINDOW: (f32, f32) = (1100., 700.);
 pub const MIN_WINDOW: (f32, f32) = (640., 420.);
 
-pub struct App {
+/// On macOS the view draws the title bar under the traffic lights. AppKit's
+/// own is 32 pt high.
+const TITLEBAR: f32 = 32.;
+const TRAFFIC_LIGHTS: (f32, f32) = (9., 9.);
+
+/// How long quitting waits for agents, terminals and `ssh` to end.
+const QUIT_WAIT: Duration = Duration::from_secs(10);
+/// The same while the session ends, which blocks the UI thread.
+const SESSION_END_WAIT: Duration = Duration::from_secs(1);
+
+pub(crate) struct App {
     pub ws: Workspace,
     fonts_set: bool,
     /// The theme's terminal colours and glass as the last frame drew them,
@@ -56,8 +72,17 @@ pub struct App {
 }
 
 impl App {
-    pub fn load() -> Self {
+    fn load() -> Self {
         let dir = dev::config_directory().ok();
+        if dev::uses_default_config() {
+            match vela_core::config::migrate_legacy_directory() {
+                Ok(true) => dev::log("migrated the vSCP configuration directory"),
+                Ok(false) => {}
+                Err(error) => dev::log(format_args!(
+                    "couldn't migrate the vSCP configuration: {error}"
+                )),
+            }
+        }
         let (appearance, settings, error) = Appearance::load(dir.as_deref());
         if let Some(error) = error {
             dev::log(error);
@@ -70,10 +95,7 @@ impl App {
         Self::from_workspace(ws)
     }
 
-    pub fn with_appearance(appearance: Appearance) -> Self {
-        Self::with_workspace(appearance, Workspace::new(None, Default::default()))
-    }
-
+    #[cfg(test)]
     pub fn with_workspace(appearance: Appearance, mut ws: Workspace) -> Self {
         ws.appearance = appearance;
         Self::from_workspace(ws)
@@ -95,14 +117,49 @@ impl App {
     }
 }
 
-pub fn view(s: &App, cx: &mut Cx<App>) -> El {
+/// The height of the title bar the view draws: macOS only, and none in full
+/// screen, where AppKit hides it.
+fn titlebar_height(cx: &Cx<App>) -> f32 {
+    #[cfg(test)]
+    if let Some(height) = dev::TEST_TITLEBAR.get() {
+        return height;
+    }
+    if cfg!(all(target_os = "macos", not(test))) && !cx.is_full_screen() {
+        TITLEBAR
+    } else {
+        0.
+    }
+}
+
+/// The title and the band that moves the window, over everything else. The
+/// sidebar and the details each paint their own part of the strip.
+fn titlebar(height: f32, t: &Theme) -> El {
+    row()
+        .key("titlebar")
+        .absolute(0., 0.)
+        .w_full()
+        .h(height)
+        .px(80.)
+        .center()
+        .modal_exempt(true)
+        .window_drag()
+        .child(
+            text("Vela")
+                .font(theme::type_::BODY_MEDIUM)
+                .color(t.secondary_text),
+        )
+}
+
+fn view(s: &App, cx: &mut Cx<App>) -> El {
     let t = s.theme(cx);
+    let titlebar_height = titlebar_height(cx);
     let (width, height) = cx.window_size();
     s.ws.environment.set(workspace::Environment {
         dark: cx.system_dark(),
         reduced_transparency: cx.system_reduced_transparency(),
         width,
-        height,
+        height: height - titlebar_height,
+        titlebar: titlebar_height,
     });
     if let Some(reduce) = dev::reduce_motion() {
         cx.reduced_motion(reduce);
@@ -117,43 +174,73 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         s.ws.inbox.push(workspace::Event::Tick);
     }
     let ws = &s.ws;
+    let titlebar = (titlebar_height > 0.).then(|| titlebar(titlebar_height, &t));
+    if ws.quitting {
+        return el()
+            .key("quitting")
+            .w_full()
+            .h_full()
+            .fill(t.chrome(t.background))
+            .child(
+                text("Closing connections…")
+                    .font(theme::type_::BODY)
+                    .color(t.text)
+                    .absolute(16., 16. + titlebar_height),
+            )
+            .children(titlebar);
+    }
+    let mut details = details::view(ws, &t, cx);
+    if titlebar_height > 0. {
+        details = col()
+            .key("main-column")
+            .grow(1.)
+            .shrink()
+            .min_w(0.)
+            .h_full()
+            .child(
+                el().w_full()
+                    .h(titlebar_height)
+                    .fill(details::background(ws, &t)),
+            )
+            .child(details.w_full().min_h(0.));
+    }
     let mut root = el().key("root").w_full().h_full().child(
         row()
             .key("workspace")
             .w_full()
             .h_full()
             .child(sidebar::view(ws, &t))
-            .child(details::view(ws, &t, cx)),
+            .child(details),
     );
     // Each zone paints its own backdrop in glass mode.
     if !t.glassy {
         root = root.fill(t.background);
     }
+    let mut layers = Vec::new();
     if ws.security_hover
         && let Some(server) = ws.selected_server()
         && let Some(Connection::Connected { security, .. }) = ws.connections.get(&server.id)
     {
-        root = root.child(security::card(security, &t));
+        layers.push(security::card(security, &t));
     }
-    root = root.children(details::edits_popover(ws, &t));
+    layers.extend(details::edits_popover(ws, &t));
     if let Some(server) = ws.selected_server()
         && let Some(files) = ws.files(&server.id)
     {
-        root = root.children(files::transfers::dialog(&files.transfers, &server.id, &t));
+        layers.extend(files::transfers::dialog(&files.transfers, &server.id, &t));
         if let Some(dialog) = &files.transfers.permissions {
-            root = root.child(files::permissions::view(dialog, &server.id, &t));
+            layers.push(files::permissions::view(dialog, &server.id, &t));
         }
     }
-    root = root
-        .children(settings::view(ws, &t))
-        // Above Settings, so requests can be answered there too.
-        .children(mcp::live::view(ws, &t, cx))
-        .children(dialogs::view(ws, &t))
-        .children(mcp::view(ws, &t));
+    layers.extend(settings::view(ws, &t));
+    // Above Settings, so requests can be answered there too.
+    layers.extend(mcp::live::view(ws, &t, cx));
+    layers.extend(dialogs::view(ws, &t));
+    layers.extend(mcp::view(ws, &t));
     if let Some(menu) = &ws.row_menu
         && let Some(server) = ws.servers.iter().find(|server| server.id == menu.id)
     {
-        root = root.child(sidebar::row_menu(
+        layers.push(sidebar::row_menu(
             menu,
             server,
             ws.connections.get(&menu.id),
@@ -161,7 +248,21 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             &t,
         ));
     }
-    root.children(mcp::menu(ws, &t)).children(mcp::tip(ws, &t))
+    layers.extend(mcp::menu(ws, &t));
+    layers.extend(mcp::tip(ws, &t));
+    root = if titlebar_height > 0. {
+        // Overlays cover the workspace and leave the title bar alone.
+        root.child(
+            el().key("overlays")
+                .absolute(0., titlebar_height)
+                .w_full()
+                .h(height - titlebar_height)
+                .children(layers),
+        )
+    } else {
+        root.children(layers)
+    };
+    root.children(titlebar)
 }
 
 fn setup(s: &mut App, waker: Waker) {
@@ -230,14 +331,32 @@ fn on_ime(s: &mut App, ime: &Ime, _: &mut Tx) -> bool {
     true
 }
 
+/// Hears every key before what has the focus. Ctrl+Q quits from anywhere, as
+/// ⌘Q does through the app menu on macOS. There, Rune's Window menu closes the
+/// window on ⌘W, which would quit Vela: only a terminal tab closes with it.
+fn capture_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
+    trace_key(s, event);
+    let plain = !event.mods.shift && !event.mods.alt;
+    match event.key {
+        Key::Command('q') if plain && !cfg!(target_os = "macos") => tx.quit(),
+        Key::Command('w') if plain && cfg!(target_os = "macos") => {
+            return s.ws.focused_terminal_mut().is_none();
+        }
+        _ => return s.ws.quitting,
+    }
+    true
+}
+
 /// `VELA_DEV_LOG=1`: each key with what it resolves to and the key
-/// contexts, as GPUI's `[keys]` lines. Only logs; the key goes on.
-fn trace_key(s: &mut App, event: &KeyEvent, _: &mut Tx) -> bool {
+/// contexts, as `[keys]` lines.
+fn trace_key(s: &mut App, event: &KeyEvent) {
     if !cfg!(feature = "dev") || !dev::logging() {
-        return false;
+        return;
     }
     let terminal = s.ws.focused_terminal_mut().is_some();
-    let action = if terminal && let Some(shortcut) = terminal::input::shortcut(event) {
+    let action = if event.key == Key::Command('q') {
+        "vela::Quit"
+    } else if terminal && let Some(shortcut) = terminal::input::shortcut(event) {
         shortcut.action()
     } else if terminal && !terminal::input::workspace_chord(event) {
         "none"
@@ -259,7 +378,32 @@ fn trace_key(s: &mut App, event: &KeyEvent, _: &mut Tx) -> bool {
         "[keys] {:?} {:?} action={action} contexts={contexts}",
         event.key, event.mods
     );
-    false
+}
+
+/// Every way to quit goes through here once: the window closing, Ctrl+Q or
+/// ⌘Q, and the restart after an update.
+fn on_quit(s: &mut App, _: &mut Tx) {
+    s.ws.begin_quit();
+    // No cleanup phase follows when the session ends.
+    if rune::session_ending()
+        && let Some(shutdown) = s.ws.take_shutdown()
+    {
+        let (done, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            shutdown.wait();
+            let _ = done.send(());
+        });
+        let _ = ended.recv_timeout(SESSION_END_WAIT);
+    }
+}
+
+fn on_quit_cleanup(s: &mut App, cleanup: QuitCleanup, _: &mut Tx) {
+    if let Some(shutdown) = s.ws.take_shutdown() {
+        std::thread::spawn(move || {
+            shutdown.wait();
+            cleanup.finish();
+        });
+    }
 }
 
 /// Workspace shortcuts, as GPUI's `Workspace` key context: Cmd/Ctrl+1 and
@@ -280,37 +424,46 @@ fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-pub fn spec() -> AppSpec<App> {
+fn spec() -> AppSpec<App> {
+    let titlebar = if cfg!(all(target_os = "macos", not(test))) {
+        TITLEBAR
+    } else {
+        0.
+    };
     AppSpec {
-        min_size: Some(MIN_WINDOW),
+        min_size: Some((MIN_WINDOW.0, MIN_WINDOW.1 + titlebar)),
         families: (UI_FAMILY, "ui-monospace"),
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
         ..AppSpec::without_init(
             "Vela",
-            (dev::window_width().unwrap_or(WINDOW.0), WINDOW.1),
+            (dev::window_width().unwrap_or(WINDOW.0), WINDOW.1 + titlebar),
             view,
         )
     }
+}
+
+/// The app with its keyboard and quit hooks, as the tests run it too.
+fn app(state: App) -> rune::App<App> {
+    rune::App::new(spec())
+        .with_state(state)
+        .on_ime(on_ime)
+        .on_key_capture(capture_key)
+        .on_quit(on_quit)
+        .on_quit_cleanup(QUIT_WAIT, on_quit_cleanup)
+        .keep_visible_during_quit_cleanup(true)
 }
 
 pub fn run() {
     let started = Instant::now();
     let trace = dev::trace_startup();
     let fonts = std::thread::spawn(fonts::register_ui);
-    let app = App::load();
-    let transparent = app.ws.appearance.transparent(false);
+    let state = App::load();
+    let transparent = state.ws.appearance.transparent(false);
     let mut traced = false;
     terminal::install_hooks();
-    let mut window = rune::App::new(spec())
-        .with_state(app)
-        .on_ime(on_ime)
-        .on_key_capture(trace_key)
-        .on_close(|s: &mut App, _: &mut Tx| {
-            s.ws.stop_mcp();
-            s.ws.files_quit();
-        })
+    let mut window = app(state)
         .on_clipboard_change(|s: &mut App, tx: &mut Tx| s.ws.clipboard_changed(tx))
         .on_focus(|s: &mut App, focused, _: &mut Tx| {
             s.ws.window_active = focused;
@@ -331,6 +484,13 @@ pub fn run() {
         });
     if cfg!(target_os = "linux") {
         window = window.wheel_line(WHEEL_NOTCH);
+    }
+    if cfg!(target_os = "macos") {
+        window = window
+            .titlebar(Titlebar::new(TITLEBAR).traffic_lights(TRAFFIC_LIGHTS.0, TRAFFIC_LIGHTS.1));
+    }
+    if dev::floating_window() {
+        window = window.float_on_open();
     }
     if transparent {
         window = window.window_backdrop(WindowBackdrop::Blur);

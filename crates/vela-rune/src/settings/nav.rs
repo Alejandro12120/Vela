@@ -6,7 +6,7 @@ use rune::{Color, El, Key, Tx, col, el, row, text};
 use super::{KEY, field, focused_field};
 use crate::{
     App,
-    components::text_input,
+    components::text_input::{self, Edits as _},
     icons::{IconName, sized},
     theme::{Theme, type_},
     workspace::Workspace,
@@ -307,7 +307,7 @@ pub fn view(ws: &Workspace, layout: Layout, t: &Theme) -> El {
             )
             .w_full()
             .pl(30.)
-            .on_edit(|s: &mut App| &mut s.ws.settings_page.search)
+            .edits(|s: &mut App| Some(&mut s.ws.settings_page.search))
             .on_input_key(|s: &mut App, event, tx: &mut Tx| match event.key {
                 Key::Enter => {
                     let first = visible_sections(&s.ws.settings_page.search.text)

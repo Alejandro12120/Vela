@@ -236,6 +236,7 @@ impl FinderState {
         }
     }
 
+    #[cfg(test)]
     pub fn cut_paths(&self) -> Option<Vec<PathBuf>> {
         self.cut.as_ref().map(|cut| cut.paths.to_vec())
     }
@@ -1280,6 +1281,62 @@ mod tests {
             size_limit_message(Handoff::Clipboard { in_vela: false }),
             "Files over 2 GB can't be pasted into other apps. Use Copy to Other Pane (F5) instead."
         );
+    }
+
+    fn pane() -> Pane {
+        Pane::new(
+            super::super::next_pane_id(),
+            super::super::Slot::Left,
+            Source::Local,
+            PathBuf::from("/"),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        )
+    }
+
+    #[test]
+    fn a_drop_inside_vela_discards_only_the_matching_pending_stage() {
+        let mut pane = pane();
+        let paths: Arc<[PathBuf]> = [PathBuf::from("/a"), PathBuf::from("/b")].into();
+        let request = Arc::new(Request::default());
+        pane.finder.drag = Some((request.clone(), paths.clone()));
+        pane.cancel_drag_stage(&[PathBuf::from("/other")]);
+        assert!(pane.finder.drag.is_some() && !request.cancelled());
+
+        pane.cancel_drag_stage(&paths);
+        assert!(pane.finder.drag.is_none());
+        assert!(request.cancelled() && request.silent());
+    }
+
+    #[test]
+    fn a_drop_inside_vela_keeps_a_finished_stage_for_the_next_drag() {
+        let mut pane = pane();
+        let cache = tempfile::tempdir().unwrap();
+        let directory = Arc::new(staging::create(&cache.path().join("staging")).unwrap());
+        let paths: Arc<[PathBuf]> = [PathBuf::from("/ready")].into();
+        pane.finder.ready.insert(
+            paths.clone(),
+            Staged {
+                urls: vec![(directory.path().join("ready"), false)],
+                directory,
+                sources: paths.to_vec(),
+            },
+        );
+        pane.cancel_drag_stage(&paths);
+        assert!(pane.finder.ready.contains_key(&paths));
+    }
+
+    #[test]
+    fn refreshing_discards_the_pending_stage_and_forgets_the_size_limit() {
+        let mut pane = pane();
+        let paths: Arc<[PathBuf]> = [PathBuf::from("/big")].into();
+        let request = Arc::new(Request::default());
+        pane.finder.drag = Some((request.clone(), paths.clone()));
+        pane.finder.too_large = Some(paths);
+        pane.invalidate_drag_cache();
+        assert!(pane.finder.drag.is_none() && pane.finder.too_large.is_none());
+        assert!(request.cancelled() && request.silent());
     }
 
     #[test]

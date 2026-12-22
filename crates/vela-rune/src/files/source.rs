@@ -39,13 +39,6 @@ impl Source {
         }
     }
 
-    pub fn session(&self) -> Option<&Session> {
-        match self {
-            Self::Local => None,
-            Self::Remote(session) => Some(session),
-        }
-    }
-
     /// Whether both sources reach the same files: this computer, or the same
     /// server connection, whichever pane or view shows it.
     pub fn same_filesystem(&self, other: &Self) -> bool {

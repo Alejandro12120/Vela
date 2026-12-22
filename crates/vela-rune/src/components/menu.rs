@@ -1,9 +1,8 @@
 //! Menus: GPUI's `menu_item` (28 px rows, 8 px padding, 6 px radius, a
 //! 16 px icon and a medium 13 px label) inside the floating `panel`.
 
-use rune::{Color, El, col, el, row, text};
+use rune::{El, el, row, text};
 
-use super::{dropdown, motion};
 use crate::{
     icons::{IconName, icon},
     theme::{Theme, type_},
@@ -62,19 +61,4 @@ pub fn menu_item(
 /// A 1 px separator with 4 px above and below, 9 px in all, as GPUI's.
 pub fn separator(t: &Theme) -> El {
     el().h(9.).py(4.).child(el().h(1.).w_full().fill(t.border))
-}
-
-/// The floating menu surface: the dropdown panel at `width`, rising 3 px
-/// into place.
-pub fn panel(key: impl Into<String>, width: f32, t: &Theme) -> El {
-    motion::appear(dropdown::panel(key, t).w(width).min_w(width), 3.)
-}
-
-/// A column that ignores the dropdown's minimum width.
-pub fn items() -> El {
-    col().w_full()
-}
-
-pub fn transparent() -> Color {
-    Color::TRANSPARENT
 }

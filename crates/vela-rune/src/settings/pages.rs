@@ -29,7 +29,7 @@ use crate::{
         segmented::segmented,
         status_dot::status_dot,
         switch::switch,
-        text_input,
+        text_input::{self, Edits as _},
     },
     icons::{IconName, sized},
     terminal::{MAX_FONT, MIN_FONT},
@@ -556,7 +556,7 @@ pub fn agent(ws: &Workspace, t: &Theme) -> El {
                 .w(280.)
                 .shrink()
                 .min_w(0.)
-                .on_edit_opt(|s: &mut App| s.ws.settings_page.agent_input.as_mut())
+                .edits(|s: &mut App| s.ws.settings_page.agent_input.as_mut())
                 .on_input_key(|s: &mut App, event, _: &mut Tx| match event.key {
                     Key::Enter => {
                         s.ws.commit_agent_socket();

@@ -107,7 +107,6 @@ pub enum PaneOut {
 
 pub struct Expansion {
     pub folder: Arc<Path>,
-    pub generation: u64,
     pub since: Instant,
 }
 
@@ -162,7 +161,6 @@ pub struct Pane {
     pub toggled: Option<(Arc<Path>, bool, Instant)>,
     /// The last folder expanded by the user. Rows below it fade in while this is fresh.
     pub expansion: Option<Expansion>,
-    expansions: u64,
     pub finder: super::finder::PaneFinder,
     pub finder_shared: super::finder::SharedFinder,
     /// The other pane's id when it is remote too, so copies relay between them.
@@ -239,7 +237,6 @@ impl Pane {
             branch_revisions: HashMap::new(),
             toggled: None,
             expansion: None,
-            expansions: 0,
             finder: Default::default(),
             finder_shared,
             other_remote: None,
@@ -783,11 +780,9 @@ impl Pane {
 
     pub fn set_expanded(&mut self, path: Arc<Path>, expanded: bool, tx: &mut Tx) {
         self.toggled = Some((path.clone(), expanded, Instant::now()));
-        self.expansions += 1;
         // Collapsing is instant. Expanding fades the new rows in.
         self.expansion = expanded.then(|| Expansion {
             folder: path.clone(),
-            generation: self.expansions,
             since: Instant::now(),
         });
         self.tree.set_expanded(path, expanded);

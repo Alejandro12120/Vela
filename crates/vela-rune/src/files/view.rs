@@ -24,7 +24,8 @@ use crate::{
     App,
     components::{
         button::{self, Variant},
-        dropdown, motion, text_input,
+        dropdown, motion,
+        text_input::{self, Edits as _},
     },
     icons::{IconName, icon, sized},
     keys::shortcut,
@@ -344,7 +345,7 @@ fn path_bar(pane: &Pane, t: &Theme) -> El {
         t,
     )
     .w_full()
-    .on_edit_opt(move |s: &mut App| s.ws.file_pane_mut(id).map(|pane| &mut pane.input))
+    .edits(move |s: &mut App| s.ws.file_pane_mut(id).map(|pane| &mut pane.input))
     .on_input_change(move |s: &mut App, tx: &mut Tx| {
         with_pane(s, id, tx, |pane, _| pane.path_edited(true));
     })
@@ -1072,7 +1073,7 @@ fn rename_field(pane: &Pane, edit: &super::rename::InlineRename, t: &Theme) -> E
         .no_focus_ring()
         .color(t.text)
         .caret(t.accent, t.text_selection)
-        .on_edit_opt(move |s: &mut App| {
+        .edits(move |s: &mut App| {
             s.ws.file_pane_mut(id)
                 .and_then(|pane| pane.rename.as_mut())
                 .map(|rename| &mut rename.input)

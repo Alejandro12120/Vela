@@ -394,6 +394,7 @@ impl Transfers {
         }
     }
 
+    #[cfg(test)]
     pub fn notice(&self) -> Option<&str> {
         self.finder_notice
             .as_ref()
@@ -565,16 +566,6 @@ impl Transfers {
         if let Some(row) = self.rows.iter().find(|row| row.active()) {
             row.cancel.cancel();
         }
-    }
-
-    #[cfg(test)]
-    pub fn statuses(&self) -> Vec<Status> {
-        self.rows.iter().map(|row| row.status).collect()
-    }
-
-    #[cfg(test)]
-    pub fn conflict_count(&self) -> usize {
-        self.conflicts.len()
     }
 }
 

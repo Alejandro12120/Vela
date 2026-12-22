@@ -17,7 +17,7 @@ use crate::{
     App,
     settings::nav::{self, Section},
     sidebar,
-    tests::{frames, runtime, server, settle},
+    tests::{frames, rect, runtime, server, settle},
 };
 
 /// A window that has read mcp.toml.
@@ -44,14 +44,6 @@ pub(super) fn private_dir() -> tempfile::TempDir {
 
 /// Where the element was laid out: left, top, width and height.
 #[track_caller]
-pub(super) fn rect(rt: &Runtime<App>, key: &str) -> [f32; 4] {
-    rt.elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
-        .unwrap_or_else(|| panic!("no element {key}"))
-        .rect
-}
-
 fn press_with(rt: &mut Runtime<App>, key: Key, mods: Mods) {
     let event = KeyEvent { key, mods };
     rt.key(event.clone());

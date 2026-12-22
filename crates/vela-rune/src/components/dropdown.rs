@@ -9,31 +9,8 @@ use crate::{
     theme::{Theme, type_},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Placement {
-    Below,
-    Above,
-}
-
 pub const GAP: f32 = 4.;
 pub const ROW: f32 = 28.;
-
-/// Where a menu of `menu_height` fits around `trigger` (`[x, y, w, h]`)
-/// inside a viewport of `viewport_h`, as GPUI's `place`.
-pub fn place(trigger: [f32; 4], viewport_h: f32, menu_height: f32) -> Option<Placement> {
-    let (top, bottom) = (trigger[1], trigger[1] + trigger[3]);
-    if top < 0. || bottom > viewport_h {
-        return None;
-    }
-    let needed = menu_height + GAP;
-    if viewport_h - bottom >= needed {
-        Some(Placement::Below)
-    } else if top >= needed {
-        Some(Placement::Above)
-    } else {
-        None
-    }
-}
 
 pub fn menu_height(rows: usize, separators: usize) -> f32 {
     (rows as f32 * ROW + separators as f32 * 9. + 10.).min(320.)
@@ -81,37 +58,6 @@ pub fn item(key: impl Into<String>, label: &str, checked: bool, t: &Theme) -> El
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn trigger(top: f32) -> [f32; 4] {
-        [20., top, 200., 28.]
-    }
-
-    #[test]
-    fn menu_fits_below_when_there_is_room() {
-        assert_eq!(
-            place(trigger(100.), 600., menu_height(4, 0)),
-            Some(Placement::Below)
-        );
-    }
-
-    #[test]
-    fn menu_goes_above_when_only_the_top_has_room() {
-        assert_eq!(
-            place(trigger(200.), 230., menu_height(2, 0)),
-            Some(Placement::Above)
-        );
-    }
-
-    #[test]
-    fn menu_is_none_when_neither_side_fits() {
-        assert_eq!(place(trigger(50.), 100., menu_height(2, 0)), None);
-    }
-
-    #[test]
-    fn menu_is_none_when_the_trigger_is_partly_scrolled_out() {
-        assert_eq!(place(trigger(-4.), 600., menu_height(2, 0)), None);
-        assert_eq!(place(trigger(590.), 600., menu_height(2, 0)), None);
-    }
 
     #[test]
     fn menu_height_is_capped_at_320() {

@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rune::{Env, Key, KeyEvent, Mods, Runtime};
+use rune::{Env, Key, KeyEvent, Mods, QuitCleanupStatus, QuitReason, Runtime, Shell};
 use vela_core::{
     Auth, ConnectCancel, Error, askpass,
     config::{self, Server},
@@ -16,7 +16,7 @@ use vela_core::{
 use crate::{
     App, dialogs, form, sidebar,
     theme::Appearance,
-    workspace::{Connection, Dialog, Workspace},
+    workspace::{Connection, Dialog, UpdateState, Workspace, fake_release},
 };
 
 pub(crate) fn server(id: &str, name: &str, pinned: bool) -> Server {
@@ -40,19 +40,25 @@ pub(crate) fn runtime(dir: &Path, servers: Vec<Server>) -> Runtime<App> {
         Appearance::load(None).0,
         Workspace::with_servers(dir.to_owned(), servers),
     );
-    let mut rt = rune::App::new(crate::spec())
-        .with_state(app)
-        .headless_runtime(
-            (1100., 700.),
-            Env {
-                system_dark: false,
-                scale: 1.,
-            },
-        );
+    let mut rt = crate::app(app).headless_runtime(
+        (1100., 700.),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
     rt.frame(0.);
     // The startup load lands the same servers.
     settle(&mut rt, |app| !app.ws.loading);
     rt
+}
+
+pub(crate) fn rect(rt: &Runtime<App>, key: &str) -> [f32; 4] {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+        .unwrap_or_else(|| panic!("no element {key}"))
+        .rect
 }
 
 pub(crate) fn frames(rt: &mut Runtime<App>, n: usize) {
@@ -492,4 +498,402 @@ fn an_empty_list_offers_add_server() {
     rt.click("sidebar/add-first");
     frames(&mut rt, 2);
     assert!(matches!(rt.state.ws.dialog, Some(Dialog::Form(_))));
+}
+
+fn command(rt: &mut Runtime<App>, letter: char) {
+    rt.key(KeyEvent {
+        key: Key::Command(letter),
+        mods: if cfg!(target_os = "macos") {
+            Mods {
+                cmd: true,
+                ..Mods::NONE
+            }
+        } else {
+            Mods {
+                ctrl: true,
+                cmd: true,
+                ..Mods::NONE
+            }
+        },
+    });
+}
+
+/// Frames until the cleanup thread has answered.
+fn settle_quit(rt: &mut Runtime<App>) {
+    let start = Instant::now();
+    while rt.quit_cleanup_status() == QuitCleanupStatus::Waiting {
+        assert!(start.elapsed() < Duration::from_secs(5), "timed out");
+        std::thread::sleep(Duration::from_millis(5));
+        rt.frame(1. / 1000.);
+    }
+}
+
+#[test]
+fn quitting_closes_everything_once_and_says_so() {
+    let (_dir, mut rt) = with_connection(Connection::Disconnecting);
+    push_prompt(&mut rt, "alpha");
+    assert!(rt.state.ws.dialog.is_some());
+    rt.request_quit(QuitReason::User);
+    assert!(rt.state.ws.quitting);
+    assert!(rt.state.ws.connections.is_empty());
+    assert!(rt.state.ws.dialog.is_none() && rt.state.ws.prompts.is_empty());
+    rt.frame(1. / 60.);
+    assert!(rt.find("quitting").is_some());
+    assert!(rt.find("workspace").is_none());
+    settle_quit(&mut rt);
+    assert_eq!(rt.quit_cleanup_status(), QuitCleanupStatus::Completed);
+    // The cleanup took what was left to close, and nothing starts over.
+    assert!(rt.state.ws.take_shutdown().is_none());
+    rt.state.ws.begin_quit();
+    assert!(rt.state.ws.take_shutdown().is_none());
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn ctrl_q_quits_even_from_a_field_in_a_dialog() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = three(dir.path());
+    rt.click("sidebar/add");
+    frames(&mut rt, 3);
+    assert!(matches!(rt.state.ws.dialog, Some(Dialog::Form(_))));
+    command(&mut rt, 'q');
+    frames(&mut rt, 1);
+    assert_eq!(rt.shell_request, Some(Shell::Quit));
+}
+
+/// Rune's Window menu would close the window, and with it Vela.
+#[cfg(target_os = "macos")]
+#[test]
+fn command_w_outside_a_terminal_keeps_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = three(dir.path());
+    command(&mut rt, 'w');
+    frames(&mut rt, 2);
+    assert!(rt.shell_request.is_none() && !rt.state.ws.quitting);
+}
+
+#[test]
+fn a_server_with_open_edits_keeps_its_destination() {
+    const MESSAGE: &str =
+        "Close this server's edits before changing its destination or removing it.";
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = three(dir.path());
+    let edited = rt.state.ws.servers[0].clone();
+    rt.state.ws.edits.open_for_test(&edited);
+    rt.update(|s, tx| s.ws.open_dialog(Dialog::Delete("a".into()), tx));
+    frames(&mut rt, 30);
+    rt.click(dialogs::CONFIRM);
+    frames(&mut rt, 2);
+    assert!(rt.state.ws.dialog.is_none() && !rt.state.ws.saving);
+    assert_eq!(rt.state.ws.config_error, Some(MESSAGE));
+    assert_eq!(ids(&config::load(dir.path()).unwrap()), ["a", "b", "c"]);
+
+    // A new address is refused in the form; a new name is not.
+    rt.update(|s, tx| s.ws.open_form(Some("a"), tx));
+    frames(&mut rt, 3);
+    let Some(Dialog::Form(form)) = &mut rt.state.ws.dialog else {
+        panic!("edit form");
+    };
+    form.inputs[form::Field::Name as usize] = rune::TextEdit::new("Renamed");
+    form.inputs[form::Field::Host as usize] = rune::TextEdit::new("elsewhere.example");
+    rt.click(dialogs::CONFIRM);
+    frames(&mut rt, 2);
+    let Some(Dialog::Form(form)) = &mut rt.state.ws.dialog else {
+        panic!("the form stays open");
+    };
+    assert_eq!(form.message, Some(MESSAGE));
+    form.inputs[form::Field::Host as usize] = rune::TextEdit::new("a.example");
+    rt.click(dialogs::CONFIRM);
+    settle(&mut rt, |app| app.ws.dialog.is_none() && !app.ws.saving);
+    let saved = config::load(dir.path()).unwrap();
+    assert_eq!(saved[0].name, "Renamed");
+    assert_eq!(saved[0].host, "a.example");
+}
+
+#[test]
+fn servers_holding_the_default_socket_follow_the_setting() {
+    let agent = |socket: Option<&str>| Auth::Agent {
+        identity_pub: "/keys/id.pub".into(),
+        agent_socket: socket.map(Into::into),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut servers = vec![server("a", "Alpha", false), server("b", "Bravo", false)];
+    servers[0].auth = agent(Some("/run/global.sock"));
+    servers[1].auth = agent(Some("/run/own.sock"));
+    config::save(dir.path(), servers).unwrap();
+    crate::dev::TEST_CONFIG.with(|config| *config.borrow_mut() = Some(dir.path().to_owned()));
+    let settings = vela_core::settings::Settings {
+        agent_socket: Some("/run/global.sock".into()),
+        ..Default::default()
+    };
+    let app = App::with_workspace(Appearance::load(None).0, Workspace::new(None, settings));
+    let mut rt = crate::app(app).headless_runtime((1100., 700.), Env::default());
+    rt.frame(0.);
+    settle(&mut rt, |app| !app.ws.loading);
+    assert_eq!(rt.state.ws.servers[0].auth, agent(None));
+    assert_eq!(rt.state.ws.servers[1].auth, agent(Some("/run/own.sock")));
+    settle(&mut rt, |_| {
+        config::load(dir.path()).unwrap()[0].auth == agent(None)
+    });
+}
+
+#[test]
+fn a_double_click_selects_between_slashes_and_spaces() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = three(dir.path());
+    rt.click("sidebar/add");
+    frames(&mut rt, 3);
+    type_text(&mut rt, "web-1.example backup");
+    let key = form::input_key(form::Field::Name);
+    let [x, y, _, h] = rect(&rt, &key);
+    for _ in 0..2 {
+        rt.pointer_down(x + 14., y + h / 2.);
+        rt.pointer_up(x + 14., y + h / 2.);
+        rt.frame(1. / 60.);
+    }
+    let Some(Dialog::Form(form)) = &rt.state.ws.dialog else {
+        panic!("form");
+    };
+    assert_eq!(form.inputs[form::Field::Name as usize].range(), (0, 13));
+
+    // A third click takes the whole field.
+    rt.pointer_down(x + 14., y + h / 2.);
+    rt.pointer_up(x + 14., y + h / 2.);
+    rt.frame(1. / 60.);
+    let Some(Dialog::Form(form)) = &rt.state.ws.dialog else {
+        panic!("form");
+    };
+    assert_eq!(form.inputs[form::Field::Name as usize].range(), (0, 20));
+}
+
+#[test]
+fn scrolling_the_server_list_dismisses_its_row_menu() {
+    let dir = tempfile::tempdir().unwrap();
+    let servers = (0..40)
+        .map(|n| server(&format!("s{n}"), &format!("Server {n}"), false))
+        .collect();
+    let mut rt = runtime(dir.path(), servers);
+    let (x, y) = rt.find(&sidebar::select_key("s1")).unwrap();
+    rt.window_secondary_down(x, y);
+    rt.window_secondary_up(x, y);
+    frames(&mut rt, 3);
+    assert!(rt.state.ws.row_menu.is_some());
+    rt.wheel(x, y, -60.);
+    frames(&mut rt, 3);
+    assert!(rt.state.ws.row_menu.is_none());
+}
+
+/// macOS draws the title bar in the view: every column and overlay starts
+/// below it.
+#[test]
+fn the_title_bar_moves_the_workspace_and_its_overlays_down() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = three(dir.path());
+    let row = sidebar::row_key("a");
+    let before = rect(&rt, &row)[1];
+    let identity = rect(&rt, "main")[1];
+    assert!(rt.find("titlebar").is_none());
+    crate::dev::TEST_TITLEBAR.set(Some(32.));
+    rt.update(|_, _| ());
+    frames(&mut rt, 2);
+    assert_eq!(rect(&rt, "titlebar"), [0., 0., 1100., 32.]);
+    assert_eq!(rect(&rt, &row)[1], before + 32.);
+    assert_eq!(rect(&rt, "main")[1], identity + 32.);
+    rt.update(|s, tx| s.ws.open_settings(tx));
+    frames(&mut rt, 60);
+    let backdrop = rect(&rt, "settings/backdrop");
+    assert_eq!(backdrop, [0., 32., 1100., 668.]);
+    let panel = rect(&rt, crate::settings::PANEL);
+    assert!(panel[1] >= 32. && panel[1] + panel[3] <= 700.);
+    crate::dev::TEST_TITLEBAR.set(None);
+}
+
+#[test]
+fn cancelling_a_connection_clears_its_attempts_and_prompt() {
+    let cancel = ConnectCancel::new();
+    let watched = cancel.clone();
+    let (_dir, mut rt) = with_connection(Connection::Connecting {
+        attempt: 3,
+        cancel,
+        since: Instant::now(),
+    });
+    let destination = rt.state.ws.servers[0].connection_spec().destination();
+    rt.state.ws.password_attempts.insert(destination.clone(), 2);
+    push_prompt(&mut rt, &destination);
+    assert!(matches!(rt.state.ws.dialog, Some(Dialog::Prompt(_))));
+    rt.update(|s, tx| s.ws.cancel_connect("a", tx));
+    frames(&mut rt, 2);
+    assert!(watched.is_cancelled());
+    let ws = &rt.state.ws;
+    assert!(ws.connections.is_empty() && ws.password_attempts.is_empty());
+    assert!(ws.prompts.is_empty() && ws.dialog.is_none());
+}
+
+#[test]
+fn a_card_dropped_on_its_own_slot_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = three(dir.path());
+    let (x, y) = drag_rows(&mut rt, "b", 0.3);
+    assert_eq!(rt.state.ws.reorder.as_ref().unwrap().target.index, 1);
+    rt.pointer_up(x, y);
+    settle(&mut rt, |app| !app.ws.saving && app.ws.reorder.is_none());
+    assert_eq!(ids(&rt.state.ws.servers), ["a", "b", "c"]);
+}
+
+#[test]
+fn crossing_the_divider_changes_the_group_and_saves_the_pin() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = runtime(
+        dir.path(),
+        vec![
+            server("a", "Alpha", true),
+            server("b", "Bravo", true),
+            server("c", "Charlie", false),
+            server("d", "Delta", false),
+        ],
+    );
+    let (x, y) = drag_rows(&mut rt, "b", 1.2);
+    let target = rt.state.ws.reorder.as_ref().unwrap().target;
+    assert!(!target.pinned);
+    rt.pointer_up(x, y);
+    settle(&mut rt, |app| !app.ws.saving && app.ws.reorder.is_none());
+    let pins = |servers: &[Server]| {
+        servers
+            .iter()
+            .map(|server| (server.id.clone(), server.pinned))
+            .collect::<Vec<_>>()
+    };
+    let saved = config::load(dir.path()).unwrap();
+    assert_eq!(pins(&saved), pins(&rt.state.ws.servers));
+    assert!(
+        saved
+            .iter()
+            .any(|server| server.id == "b" && !server.pinned)
+    );
+    assert!(saved[0].id == "a" && saved[0].pinned);
+}
+
+#[test]
+fn without_pinned_servers_the_heading_takes_a_dropped_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = three(dir.path());
+    let (x, y) = rt.find(&sidebar::select_key("b")).unwrap();
+    let (_, top) = rt.find("sidebar/heading").unwrap();
+    rt.pointer_down(x, y);
+    frames(&mut rt, 1);
+    for step in 1..=12 {
+        rt.pointer_move(x, y + (top - y) * step as f32 / 12.);
+        frames(&mut rt, 1);
+    }
+    let target = rt.state.ws.reorder.as_ref().unwrap().target;
+    assert!(target.pinned && target.index == 0);
+    assert!(rt.find("sidebar/heading-zone").is_some());
+    rt.pointer_up(x, top);
+    settle(&mut rt, |app| !app.ws.saving && app.ws.reorder.is_none());
+    let saved = config::load(dir.path()).unwrap();
+    assert!(saved[0].id == "b" && saved[0].pinned);
+}
+
+#[test]
+fn the_updater_button_names_every_state() {
+    let release = fake_release();
+    let plain = |version: &str, is_downgrade| vela_core::updater::ReleaseInfo {
+        version: version.into(),
+        is_downgrade,
+        changelog: None,
+        ..release.clone()
+    };
+    let available = |release| UpdateState::Available {
+        release,
+        error: None,
+    };
+    for (state, expected, notes) in [
+        (UpdateState::Idle, "Check for updates", false),
+        (UpdateState::Checking, "Checking for updates…", false),
+        (available(release.clone()), "Download update · v0.2.0", true),
+        (
+            available(plain("0.2.0", false)),
+            "Download update · v0.2.0",
+            false,
+        ),
+        (
+            available(plain("0.1.3", true)),
+            "Return to the latest stable version · v0.1.3",
+            false,
+        ),
+        (
+            UpdateState::Installing {
+                release: release.clone(),
+                progress: 0.45,
+            },
+            "Installing update… 45%",
+            false,
+        ),
+    ] {
+        let (label, details) = sidebar::update_tooltip(&state);
+        assert_eq!(label, expected);
+        assert_eq!(!details.is_empty(), notes, "{expected}");
+    }
+}
+
+#[test]
+fn an_update_asks_first_and_can_be_dismissed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = three(dir.path());
+    rt.state.ws.update_state = UpdateState::Available {
+        release: fake_release(),
+        error: None,
+    };
+    for by_key in [false, true] {
+        rt.update(|s, tx| s.ws.confirm_update(tx));
+        frames(&mut rt, 30);
+        assert!(matches!(rt.state.ws.dialog, Some(Dialog::Update)));
+        if by_key {
+            key(&mut rt, Key::Escape);
+        } else {
+            rt.click(dialogs::CANCEL);
+        }
+        frames(&mut rt, 30);
+        assert!(rt.state.ws.dialog.is_none());
+        assert!(matches!(
+            rt.state.ws.update_state,
+            UpdateState::Available { error: None, .. }
+        ));
+    }
+}
+
+#[test]
+fn legacy_favorites_load_first_and_pinning_saves_version_two() {
+    let entry = |id: &str, favorite: bool| {
+        format!(
+            "[[servers]]\nid = \"{id}\"\nname = \"{id}\"\nhost = \"{id}.example\"\nport = 22\n\
+             user = \"ana\"\nfavorite = {favorite}\n[servers.auth]\nkind = \"password\"\n"
+        )
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("servers.toml");
+    let old = [
+        entry("zeta", true),
+        entry("beta", false),
+        entry("bravo", true),
+    ]
+    .join("\n");
+    std::fs::write(&path, format!("version = 1\n\n{old}")).unwrap();
+    crate::dev::TEST_CONFIG.with(|config| *config.borrow_mut() = Some(dir.path().to_owned()));
+    let app = App::with_workspace(
+        Appearance::load(None).0,
+        Workspace::new(None, Default::default()),
+    );
+    let mut rt = crate::app(app).headless_runtime((1100., 700.), Env::default());
+    rt.frame(0.);
+    settle(&mut rt, |app| !app.ws.loading);
+    assert_eq!(ids(&rt.state.ws.servers), ["bravo", "zeta", "beta"]);
+    rt.click(&sidebar::select_key("beta"));
+    frames(&mut rt, 2);
+    rt.click(&sidebar::pin_key("beta"));
+    settle(&mut rt, |app| !app.ws.saving);
+    assert!(rt.state.ws.servers.iter().all(|server| server.pinned));
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("version = 2") && text.contains("pinned"));
+    assert!(!text.contains("favorite"));
 }

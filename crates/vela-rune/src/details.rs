@@ -361,6 +361,19 @@ fn error_banner(ws: &Workspace, id: &str, error: &Error, t: &Theme) -> El {
         .child(actions)
 }
 
+/// The panel behind the details, which also fills their part of the title bar.
+pub fn background(ws: &Workspace, t: &Theme) -> Color {
+    let connected = ws
+        .selected
+        .as_ref()
+        .is_some_and(|id| matches!(ws.connections.get(id), Some(Connection::Connected { .. })));
+    if t.glassy && !connected {
+        t.chrome(t.background)
+    } else {
+        t.chrome(t.panel)
+    }
+}
+
 pub fn view(ws: &Workspace, t: &Theme, cx: &mut Cx<App>) -> El {
     if let Some(server) = ws.selected_server()
         && let Some(Connection::Connected { .. }) = ws.connections.get(&server.id)

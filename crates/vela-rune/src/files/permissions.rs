@@ -348,10 +348,6 @@ impl PermissionsDialog {
     pub fn pane(&self) -> u64 {
         self.pane
     }
-
-    pub fn running(&self) -> bool {
-        self.running.is_some()
-    }
 }
 
 fn dialog_mut<'a>(s: &'a mut App, server: &str) -> Option<&'a mut PermissionsDialog> {

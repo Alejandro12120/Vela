@@ -31,7 +31,7 @@ use crate::{
     App,
     components::{
         button::{self, ButtonStyle, Variant, icon_text_button, small_icon_text_button},
-        text_input,
+        text_input::{self, Edits as _},
     },
     details::{HEADER_BUTTON_CHROME, label_width},
     icons::{IconName, icon, sized},
@@ -50,8 +50,6 @@ const GUARD: Duration = if cfg!(test) {
 } else {
     APPROVAL_GUARD
 };
-/// How long closing the window waits for the worker to drop its agents.
-const SHUTDOWN_WAIT: Duration = Duration::from_secs(1);
 
 pub const OVERLAY: &str = "mcp-live";
 pub const APPROVAL: &str = "mcp-approval";
@@ -187,6 +185,7 @@ impl Live {
         self.armed && self.shown == Some(id)
     }
 
+    #[cfg(test)]
     pub fn denial_open(&self) -> bool {
         self.denial.is_some()
     }
@@ -195,6 +194,7 @@ impl Live {
         self.denial.as_mut().map(|denial| &mut denial.edit)
     }
 
+    #[cfg(test)]
     pub fn selected(&self) -> Option<u64> {
         self.selected
     }
@@ -294,13 +294,6 @@ impl Workspace {
             }
         });
         self.mcp_live.worker = Some(worker);
-    }
-
-    /// Stops the worker as the window closes: its agents lose their
-    /// connection and nothing they were waiting for is allowed.
-    pub fn stop_mcp(&mut self) {
-        let ended = self.mcp_live.stop();
-        let _ = ended.recv_timeout(SHUTDOWN_WAIT);
     }
 
     fn mcp_backend(&self) -> Backend {
@@ -1095,7 +1088,7 @@ fn reason(ws: &Workspace, id: u64, t: &Theme) -> El {
     .grow(1.)
     .shrink()
     .min_w(0.)
-    .on_edit_opt(|s: &mut App| s.ws.mcp_live.reason())
+    .edits(|s: &mut App| s.ws.mcp_live.reason())
     .on_input_key(move |s: &mut App, event, tx: &mut Tx| match event.key {
         Key::Enter => {
             s.ws.deny_approval(id, tx);

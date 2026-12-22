@@ -154,6 +154,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_dev_override_is_not_replaced_by_the_saved_size() {
+        let mut shared = Shared::new(Some(20.));
+        shared.apply_saved(Some(13.));
+        assert_eq!(shared.effective_size(11.), 20.);
+        let mut shared = Shared::new(None);
+        shared.apply_saved(Some(13.));
+        assert_eq!(shared.effective_size(11.), 13.);
+    }
+
+    #[test]
     fn saved_sizes_are_clamped_and_dev_overrides_win() {
         let mut shared = Shared::new(None);
         shared.apply_saved(Some(100.));

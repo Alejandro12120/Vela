@@ -266,15 +266,19 @@ impl TermPane {
 
     /// Ends the PTY and its wake thread. True when the tab state changed.
     pub fn stop(&mut self) -> bool {
+        self.close();
+        self.tab_changed()
+    }
+
+    /// Ends the shell; the thread returned finishes once its process has.
+    pub fn close(&mut self) -> Option<std::thread::JoinHandle<()>> {
         self.ready_to_spawn.take();
         self.title = None;
         self.stop_bridge();
         self.hashes.clear();
-        if let Some(terminal) = self.terminal.take() {
-            // Dropping the PTY joins its I/O thread: do it off the UI thread.
-            std::thread::spawn(move || drop(terminal));
-        }
-        self.tab_changed()
+        // Dropping the PTY joins its I/O thread: do it off the UI thread.
+        let terminal = self.terminal.take()?;
+        Some(std::thread::spawn(move || drop(terminal)))
     }
 
     fn stop_bridge(&mut self) {
@@ -563,6 +567,7 @@ impl TermPane {
         self.tracking = width - advance;
     }
 
+    #[cfg(test)]
     pub fn cell(&self) -> (f32, f32) {
         self.cell
     }
@@ -609,6 +614,7 @@ impl TermPane {
         self.refresh();
     }
 
+    #[cfg(test)]
     pub fn grid_size(&self) -> Option<GridSize> {
         self.size
     }
@@ -871,6 +877,7 @@ impl TermPane {
         self.foreground = foreground;
     }
 
+    #[cfg(test)]
     pub fn screen_text(&self) -> String {
         self.rows
             .iter()
@@ -1264,12 +1271,6 @@ impl TermPane {
             self.refresh();
         }
         true
-    }
-
-    pub fn display_offset(&self) -> usize {
-        self.terminal
-            .as_ref()
-            .map_or(0, |terminal| terminal.grid.lock().grid().display_offset())
     }
 }
 

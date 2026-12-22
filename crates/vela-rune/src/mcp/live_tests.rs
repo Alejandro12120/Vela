@@ -20,13 +20,13 @@ use super::{
         ACTIVITY, ACTIVITY_DISMISS, ADD_REASON, AGENTS, APPROVAL, APPROVAL_GUARD, GRANTS, Grant,
         KILL, NEXT, REASON, TARGET, TEMPORARY, TEMPORARY_COUNT, deny_key, filter_key, revoke_key,
     },
-    tests::{private_dir, rect, settled},
+    tests::{private_dir, settled},
 };
 use crate::{
     App,
     settings::nav,
     sidebar,
-    tests::{frames, server},
+    tests::{frames, rect, server},
     workspace::Dialog,
 };
 
@@ -166,7 +166,8 @@ fn saves_publish_to_the_running_broker_and_closing_removes_the_socket() {
     assert_eq!(rt.state.ws.mcp_live.broker.state().config, saved);
     assert!(saved.share_ui_context);
 
-    rt.state.ws.stop_mcp();
+    rt.state.ws.begin_quit();
+    rt.state.ws.take_shutdown().unwrap().wait();
     assert!(!socket.exists());
 }
 

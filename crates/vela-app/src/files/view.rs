@@ -357,8 +357,8 @@ fn path_bar(pane: &Pane, t: &Theme) -> El {
         with_pane(s, id, tx, |pane, _| pane.path_focus(focused));
     });
     // A long path shows its tail while the field is not focused. Rune rests a
-    // blurred field at its start, so the blurred field hides its text and an
-    // end-aligned copy under it shows the tail. The field stays on top and
+    // blurred field at its start, so the blurred field hides its text and a copy
+    // under it, cut at the head, shows the tail. The field stays on top and
     // takes every click, and the tree keeps one shape so focusing the field
     // doesn't remount it.
     let focused = pane.input.focused;
@@ -372,21 +372,13 @@ fn path_bar(pane: &Pane, t: &Theme) -> El {
         .px(9.)
         .inert()
         .child(
-            row()
-                .w_full()
-                .h_full()
-                .items_center()
-                .justify_end()
-                .clip_x()
-                .child(
-                    el().min_w_frac(1.).child(
-                        text(pane.input.text.clone())
-                            .font(type_::BODY)
-                            .color(if focused { Color::TRANSPARENT } else { t.text })
-                            .nowrap()
-                            .a11y_hidden(),
-                    ),
-                ),
+            row().w_full().h_full().items_center().child(
+                text(pane.input.text.clone())
+                    .font(type_::BODY)
+                    .color(if focused { Color::TRANSPARENT } else { t.text })
+                    .truncate_head()
+                    .a11y_hidden(),
+            ),
         );
     let field = el()
         .w_full()

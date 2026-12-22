@@ -37,6 +37,9 @@ const ZONE_H: f32 = ROW_H;
 const LIST_END: f32 = 8.;
 /// Where the list starts in the window: padding, heading and gap.
 pub const LIST_TOP: f32 = 52.;
+const PIN_W: f32 = 24.;
+/// The pin button's part of a card's text area, with a gap before it.
+const PIN_ROOM: f32 = PIN_W + 4.;
 /// Pointer travel before a press on a row becomes a drag.
 const DRAG_THRESHOLD: f32 = 4.;
 pub const MENU_WIDTH: f32 = 200.;
@@ -581,15 +584,16 @@ pub fn status(connection: Option<&Connection>, t: &Theme) -> (&'static str, Colo
 }
 
 /// Line 1: the server's icon and name. Line 2: the status dot, centred
-/// under the icon, and `user@host`.
-fn labels(server: &Server, connection: Option<&Connection>, t: &Theme, end_padding: bool) -> El {
+/// under the icon, and `user@host`. Both end before the pin button whether it
+/// shows or not, so they keep their place when it appears.
+fn labels(server: &Server, connection: Option<&Connection>, t: &Theme) -> El {
     let (_, color) = status(connection, t);
     let pulse = matches!(connection, Some(Connection::Connecting { .. }));
     col()
         .grow(1.)
         .shrink()
         .min_w(0.)
-        .pr(if end_padding { 28. } else { 0. })
+        .pr(PIN_ROOM)
         .child(
             row()
                 .items_center()
@@ -683,7 +687,7 @@ fn server_row(server: &Server, y: f32, floating: bool, ws: &Workspace, t: &Theme
         .border(1., Color::TRANSPARENT)
         .focus_border(t.accent)
         .no_focus_ring()
-        .child(labels(server, connection, t, shown && !floating))
+        .child(labels(server, connection, t))
         .on_key(keyboard)
         .on_press(select)
         .on_double_press(open)
@@ -701,8 +705,8 @@ fn server_row(server: &Server, y: f32, floating: bool, ws: &Workspace, t: &Theme
         .role("button")
         .label(if server.pinned { "Unpin" } else { "Pin" })
         .help(if server.pinned { "Unpin" } else { "Pin" })
-        .absolute(WIDTH - 24. - 24. - 6., (CARD_H - 28.) / 2.)
-        .size(24., 28.)
+        .absolute(WIDTH - 24. - PIN_W - 6., (CARD_H - 28.) / 2.)
+        .size(PIN_W, 28.)
         .items_center()
         .justify_center()
         .radius(6.)

@@ -76,6 +76,10 @@ the GPUI app is `15fb4c4`. The go/no-go spike is on `spike/rune-ui`.
     panel and 3.31:1 on the sidebar, and the ring 5.17:1. Vela dark gives
     3.65:1, 3.49:1 and 6.70:1. Primary labels keep 4.5:1. The themes' own
     primary hover, unchanged from GPUI, goes down to 4.30:1 (Amber light).
+  - **f. Room for the pin button** (user request 2026-12-22). A server card's
+    two lines always end before the pin button, which used to cover the end of
+    a long address. Long names and addresses are cut 28 px sooner even while
+    the button is hidden, so that nothing moves when it appears.
 
   Anything the spike added that GPUI does not have is out: no "This
   Computer" sidebar card, no "This Computer / Local shell · 142×64" header,

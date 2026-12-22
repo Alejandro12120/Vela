@@ -278,6 +278,92 @@ fn a_card_dragged_by_one_and_six_tenths_rows_targets_two_slots_further() {
     );
 }
 
+/// The pin button's place against the glyphs of the card's two lines.
+#[track_caller]
+fn assert_text_clears_the_pin(rt: &Runtime<App>, id: &str, when: &str) -> Vec<[f32; 4]> {
+    let elements = rt.elements();
+    let pin = rect(rt, &sidebar::pin_key(id));
+    let row = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some(&*sidebar::row_key(id)))
+        .unwrap();
+    let texts: Vec<[f32; 4]> = elements
+        .iter()
+        .filter(|e| e.text.is_some() && !e.exiting && e.path.starts_with(&row.path))
+        .map(|e| {
+            let width = e.text_size.map_or(e.rect[2], |size| size[0].max(e.rect[2]));
+            [e.rect[0], e.rect[1], width, e.rect[3]]
+        })
+        .collect();
+    assert_eq!(texts.len(), 2, "{when}");
+    for text in &texts {
+        assert!(
+            text[0] + text[2] <= pin[0],
+            "{when}: {text:?} under {pin:?}"
+        );
+    }
+    texts
+}
+
+#[test]
+fn a_cards_text_ends_before_the_pin_button_and_never_moves() {
+    let dir = tempfile::tempdir().unwrap();
+    let long = "A server with quite a long name for this narrow list";
+    let mut servers = vec![
+        server("p", long, true),
+        server("a", long, false),
+        server("b", "Bravo", false),
+    ];
+    for server in &mut servers {
+        server.user = "administrator".into();
+        server.host = "analytics.internal.example.org".into();
+    }
+    let mut rt = runtime(dir.path(), servers);
+    let rt = &mut rt;
+    frames(rt, 60);
+    for id in ["p", "a", "b"] {
+        rt.pointer_move(900., 600.);
+        frames(rt, 30);
+        let rest = assert_text_clears_the_pin(rt, id, "at rest");
+        let still = |rt: &Runtime<App>, when: &str| {
+            assert_eq!(
+                assert_text_clears_the_pin(rt, id, when),
+                rest,
+                "{id} {when}"
+            );
+        };
+        let (x, y) = rt.find(&sidebar::select_key(id)).unwrap();
+        rt.pointer_move(x, y);
+        for _ in 0..12 {
+            rt.frame(1. / 60.);
+            still(rt, "hovered");
+        }
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..12 {
+            rt.frame(1. / 60.);
+            still(rt, "selected");
+        }
+        rt.pointer_move(900., 600.);
+        frames(rt, 12);
+        still(rt, "selected without the pointer");
+        rt.update(move |_, tx| tx.focus(sidebar::pin_key(id), true));
+        frames(rt, 12);
+        still(rt, "focused");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.frame(1. / 60.);
+        rt.pointer_move(x, y + 6.);
+        rt.frame(1. / 60.);
+        assert!(rt.state.ws.reorder.is_some());
+        assert_text_clears_the_pin(rt, id, "dragged");
+        key(rt, Key::Escape);
+        rt.pointer_up(x, y + 6.);
+        frames(rt, 60);
+        still(rt, "dropped");
+    }
+}
+
 #[test]
 fn pressing_escape_during_a_drag_cancels_without_saving() {
     let dir = tempfile::tempdir().unwrap();

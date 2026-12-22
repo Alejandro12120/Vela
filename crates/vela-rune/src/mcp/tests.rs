@@ -66,9 +66,16 @@ fn press(rt: &mut Runtime<App>, key: Key) {
 
 fn sheet(dir: &Path) -> Runtime<App> {
     let mut rt = settled(dir, vec![server("fixture", "Fixture", false)]);
-    rt.update(|s, tx| s.ws.open_mcp_server("fixture".into(), tx));
-    frames(&mut rt, 30);
+    open_sheet(&mut rt);
     rt
+}
+
+/// Opens the sheet and waits for it to read mcp.toml again: until then Save
+/// is disabled, and the draft is replaced when the read ends.
+fn open_sheet(rt: &mut Runtime<App>) {
+    rt.update(|s, tx| s.ws.open_mcp_server("fixture".into(), tx));
+    settle(rt, |app| !app.ws.mcp.loading);
+    frames(rt, 30);
 }
 
 fn saved(rt: &mut Runtime<App>) {
@@ -142,8 +149,7 @@ fn the_server_sheet_needs_changes_and_confirms_a_discard() {
     press(&mut rt, Key::Escape);
     assert!(!rt.state.ws.mcp.is_open());
 
-    rt.update(|s, tx| s.ws.open_mcp_server("fixture".into(), tx));
-    frames(&mut rt, 30);
+    open_sheet(&mut rt);
     let draft = rt.state.ws.mcp.server_draft().unwrap();
     draft.policy.hide_server_identity = Some(false);
     rt.update(|_, _| {});

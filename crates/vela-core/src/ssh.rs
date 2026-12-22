@@ -190,7 +190,8 @@ impl ConnectionSpec {
             ),
         }
         // Profiles may use different credentials or folders on the same SSH
-        // endpoint. Keep their masters independent even when OpenSSH's %C matches.
+        // endpoint, and two Vela windows may use the same profile. Keep their
+        // masters independent even when OpenSSH's %C matches.
         #[cfg(unix)]
         {
             let control = self.control_prefix().map_or_else(
@@ -223,12 +224,20 @@ impl ConnectionSpec {
         args
     }
 
+    /// Names this process's sockets for the profile: the profile, then the PID.
+    /// Its 17 bytes are all that fits beside `%C` in a macOS socket path.
     #[cfg(unix)]
     fn control_prefix(&self) -> Option<String> {
+        self.profile_prefix()
+            .map(|profile| format!("{profile}{:08x}_", std::process::id()))
+    }
+
+    #[cfg(unix)]
+    fn profile_prefix(&self) -> Option<String> {
         self.server_id.as_ref().map(|id| {
             let digest = Sha256::digest(id.as_bytes());
-            let prefix = u64::from_be_bytes(digest[..8].try_into().expect("8 digest bytes"));
-            format!("{prefix:016x}-")
+            let prefix = u32::from_be_bytes(digest[..4].try_into().expect("4 digest bytes"));
+            format!("{prefix:08x}")
         })
     }
 }
@@ -731,8 +740,8 @@ fn master_pid(output: &[u8]) -> Option<u32> {
 }
 
 #[cfg(unix)]
-/// A master is an orphan unless its parent is a live process named `vela`;
-/// in that case a second application instance owns the socket.
+/// A master is an orphan unless its parent is a live process named `vela`,
+/// which then still uses the socket.
 fn is_orphan(parent_comm: Option<&str>) -> bool {
     parent_comm.and_then(|comm| comm.rsplit('/').next()) != Some("vela")
 }
@@ -741,6 +750,9 @@ fn is_orphan(parent_comm: Option<&str>) -> bool {
 /// Removes a socket left by a killed master. Returns the effective path even
 /// when nothing needed removing, so the session can wait for orphan cleanup.
 async fn clear_stale_socket(spec: &ConnectionSpec, directory: &Path) -> Option<PathBuf> {
+    if let Some(profile) = spec.profile_prefix() {
+        end_abandoned_masters(directory, &profile).await;
+    }
     if control_sockets(directory, spec.control_prefix().as_deref())
         .is_ok_and(|paths| paths.is_empty())
     {
@@ -765,6 +777,52 @@ async fn clear_stale_socket(spec: &ConnectionSpec, directory: &Path) -> Option<P
         let _ = fs::remove_file(path);
     }
     path
+}
+
+#[cfg(unix)]
+/// Ends the masters that a killed Vela left for this profile and removes their
+/// sockets. Those of an instance that is still running are left alone.
+async fn end_abandoned_masters(directory: &Path, profile: &str) {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let abandoned = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| socket_owner(name, profile))
+            .is_some_and(|pid| !process_exists(pid));
+        if !abandoned || !entry.file_type().is_ok_and(|kind| kind.is_socket()) {
+            continue;
+        }
+        let path = entry.path();
+        let _ = timeout(EXIT_TIMEOUT, async {
+            Mux::connect(&path).await?.terminate().await
+        })
+        .await;
+        let _ = fs::remove_file(&path);
+    }
+}
+
+#[cfg(unix)]
+/// The PID in the name of a socket made with `control_prefix` for `profile`.
+fn socket_owner(name: &str, profile: &str) -> Option<libc::pid_t> {
+    let (pid, hash) = name.strip_prefix(profile)?.split_once('_')?;
+    let hex = |text: &str, len| {
+        text.len() == len && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+    };
+    if !hex(pid, 8) || !hex(hash, 40) {
+        return None;
+    }
+    let pid = libc::pid_t::try_from(u32::from_str_radix(pid, 16).ok()?).ok()?;
+    (pid > 0).then_some(pid)
+}
+
+#[cfg(unix)]
+fn process_exists(pid: libc::pid_t) -> bool {
+    // SAFETY: signal 0 only checks whether the process exists.
+    let found = unsafe { libc::kill(pid, 0) } == 0;
+    found || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
 }
 
 #[cfg(unix)]
@@ -1333,6 +1391,36 @@ mod tests {
                 "tester@test.example",
             ]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sockets_name_their_profile_and_process() {
+        let mut spec = ConnectionSpec::new("host".into(), 22, "user".into(), Auth::Password);
+        assert_eq!(spec.control_prefix(), None);
+        spec.server_id = Some("a".into());
+        let profile = spec.profile_prefix().unwrap();
+        let prefix = spec.control_prefix().unwrap();
+        // A longer prefix would not fit in a macOS socket path.
+        assert_eq!(prefix.len(), 17);
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+        let name = format!("{prefix}{hash}");
+        let own = std::process::id() as libc::pid_t;
+        assert_eq!(socket_owner(&name, &profile), Some(own));
+
+        spec.server_id = Some("b".into());
+        assert_eq!(socket_owner(&name, &spec.profile_prefix().unwrap()), None);
+        for other in [
+            // Earlier versions, without a PID.
+            format!("{profile}00000001-{hash}"),
+            // Not a PID that can be checked.
+            format!("{profile}00000000_{hash}"),
+            format!("{profile}ffffffff_{hash}"),
+            // OpenSSH's temporary name while it creates the socket.
+            format!("{profile}00000001_{hash}.AbCdEfGhIjKlMnOp"),
+        ] {
+            assert_eq!(socket_owner(&other, &profile), None, "{other}");
+        }
     }
 
     #[cfg(unix)]

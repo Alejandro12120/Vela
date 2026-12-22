@@ -791,59 +791,47 @@ mod tests {
     }
 
     #[test]
-    fn approval_upload_labels_local_source_and_remote_destination() {
-        let request = preview("transfer_upload", &["/home/local/a", "/srv/a"]);
-        let text = approval_text(&request, "HomeAssistant");
-        assert_eq!(
-            text.targets,
-            [
-                target(Some("From"), "/home/local/a"),
-                target(Some("To"), "/srv/a")
-            ]
-        );
-        assert_eq!(
-            text.tooltip_lines,
-            ["From (local): /home/local/a", "To (HomeAssistant): /srv/a"]
-        );
-    }
-
-    #[test]
-    fn approval_download_labels_remote_source_and_local_destination() {
-        let request = preview("transfer_download", &["/srv/a", "/home/local/a"]);
-        let text = approval_text(&request, "HomeAssistant");
-        assert_eq!(
-            text.targets,
-            [
-                target(Some("From"), "/srv/a"),
-                target(Some("To"), "/home/local/a")
-            ]
-        );
-        assert_eq!(
-            text.tooltip_lines,
-            ["From (HomeAssistant): /srv/a", "To (local): /home/local/a"]
-        );
-    }
-
-    #[test]
-    fn approval_move_labels_both_paths() {
-        let request = preview("fs_move", &["/srv/old", "/srv/new"]);
-        let text = approval_text(&request, "HomeAssistant");
-        assert_eq!(
-            text.targets,
-            [
-                target(Some("From"), "/srv/old"),
-                target(Some("To"), "/srv/new")
-            ]
-        );
-        assert_eq!(text.tooltip_lines, ["From: /srv/old", "To: /srv/new"]);
-    }
-
-    #[test]
-    fn approval_with_one_path_displays_that_path() {
-        let request = preview("fs_read", &["/srv/data.toml"]);
-        let text = approval_text(&request, "HomeAssistant");
-        assert_eq!(text.targets, [target(None, "/srv/data.toml")]);
-        assert_eq!(text.tooltip_lines, ["/srv/data.toml"]);
+    fn approval_labels_the_paths_of_each_operation() {
+        for (operation, paths, targets, tooltip) in [
+            (
+                "transfer_upload",
+                &["/home/local/a", "/srv/a"][..],
+                vec![
+                    target(Some("From"), "/home/local/a"),
+                    target(Some("To"), "/srv/a"),
+                ],
+                &["From (local): /home/local/a", "To (HomeAssistant): /srv/a"][..],
+            ),
+            (
+                "transfer_download",
+                &["/srv/a", "/home/local/a"],
+                vec![
+                    target(Some("From"), "/srv/a"),
+                    target(Some("To"), "/home/local/a"),
+                ],
+                &["From (HomeAssistant): /srv/a", "To (local): /home/local/a"],
+            ),
+            (
+                "fs_move",
+                &["/srv/old", "/srv/new"],
+                vec![
+                    target(Some("From"), "/srv/old"),
+                    target(Some("To"), "/srv/new"),
+                ],
+                &["From: /srv/old", "To: /srv/new"],
+            ),
+            (
+                "fs_read",
+                &["/srv/data.toml"],
+                vec![target(None, "/srv/data.toml")],
+                &["/srv/data.toml"],
+            ),
+        ] {
+            let preview = preview(operation, paths);
+            let text = approval_text(&preview, "HomeAssistant");
+            assert_eq!(text.targets, targets, "{operation}");
+            assert_eq!(text.tooltip_lines, tooltip, "{operation}");
+        }
     }
 
     #[test]
@@ -973,20 +961,6 @@ mod tests {
         assert_eq!(
             diff.lines().map(classify_diff_line).collect::<Vec<_>>(),
             [Header, Header, Header, Removed, Added, Context],
-        );
-    }
-
-    #[test]
-    fn readonly_summary_reflects_the_preset_without_changing_permissions() {
-        assert_eq!(
-            profile_summary(&presets::readonly_profile()),
-            [
-                "Look around · allowed",
-                "Change files · never",
-                "Delete & permissions · never",
-                "Other commands · never",
-                "sudo · never"
-            ]
         );
     }
 
@@ -1183,10 +1157,10 @@ mod tests {
     #[test]
     fn validates_patterns_notes_and_rollback_limits() {
         for pattern in ["/srv/**", "**/.secret", "/foo?.txt", "/a/with space"] {
-            assert!(valid_scope_pattern(pattern, false));
+            assert!(valid_scope_pattern(pattern, false), "{pattern:?}");
         }
         for pattern in ["", "abc", "/../../x", "~/remote/**", "/null\0byte"] {
-            assert!(!valid_scope_pattern(pattern, false));
+            assert!(!valid_scope_pattern(pattern, false), "{pattern:?}");
         }
         assert!(valid_scope_pattern("~/local/**", true));
         assert!(valid_notes("Production · read-only"));

@@ -23,7 +23,7 @@ use super::{
 use crate::{
     App,
     components::{
-        button::{ButtonStyle, Variant, small_button, tab_icon_button},
+        button::{ButtonStyle, Variant, small_button, tag_remove_button},
         radio::radio_dot,
         segmented::{Options, segmented},
     },
@@ -1300,7 +1300,7 @@ fn rule_list(
         if inputs.is_some() {
             let remove = format!("Remove {value}");
             chip = chip.child(
-                tab_icon_button(rule_remove_key(rule, index), &remove, IconName::Close, t)
+                tag_remove_button(rule_remove_key(rule, index), &remove, t)
                     .help(remove.clone())
                     .on_press(move |s: &mut App, _: &mut Tx| {
                         s.ws.update_rules(rule, |list| {

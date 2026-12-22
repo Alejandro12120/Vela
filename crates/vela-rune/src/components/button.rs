@@ -210,6 +210,15 @@ pub fn ghost_icon_button(key: impl Into<String>, label: &str, name: IconName, t:
 
 /// A borderless 18 px control for compact tab strips, with a 12 px icon.
 pub fn tab_icon_button(key: impl Into<String>, label: &str, name: IconName, t: &Theme) -> El {
+    compact(key, label, t).child(sized(name, 12.).color(t.secondary_text).group_color(t.text))
+}
+
+/// The 18 px × that removes a tag, with a 16 px glyph in the text colour.
+pub fn tag_remove_button(key: impl Into<String>, label: &str, t: &Theme) -> El {
+    compact(key, label, t).child(icon(IconName::Close).color(t.text))
+}
+
+fn compact(key: impl Into<String>, label: &str, t: &Theme) -> El {
     ghost(
         row()
             .key(key.into())
@@ -223,5 +232,4 @@ pub fn tab_icon_button(key: impl Into<String>, label: &str, name: IconName, t: &
             .hover_group(),
         t,
     )
-    .child(sized(name, 12.).color(t.secondary_text).group_color(t.text))
 }

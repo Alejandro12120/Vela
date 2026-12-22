@@ -175,6 +175,8 @@ impl Workspace {
     pub(super) fn finish_glass_drag(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.settings_page.glass_drag.take().is_some() {
             self.save_glass(window, cx);
+            // `save_glass` may have saved nothing while other settings waited.
+            self.save_waiting_settings(window, cx);
         }
     }
 
@@ -278,5 +280,26 @@ mod tests {
             assert_eq!(theme.chrome(theme.background).a, 1.);
             assert_eq!(theme.content(theme.panel).a, 1.);
         });
+    }
+
+    #[gpui::test]
+    fn settings_changed_during_a_drag_are_saved_when_it_ends(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        crate::dev::TEST_CONFIG.with(|config| *config.borrow_mut() = Some(dir.path().to_owned()));
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::new(None, None, None, window, cx));
+        cx.run_until_parked();
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.settings_page.glass_drag = Some(GlassDrag {
+                zone: Zone::Chrome,
+                bounds: Bounds::default(),
+            });
+            let mut next = workspace.settings.clone();
+            next.include_prereleases = true;
+            workspace.save_settings(next, window, cx);
+            workspace.finish_glass_drag(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(Settings::load(dir.path()).unwrap().include_prereleases);
     }
 }

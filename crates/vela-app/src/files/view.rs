@@ -964,7 +964,6 @@ fn row_view(pane: &Pane, index: usize, style: &RowStyle) -> El {
         .key(format!("{}/name", pane.row_key(&path)))
         .items_center()
         .min_w(64.)
-        .max_w_frac(1.)
         .h_full()
         .child(file_icon_el)
         .child(name_cell);
@@ -975,6 +974,9 @@ fn row_view(pane: &Pane, index: usize, style: &RowStyle) -> El {
     // Unselected rows keep the drag on the icon and name, so their blank
     // space can start a selection box.
     // The name keeps its own press in both states, so the second press of a
+        // It gives way to the indent and the disclosure, so a long name ends
+        // in an ellipsis inside the column.
+        .shrink()
     // double click lands on the element the first one did (Rune counts
     // clicks per element) even though the first selects the row.
     let row_handle = selected && editing.is_none();

@@ -774,8 +774,8 @@ Each phase lists here what still differs from GPUI and why.
   asks for focus-visible. Text fields keep GPUI's border on any focus (F1), as
   browsers do for `:focus-visible` on inputs.
 - **Tooltips** (F0): Rune's `El::help` tooltips use GPUI's surface: raised,
-  1 px border, 6 px radius, 8×4 px padding, 12 px text. Their delay and fade
-  are Rune's.
+  1 px border, 6 px radius, 8×4 px padding, 12 px text. Their delay is Rune's.
+  They later got a small shadow (see [Intended differences](#intended-differences-after-the-migration)).
 - **F1 captures** (`/var/tmp/vela-rune-f1-captures/`, light and dark, 736
   and 1100 px; changes a–c aside):
   - Text in the details pane, the row menu and dialogs sits 1–2 px lower
@@ -828,6 +828,61 @@ Each phase lists here what still differs from GPUI and why.
     Profile…. GPUI shows only the text.
   - The Agents button and the chosen activity filter show their open or
     selected state with change e's neutral border instead of the accent.
+
+## Intended differences after the migration
+
+A review of every screen after the switch-over (`feat/ui-polish`, 2026-12-22)
+changed these on purpose. They replace "1:1 with GPUI" where the two differ.
+Places, controls and flows are the same, and so are the MCP approvals' texts,
+order, focus rules and guard.
+
+- **Colours.** In the built-in Vela theme, `selection` and `hover` step further
+  from the surfaces (light `#ebebeb` and `#f4f4f4`, dark `#343434` and
+  `#2b2b2b`), hover less than selection. The dark `border` is `#303030`. The
+  other built-in themes derive these from their own colours and user themes keep
+  the values in their files. There are no new tokens.
+- **Status dots** are 8 px, so they are round at 125 % and 150 %.
+- **Motion.** Menus and popovers take 0.12 s both ways (`motion::pop`), dialogs
+  0.18 s in and 0.12 s out. A menu opened at the pointer comes from below, so
+  that none of its items is under the pointer while it moves. A dialog's panel
+  only moves, since the layer behind it already fades.
+- **Reduce Motion.** Rune drops movement but still fades. `Theme::still` carries
+  the setting to the motion helpers, which then show the end state at once.
+- **Menus over the window.** The file menu and the source menu are layers of the
+  window (`files::view::menus`), because Rune clips an anchored overlay to its
+  clipping ancestors. Settings menus end where their button ends.
+- **Destructive actions.** What cannot be undone has one red button
+  (`button::danger`): Delete in remote panes, Delete Server and clearing edit
+  copies. Move to Trash has the ordinary primary button. Delete questions name
+  the item.
+- **File panes.** The item count waits for the first listing, a folder that
+  can't be read says so with the server's reason, long names end in an ellipsis,
+  dates start 6 px after sizes, and a path field shows an ellipsis when the start
+  of its path is out of view.
+- **Transfers.** The closed strip shows why a transfer failed. Errors carry the
+  server's message instead of the library's debug text. Conflicts have Cancel
+  Job on the left and the three answers on the right, in one row.
+- **Header.** In a narrow or crowded header the buttons give up their labels
+  before the server's name shrinks.
+- **Terminal tabs.** The active tab stays in view, the last one together with
+  the + button, and tabs beyond an edge fade.
+- **Settings.** The glass sliders say "How opaque …", the scroll bar keeps clear
+  of the rounded corner, and the theme editor uses the segmented control, the
+  field icon and the plain close button of the other pages.
+- **Surfaces.** Tooltips, the connection security card and the MCP conflict
+  notice have an edge and a shadow. The dragged server card shows its whole
+  shadow.
+
+Measured against the commit before (`57ab5d7`), both `dev` release builds,
+alternating on the same machine: startup 50.5 against 51.4 ms (median of 12),
+private memory with a connection 15.7–16.0 against 15.6–17.2 MiB (three runs),
+0 ticks of idle CPU in 10 s after animations, in Files and in Terminal, and 126
+against 137 ticks for the same eight seconds of opening and closing Settings and
+menus.
+
+Verified on Linux only. macOS and Windows share all of this code; check the
+menus near the window's edge and under the macOS title bar, Reduce Motion and
+the tooltips there.
 
 ## Final measurements
 

@@ -827,6 +827,12 @@ fn drag_source(
 /// from the folder's own row: both have the folder's path.
 const STATUS_ROW: &str = "//status";
 
+/// Where the text of a line in the place of rows starts: under the icons, or
+/// closer to the edge in a narrow pane.
+fn message_inset(columns: Columns) -> f32 {
+    if columns.size { 18. } else { 4. }
+}
+
 fn row_element_key(pane: &Pane, row: &super::tree::Row) -> String {
     let mut key = pane.row_key(row.path());
     if row.entry().is_none() {
@@ -886,10 +892,9 @@ fn row_view(pane: &Pane, index: usize, style: &RowStyle) -> El {
     let RowState::Entry(child) = &row_data.state else {
         let (label, color) = match &row_data.state {
             RowState::Loading(_) => ("Loading…".to_owned(), t.secondary_text),
-            RowState::Error(_, error) => (format!("Couldn't read: {error}"), t.danger),
+            RowState::Error(_, error) => (format!("Couldn't read the folder: {error}"), t.danger),
             RowState::Entry(_) => unreachable!(),
         };
-        let inset = if columns.size { 18. } else { 4. };
         // It goes at once: the folder's items take its place.
         return base
             .transition(rune::Transition::none())
@@ -901,7 +906,7 @@ fn row_view(pane: &Pane, index: usize, style: &RowStyle) -> El {
                     .color(color)
                     .min_w(0.)
                     .shrink()
-                    .pl(offset + inset)
+                    .pl(offset + message_inset(columns))
                     .truncate(),
             );
     };
@@ -1185,7 +1190,12 @@ fn footer(pane: &Pane, picker: Option<&Picker>, t: &Theme) -> El {
                 .color(t.secondary_text),
         ),
     };
-    if !pane.left_waiting {
+    if pane.left_waiting {
+        return footer;
+    }
+    // Nothing is counted before the folder is listed.
+    let listed = pane.tree.listed();
+    if listed {
         let summary = match (count, selected) {
             (1, 0) => "1 item".into(),
             (_, 0) => format!("{count} items"),
@@ -1202,14 +1212,18 @@ fn footer(pane: &Pane, picker: Option<&Picker>, t: &Theme) -> El {
                 .min_w(0.)
                 .truncate(),
         );
-        if pane.location.is_some() {
-            footer = footer.child(
-                text("· Loading…")
-                    .key("loading")
-                    .font(type_::META)
-                    .color(t.secondary_text),
-            );
-        }
+    }
+    if pane.location.is_some() {
+        footer = footer.child(
+            text(if listed {
+                "· Loading…"
+            } else {
+                "Loading…"
+            })
+            .key("loading")
+            .font(type_::META)
+            .color(t.secondary_text),
+        );
     }
     footer
 }
@@ -1424,13 +1438,18 @@ fn list(pane: &Pane, columns: Columns, still: bool, t: &Theme) -> El {
     }
     if pane.tree.rows.is_empty() {
         list = list.child(
-            text("Empty folder")
+            row()
                 .key("empty")
                 .transition(motion::only_in(rune::Transition::opacity()))
-                .font(type_::META)
-                .color(t.secondary_text)
-                .absolute(8., 8.)
-                .inert(),
+                .absolute(8. + message_inset(columns), 0.)
+                .h(ROW_HEIGHT)
+                .items_center()
+                .inert()
+                .child(
+                    text("Empty folder")
+                        .font(type_::META)
+                        .color(t.secondary_text),
+                ),
         );
     }
     let root_drop = pane

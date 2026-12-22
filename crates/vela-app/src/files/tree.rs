@@ -111,6 +111,14 @@ impl Tree {
         }
     }
 
+    /// The root folder's contents are known.
+    pub fn listed(&self) -> bool {
+        matches!(
+            self.directories.get(self.root.as_path()),
+            Some(Children::Loaded(_))
+        )
+    }
+
     pub fn set_sort(&mut self, sort: FileSort) {
         if self.sort == sort {
             return;

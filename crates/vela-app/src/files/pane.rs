@@ -469,7 +469,9 @@ impl Pane {
                         }
                         pane.report_rows();
                     }
-                    Err(error) => pane.path_error = Some(format!("Couldn't read: {error}")),
+                    Err(error) => {
+                        pane.path_error = Some(format!("Couldn't read the folder: {error}"))
+                    }
                 }
             })
         });
@@ -718,7 +720,7 @@ impl Pane {
             Box::new(move |pane: &mut Pane, tx: &mut Tx| {
                 if pane.finish_location(revision) {
                     if let Err(error) = &listings[0].1 {
-                        pane.path_error = Some(format!("Couldn't read: {error}"));
+                        pane.path_error = Some(format!("Couldn't read the folder: {error}"));
                     } else {
                         pane.tree_revision += 1;
                         pane.branch_revisions.clear();

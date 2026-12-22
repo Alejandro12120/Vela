@@ -490,7 +490,7 @@ fn agent_status(ws: &Workspace, t: &Theme) -> (&'static str, Color) {
     match &ws.settings_page.agent_probe {
         None => ("consultando…", t.secondary_text),
         Some(Ok(0)) => ("bloqueado", t.warning),
-        Some(Ok(_)) => ("disponible", t.success),
+        Some(Ok(_)) => ("available", t.success),
         Some(Err(AgentError::Unavailable)) => ("not found", t.secondary_text),
         Some(Err(AgentError::Refused | AgentError::Timeout)) => ("bloqueado", t.warning),
         Some(Err(AgentError::Protocol(_))) => ("error", t.danger),

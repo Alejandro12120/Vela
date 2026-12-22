@@ -351,7 +351,7 @@ impl Form {
         match &self.keys {
             Keys::Loading(_) => ("consultando…", t.secondary_text),
             Keys::Ready(keys) if keys.is_empty() => ("bloqueado", t.warning),
-            Keys::Ready(_) => ("disponible", t.success),
+            Keys::Ready(_) => ("available", t.success),
             Keys::Failed(error) => match error {
                 AgentError::Unavailable => ("not found", t.secondary_text),
                 AgentError::Refused | AgentError::Timeout => ("bloqueado", t.warning),

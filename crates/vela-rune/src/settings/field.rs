@@ -48,7 +48,8 @@ pub fn row_with(label: &str, description: Option<&str>, control: El, t: &Theme) 
                 .child(text(label).font(type_::BODY).color(t.text))
                 .children(description.map(|description| note(description, t))),
         )
-        .child(control)
+        // A segmented control aligns itself to the start; here it centres.
+        .child(control.self_auto())
 }
 
 pub fn subtitle(label: &str, t: &Theme) -> El {

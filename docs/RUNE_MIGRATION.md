@@ -1,10 +1,18 @@
 # Migrating the desktop UI from GPUI to Rune
 
-Vela's desktop UI moves from GPUI (`gpui-pre =0.3.11`, `crates/vela-app`) to
-[Rune](https://github.com/anomalyco/rune) (`crates/vela-rune`) in one pull
-request on `feat/rune-ui`, built phase by phase. The go/no-go spike on
-`spike/rune-ui` (`spikes/vela-rune/README.md` there) measured the approach.
-Its code is reused here, but the `spikes/` directory is not part of this branch.
+Vela's desktop UI moved from GPUI (`gpui-pre =0.3.11`) to
+[Rune](https://github.com/anomalyco/rune) in one pull request on
+`feat/rune-ui`, built phase by phase. All phases are done: `crates/vela-app` is
+the Rune app and GPUI is gone from the tree. This document keeps the decisions,
+the [Rune pin](#rune-pin) and how to bump it, what
+[still differs](#visual-differences-that-remain) from the GPUI app, the
+[final measurements](#final-measurements) and the
+[manual checklist for macOS and Windows](#manual-checklist-for-macos-and-windows).
+
+Until F6 the two apps lived side by side: GPUI in `crates/vela-app` (binary
+`vela`) and Rune in `crates/vela-rune` (binary `vela-rune`). The phase notes
+name the binaries as they were then. Paths are today's. The last commit with
+the GPUI app is `15fb4c4`. The go/no-go spike is on `spike/rune-ui`.
 
 ## Ground rules
 
@@ -72,19 +80,14 @@ Its code is reused here, but the `spikes/` directory is not part of this branch.
   Anything the spike added that GPUI does not have is out: no "This
   Computer" sidebar card, no "This Computer / Local shell · 142×64" header,
   no extra toolbar items.
-- **`main` is feature-frozen** during the migration (user decision,
+- **`main` is feature-frozen** until the pull request merges (user decision,
   2026-12-21). Only bug fixes land on `main`, and each one is re-applied on
   `feat/rune-ui`.
-- **Both apps build** until the switch-over. The GPUI `vela` binary comes
-  from `crates/vela-app` and the Rune `vela-rune` binary from
-  `crates/vela-rune`. Both use the `vela` app id.
-- **Captures for every ported screen.** Compare native Hyprland captures of
-  both apps side by side, in the same `VELA_DEV_*` state, light and dark, at
-  736 and 1100 px wide (`scripts/capture-pair.sh`). The Rune app honours the
-  same `VELA_DEV_*` variables for every screen it has.
-- **Tests move with their screens.** Each phase ports the GPUI tests of its
-  modules to Rune's headless runtime with equivalent coverage, and keeps all
-  workspace checks green.
+- **Captures for every ported screen** compared both apps side by side on
+  Hyprland, in the same `VELA_DEV_*` state, light and dark, at 736 and 1100 px
+  wide.
+- **Tests moved with their screens** to Rune's headless runtime. The GPUI tests
+  that were dropped are listed in the F6 notes.
 - **Vela always builds against Rune's latest commit with our patches
   applied** (user decision, 2026-12-22), pinned by its exact SHA. Move the pin
   as described under "Rune pin", record each bump there, and check at every
@@ -99,7 +102,7 @@ Its code is reused here, but the `spikes/` directory is not part of this branch.
 
 ### How the patched source is built
 
-The `rev` in `crates/vela-rune/Cargo.toml` is the only place the SHA is
+The `rev` in `crates/vela-app/Cargo.toml` is the only place the SHA is
 written by hand (`Cargo.lock` follows it). `docs/upstream/*.patch` is applied
 on top by one script, needing only Python 3 and Git:
 
@@ -116,13 +119,13 @@ repository. This is Cargo's source replacement, as used by `cargo vendor`, so
 without the patches. The checkout's path contains a hash of the patches, so
 editing one rebuilds Rune.
 
-- `crates/vela-rune/build.rs` stops the build with the command to run when
+- `crates/vela-app/build.rs` stops the build with the command to run when
   the source is missing, unpatched or older than the pin or the patches.
 - The script fails, naming the patch, when it no longer applies, when the
   commit cannot be fetched, and when `.cargo/config.toml` exists and is not
   its own. A checkout that was changed by hand is prepared again.
-- `vela-core`, `vela-terminal`, `vela-app` and `vela-mcp` build without it,
-  and so does CI's Android core job.
+- `vela-core`, `vela-terminal`, `vela-mcp` and `vela-mcp-host` build without
+  it, and so does CI's Android core job.
 - `ci.yml` and `release.yml` run it on Linux, macOS and Windows before their
   cache step. They keep the checkout outside the workspace (`--dir`), so
   rust-cache stores Rune like any other dependency.
@@ -135,7 +138,7 @@ editing one rebuilds Rune.
    (or `--bump <SHA>`), prepares it and updates `Cargo.lock`. If a patch no
    longer applies, first look at what upstream changed there.
 2. **Test the drop without the patch, every time.** Prepare with
-   `python3 scripts/rune-source.py --unpatched`, build `vela-rune` with `dev`
+   `python3 scripts/rune-source.py --unpatched`, build `vela` with `dev`
    and, on Hyprland, drop a file from Dolphin onto a remote pane (or run the
    repro in [docs/upstream](upstream/rune-hyprland-copy-drop.md)). If it
    uploads, upstream or Hyprland works: delete the patch and its document.
@@ -147,33 +150,26 @@ editing one rebuilds Rune.
 4. Add a row to the table above. If the new head breaks Vela unreasonably, pin
    the newest commit that works and say why in that row.
 
-Rune requires Rust 1.99.1. The workspace, `rust-toolchain.toml` and every CI
-toolchain pin move to 1.99.1 in F0.
-
-## One workspace, one lockfile
-
-GPUI and Rune coexist in the main workspace and its single `Cargo.lock`.
-Adding `vela-rune` only added 58 packages (Rune's own crates plus a few
-small dependencies) and changed no existing lock entry. `cargo check`,
-`clippy`, `test` and `build --release` run over both apps together. A
-separate workspace like the spike's is not needed.
+Rune requires Rust 1.99.1, which `rust-toolchain.toml` and every CI toolchain
+pin name.
 
 ## Crates
 
-- `crates/vela-terminal`: the GPUI-free terminal engine (alacritty grid,
+- `crates/vela-terminal`: the terminal engine, without a UI toolkit (alacritty grid,
   PTY, colours, Kitty/Ghostty/Alacritty/foot/WezTerm configuration import,
   and key and mouse escape encoding). It defines its own small input types
   (`input::{Keystroke, Modifiers, MouseButton}`) and `hooks::install` for
   what used to come from the app (monospace fallback, family comparison,
-  dev log, terminal configuration override). `vela-app` converts GPUI
+  dev log, terminal configuration override). `vela-app` converts Rune's
   events to these types in `terminal/input.rs`.
-- `crates/vela-rune`: the Rune app.
+- `crates/vela-mcp-host`: the MCP broker, its models and their text.
+- `crates/vela-app`: the app.
   - `theme` covers tokens, appearance, glass, reduced transparency and the
     type scale. The UI font is GPUI's `.SystemUIFont`: IBM Plex Sans on
     Linux, the system font on macOS and Segoe UI on Windows. Text is 13 px
     on an 18 px line.
   - `icons` embeds the Lucide SVGs from `crates/vela-app/assets/icons`.
-  - `components` has the same controls as GPUI.
+  - `components` has the controls.
   - `dev` holds the `VELA_DEV_*` hooks.
 
 ## Phase plan
@@ -182,7 +178,7 @@ separate workspace like the spike's is not needed.
   - [x] Rust 1.99.1 everywhere.
   - [x] Extract `crates/vela-terminal`. GPUI behaviour is unchanged, and the
     tests moved with the code.
-  - [x] `crates/vela-rune` in the main workspace, pinned to the Rune rev above.
+  - [x] The Rune crate in the main workspace, pinned to the Rune rev above.
   - [x] Theme, appearance, icons and typography.
   - [x] Shared components with headless tests: button and icon buttons, text
     input, dropdown, segmented (GPUI style) and the new Files/Terminal
@@ -218,8 +214,8 @@ separate workspace like the spike's is not needed.
   - The Edits popover shows its empty state until remote edits arrive in
     F3, and the Settings gear and update install until F4. The update button and its checking, available, confirm, installing and
     error states are real and read `vela-core`'s updater.
-  - `VELA_DEV_WINDOW_FLOAT` is read but has no effect: Rune has no floating
-    window kind, and on Hyprland GPUI does not float from it either.
+  - `VELA_DEV_WINDOW_FLOAT` asks Rune to float the window (F6). Hyprland
+    ignores it, as it did with GPUI.
   - The header's compact layout measures its labels with `rune::text::advance`
     in the UI font at medium weight, as GPUI's `header_text_width` (F2; F1
     estimated them).
@@ -227,11 +223,11 @@ separate workspace like the spike's is not needed.
     their focus in state to keep GPUI's accent border after a click or when
     a dialog focuses its first field.
   - The GPUI sidebar, form, connection-state and focus tests run on Rune's
-    headless runtime in `crates/vela-rune/src/{sidebar,form,details,security,server_icons}.rs`
+    headless runtime in `crates/vela-app/src/{sidebar,form,details,security,server_icons}.rs`
     and `src/tests.rs`.
 - [x] **F2: terminal.** Tabs, IME, the live palette on appearance change,
   bold and italic families, the external terminal.
-  - [x] The surface (`crates/vela-rune/src/terminal/surface.rs`): a
+  - [x] The surface (`crates/vela-app/src/terminal/surface.rs`): a
     `rune::grid` of shaped rows, reused while their content hash is
     unchanged (GPUI's shape cache), with GPUI's colours, dim, inverse,
     selection, bold/italic/strikethrough, underline styles and colours,
@@ -298,7 +294,7 @@ separate workspace like the spike's is not needed.
   drag-out with staging, and the file clipboard, which Rune may provide in
   place of `pasteboard_linux`/`pasteboard_macos`. Edits with the external
   editor, local trash.
-  - [x] The view (`crates/vela-rune/src/files/`): two panes with the
+  - [x] The view (`crates/vela-app/src/files/`): two panes with the
     draggable split, the source picker, the tree and virtual list, the
     resizable metadata columns and per-pane header sort (saved under
     `[files]`), the marquee, GPUI's keyboard model, inline rename and new
@@ -427,7 +423,7 @@ separate workspace like the spike's is not needed.
 
   F4 notes:
 
-  - The code is in `crates/vela-rune/src/settings/`: `mod.rs` (state, modal
+  - The code is in `crates/vela-app/src/settings/`: `mod.rs` (state, modal
     and keys), `nav.rs`, `pages.rs`, `glass.rs`, `menu.rs`, `field.rs`,
     `theme_editor.rs`, `color_picker.rs` and `statistics.rs`.
   - The MCP page's contents came in F5.
@@ -477,7 +473,7 @@ separate workspace like the spike's is not needed.
 
   F5 notes:
 
-  - The code is in `crates/vela-rune/src/mcp/`: `mod.rs` (dialogs, fields and
+  - The code is in `crates/vela-app/src/mcp/`: `mod.rs` (dialogs, fields and
     menus), `settings.rs`, `permissions.rs`, `harnesses.rs` and `live.rs`.
   - **The 700 ms guard** starts when a request is first drawn, not when it
     arrives, and again when Previous, Next or an answer shows another one. The
@@ -503,10 +499,58 @@ separate workspace like the spike's is not needed.
     and closing the window with a request pending. Each result was checked in
     the client's reply and on disk.
   - Not checked: a macOS or Windows runtime (CI builds and tests both).
-- [ ] **F6: switch-over.** `vela-rune` becomes `crates/vela-app` and the
-  `vela` binary. Delete GPUI, then update packaging and docs and take the
-  final measurements. Run a macOS runtime check on the MacBook and Windows
-  CI before the pull request leaves draft.
+- [x] **F6: switch-over.** `vela-rune` became `crates/vela-app` and the
+  `vela` binary, and GPUI is gone.
+  - [x] Parity audit against the GPUI app, before deleting it (below).
+  - [x] The move with `git mv`, one `build.rs` (Windows resources plus the
+    Rune source check), and the deletion of GPUI. `Cargo.lock` went from 798
+    to 269 packages, all of which it already had at the same versions.
+  - [x] The Spanish text the port had inherited, in English. `mcp.toml`
+    exceptions for a recursive delete saved as `recursivo` still apply, and
+    copied profiles keep their `-copia-N` ids. `edits.toml` keeps its stored
+    state words, so that working copies survive in both directions.
+  - [x] Packaging: no `-dev` package is left in CI, because the binary links
+    only libc. Archive layout, asset names and manifest are unchanged.
+  - [x] Docs, screenshots, measurements and the manual checklist.
+
+  F6 notes:
+
+  - **What the audit found missing, now ported:** quitting closes agents,
+    terminals and every `ssh` before the process ends and shows "Closing
+    connections…"; a server with open edits keeps its destination and can't be
+    removed; the vSCP configuration and servers that stored the default agent
+    socket migrate; Ctrl+Q quits on Linux and Windows; ⌘W outside a terminal
+    does not close the window on macOS; the macOS title bar; double click in a
+    path field selects between slashes; scrolling the server list closes its
+    row menu; `VELA_DEV_WINDOW_FLOAT`.
+  - **What remains missing:** on macOS, application keypad mode. GPUI sent
+    `ESC O …` for the numeric keypad by reading AppKit's current event. Rune's
+    key events don't say that a key came from the keypad, so programs that ask
+    for that mode get plain digits. The `[keys]` trace prints `none` for the
+    keys a file list handles.
+  - **Fonts.** With two installed versions of a Nerd Font, the terminal used the
+    one whose path sorted first, and its icons drew as boxes. The newest wins
+    now, as in fontconfig.
+  - **Updating from the GPUI app** was run end to end on Linux: the GPUI build
+    found a signed manifest on a loopback server, downloaded the packaged
+    archive, replaced a scratch copy of itself, refreshed the desktop file and
+    icons of a scratch data directory and restarted as the Rune app, which
+    loaded the same configuration.
+  - **Configuration.** A directory written by the GPUI app (servers, settings,
+    a user theme, `[files]`, MCP profiles, rules and exceptions) kept every
+    value after saves in the new app, and again after saves in the GPUI app.
+    Only the switched values changed. Published versions (up to 0.2.2-rc.1)
+    don't know `icon` in `servers.toml` and drop it when they save.
+  - **GPUI tests dropped** because what they tested went with GPUI: its asset
+    loader, `pasteboard_linux`/`pasteboard_macos` (Rune owns the clipboard),
+    the input-field conversion, the identity of history rows, the rendered
+    theme cache, the helper around the launch update check and the side a
+    dropdown opens on.
+  - Without a Vulkan driver the window stays on Rune's CPU renderer and draws
+    the same. GPUI fell back to EGL.
+  - **Never run natively:** macOS and Windows. CI builds the app and runs its
+    tests there. Also unverified: X11, and Wayland compositors other than
+    Hyprland.
 
 ## Memory
 
@@ -524,7 +568,7 @@ half. The extra memory was font files copied onto the heap, in every view.
 - **Not the cause.** CPU frame buffers (`RUNE_CPU_FIRST=off` left the blocks
   in place), glass, the `dev` feature or growth over time (RSS was flat from
   5 to 26 s).
-- **Fix.** `crates/vela-rune/src/fonts.rs` maps the faces Vela draws and
+- **Fix.** `crates/vela-app/src/fonts.rs` maps the faces Vela draws and
   registers them with Rune's zero-copy `add_static_font` before Rune looks
   the family up. If a face is missing, the whole family is left to Rune. It
   does nothing on macOS and Windows, which were not measured.
@@ -563,7 +607,7 @@ run each), and 66.0 / 60.5 and 66.5 / 61.1 MiB with no connection. Idle CPU is
 
 ### First launch
 
-With an empty `XDG_CACHE_HOME`, vela-rune used to stay at about 150 MiB PSS
+With an empty `XDG_CACHE_HOME`, the app used to stay at about 150 MiB PSS
 until it restarted. The memory was free, but glibc kept it:
 
 - **When.** Only when both Rune's pipeline cache (`rune/pipeline-cache`) and
@@ -575,7 +619,7 @@ until it restarted. The memory was free, but glibc kept it:
 - **Why it stays.** glibc raises its trim threshold up to 64 MiB as large
   blocks are freed, so those arenas never reach it. `malloc_trim`, which Rune
   runs at rest, gives back the end of the main arena only.
-- **Fix.** `crates/vela-rune/src/heap.rs` fixes the trim threshold at 2 MiB and
+- **Fix.** `crates/vela-app/src/heap.rs` fixes the trim threshold at 2 MiB and
   the mmap threshold at 1 MiB, on Linux with glibc only.
 
 | PSS, MiB, no connection | Before | After | GPUI |
@@ -592,7 +636,7 @@ threshold (128 KiB) saved 2 MiB more and slowed uploads.
 ## `drag_out` in the second pane (spike limitation 1)
 
 The spike saw some sideways drags that started on a remote row never start
-a drag-out. `crates/vela-rune/tests/drag_out_repro.rs` rebuilds the spike's
+a drag-out. `crates/vela-app/tests/drag_out_repro.rs` rebuilds the spike's
 layout: two side-by-side panes, each a focusable vertical scroll viewport
 over `virtual_rows`. The rows carry the spike's `on_press` (which focuses
 the list), `drag_out`, `on_drag_start` and `on_drag_end`.
@@ -675,3 +719,127 @@ Each phase lists here what still differs from GPUI and why.
     Profile…. GPUI shows only the text.
   - The Agents button and the chosen activity filter show their open or
     selected state with change e's neutral border instead of the accent.
+
+## Final measurements
+
+Measured on 2026-12-22 with the last GPUI build (`15fb4c4`) and the finished
+Rune app, both release builds, on the same machine (Intel i5-1155G7, Arch
+Linux, Hyprland 0.57.2) in the same session, alternating the two. The window was
+1100 × 700 at scale 1.25, dark. Memory was read 8 s after launch. The rows with
+a connection need `dev` builds to connect by themselves; the others have no
+`dev` feature. Ranges are the lowest and highest of three runs.
+
+| | GPUI | Rune |
+| --- | --- | --- |
+| Binary | 35,573,080 B | 54,237,736 B |
+| Linux archive | 13.7 MB | 24.6 MB |
+| First frame, first launch | 183–284 ms | 907–1073 ms |
+| First frame, later launches | 106–108 ms | 94–127 ms |
+| First launch, no connection | 151.6 / 110.7–110.8 | 76.3–77.6 / 69.4–70.8 |
+| Later launches, no connection | 145.0–145.2 / 104.2–104.4 | 68.5–69.0 / 61.7–62.1 |
+| The same with MCP on | 145.7–145.9 / 104.9–105.1 | 69.3–70.0 / 62.5–63.2 |
+| Files, connected, 10,000 local files | 156.2–156.5 / 115.4–115.7 | 77.8–79.1 / 71.0–72.3 |
+| Terminal, connected, one tab | 170.4–171.0 / 124.1–124.6 | 81.0–81.5 / 72.2–72.6 |
+| Idle CPU, one 10 s sample with no connection, in Files and in Terminal | 0 ticks | 0 ticks |
+
+Memory is RSS / PSS in MiB. "First launch" means empty shader caches (Rune's
+and Mesa's).
+
+- **Memory** is about half of GPUI's in RSS and 58–63 % of it in PSS.
+- **The binary grew by 52 %** and the archive by 79 %.
+- **The first launch is slower.** Rune compiles its shaders before it presents
+  the first frame, which took about 0.9–1.1 s here. It happens once, also after
+  updating from the GPUI app, and again when the driver's or Rune's cache is
+  cleared. Later launches are at worst about 20 ms slower than GPUI: with a
+  connection, 120–135 ms against 105–116 ms.
+- The terminal used 72.3 MiB of RSS after the bump (P). The Rune build from
+  before F6 gives 80.4 / 72.9 in this setup, so F6 did not change it; the
+  remote shell and the session differ from that measurement.
+
+## Manual checklist for macOS and Windows
+
+Nobody has run the Rune app on macOS or Windows yet: CI only builds it and runs
+its headless tests there. So **every step below is a first run on that system**.
+Steps marked **in GPUI** are features the GPUI app shipped on macOS, so a failure
+is a regression. The MCP named pipe was never run natively on Windows in either
+app.
+
+Build and start with everything isolated. On macOS:
+
+```sh
+python3 scripts/rune-source.py
+export CARGO_TARGET_DIR=/tmp/vela-target-check
+cargo build --release --features dev -p vela-app
+t=$(mktemp -d /tmp/vela-check.XXXXXX); mkdir "$t/config" "$t/home" "$t/staging"
+VELA_CONFIG_DIR=$t/config VELA_MCP_HARNESS_HOME=$t/home VELA_MCP_SOCK=$t/mcp.sock \
+  VELA_DEV_STAGING_ROOT=$t/staging VELA_DEV_UPDATE_URL=http://127.0.0.1:9 \
+  VELA_DEV_LOG=1 "$CARGO_TARGET_DIR/release/vela" 2>&1 | tee "$t/log"
+```
+
+On Windows, in PowerShell with the MSVC toolchain, Git and Python 3:
+
+```powershell
+python scripts/rune-source.py
+$env:CARGO_TARGET_DIR = "$env:TEMP\vela-target-check"
+cargo build --release --features dev -p vela-app
+$t = "$env:TEMP\vela-check"
+New-Item -ItemType Directory -Force "$t\config", "$t\home", "$t\staging" | Out-Null
+$env:VELA_CONFIG_DIR = "$t\config"; $env:VELA_MCP_HARNESS_HOME = "$t\home"
+$env:VELA_MCP_SOCK = "\\.\pipe\vela-check"
+$env:VELA_DEV_STAGING_ROOT = "$t\staging"; $env:VELA_DEV_UPDATE_URL = "http://127.0.0.1:9"
+$env:VELA_DEV_LOG = "1"
+& "$env:CARGO_TARGET_DIR\release\vela.exe" 2>&1 | Tee-Object "$t\log"
+```
+
+Use a test server with files you can lose. In order of risk:
+
+1. **First launch.** The window appears within a couple of seconds and is not
+   blank, black or blurred. The text is sharp, also on a second display with
+   another scale. On macOS the traffic lights sit inside the 32 pt title bar,
+   which drags the window and disappears in full screen. On Windows it draws
+   through DirectX 12; try a machine without a real GPU (a VM or Remote
+   Desktop) if you can.
+2. **Connect** with a password and then with an agent key: the host-key prompt,
+   the password prompt, a wrong password, and Cancel. On Windows `vela.exe` is
+   its own askpass helper, and a console window must not flash.
+3. **Terminal typing.** Letters, accents and dead keys, an IME, Option as Alt
+   (macOS), AltGr (Windows), Ctrl+C, arrow keys in `vim`, the numeric keypad
+   (known gap on macOS, see F6), copy, paste and select all, the font-size
+   keys, new, close and switch tab, and resizing with `htop` open.
+4. **Keyboard shortcuts and menus.** On macOS: ⌘Q asks nothing and closes
+   everything, ⌘W closes only a terminal tab, ⌘H and ⌘M (they come from Rune's
+   default menu), ⌘, and ⌘S. On Windows: Ctrl+Q and Alt+F4.
+5. **Quit with a connection open**, by the window's close button and by
+   shortcut. No `ssh` process of Vela stays behind, and a pending MCP approval
+   ends as denied.
+6. **Drag and drop.** macOS (**in GPUI**): a remote file to Finder (first drag
+   prepares, second one drops), a local file to Finder, and a file from Finder
+   onto a remote pane and onto a folder row. The originals must stay. On both:
+   move within a pane and copy to the other. Windows has no drags to or from
+   Explorer; check that trying does nothing.
+7. **Clipboard.** Copy a remote file and paste it in Finder, the reverse, and
+   Cut then Paste inside Vela (**in GPUI**, on macOS). Copy text from the
+   terminal into another app.
+8. **File listing and transfers.** A folder with thousands of entries, wheel and
+   trackpad scrolling (the wheel step was only tuned on Linux), an upload, a
+   download, a conflict and a cancel, then rename, New Folder and Delete (it goes
+   to the Trash or the Recycle Bin). On Windows, check that remote paths keep `/`.
+9. **Remote edit.** Double-click a text file, save it in the editor and see it
+   upload.
+10. **Sleep and wake, and changing display.** Sleep with a connection and a
+    terminal open. After waking, the window redraws and a dead connection is
+    reported. Move the window between displays, unplug one, switch light and dark
+    while it runs, and on Windows lock the screen or update the graphics driver.
+11. **MCP approval.** In Settings → MCP turn it on, allow it for the test server
+    and use `vela mcp` from an agent or an MCP inspector with the same
+    variables. A read passes. A write asks: the buttons stay dimmed for the first
+    700 ms, and both Deny and Allow reach the agent. On Windows this is the first
+    run of the named pipe.
+12. **Settings.** Each page, a theme change, glass (with the system's reduced
+    transparency on and off), reduced motion, Statistics, and that they persist
+    after a restart.
+13. **Update.** On a copy of an installed release, not on your own: with a
+    prerelease published, update from the GPUI version, which replaces
+    `Vela.app` or `vela.exe` and restarts. Only Linux has run this.
+
+Remove the `vela-check` directory and the target directory afterwards.

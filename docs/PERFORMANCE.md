@@ -1,11 +1,14 @@
 # Arch Linux performance benchmarks
 
+The desktop figures in this file and in [PERFORMANCE-SPEEDUP.md](PERFORMANCE-SPEEDUP.md) were measured on the former GPUI app. The Rune app that replaced it is compared with the last GPUI build in [RUNE_MIGRATION.md](RUNE_MIGRATION.md#final-measurements). The SFTP figures come from `vela-core`, which both used. The commands below run on the current tree.
+
 The baseline uses the production sources from `b448adf` with the benchmark-only commit `3709e35`. Run the same tests on the performance branch to compare. Both recorded runs used Arch Linux x86-64, Linux 7.3.5, Hyprland 0.57.2, an Intel Core i5-1155G7 with eight logical CPUs, OpenSSH 10.6p2 and Arch's Rust 1.100.0 toolchain.
 
 Use the same Cargo target directory throughout and run one command at a time. Measure both binaries after their respective builds. Use the dev binary in the Wayland session so each launch can use a fresh configuration directory.
 
 ```sh
 export CARGO_TARGET_DIR=/tmp/vela-target-perf
+python3 scripts/rune-source.py
 cargo build --release --locked
 stat -c%s "$CARGO_TARGET_DIR/release/vela"
 cargo build --release --features dev --locked
@@ -25,10 +28,10 @@ for trial in 1 2 3; do
     cargo test --release --locked -p vela-core --test sshd benchmark_perf_suite -- --ignored --nocapture
 done
 cargo test --release --locked -p vela-app tree::tests::flattens_ten_thousand_entries_under_five_ms -- --nocapture
-cargo test --release --locked -p vela-app pane::perf_tests::benchmark_perf_suite -- --ignored --nocapture
+cargo test --release --locked -p vela-app files::pane_tests::benchmark_perf_suite -- --ignored --nocapture
 ```
 
-The SSH fixtures use loopback and a private agent, and they verify transfer integrity. The connect latency samples measure a trusted-host connection, with a disconnect between samples. Use each invocation's median for the five connect samples and three samples per directory-listing benchmark, then take the median across invocations. The app suite times local listing and tree preparation together, includes the row projection in the drag-target timing, and measures terminal prepaint on a synthetic 160×50 grid. The existing tree flatten test reports the median and range across nine iterations. The other benchmarks print individual samples. Calculate percentage change as `100 * (after / before - 1)`. MB/s uses decimal megabytes.
+The SSH fixtures use loopback and a private agent, and they verify transfer integrity. The connect latency samples measure a trusted-host connection, with a disconnect between samples. Use each invocation's median for the five connect samples and three samples per directory-listing benchmark, then take the median across invocations. The app suite times cursor steps, drop-target resolution, date labels and scrolling over a 10,000-row pane. The GPUI suite also timed the local listing with tree preparation, and terminal prepaint on a synthetic 160×50 grid. The existing tree flatten test reports the median and range across nine iterations. The other benchmarks print individual samples. Calculate percentage change as `100 * (after / before - 1)`. MB/s uses decimal megabytes.
 
 Unrestricted loopback results varied widely between runs. The controlled comparison alternates the preserved baseline and optimized test executables for five pairs, reversing their order on every other pair. Run each executable directly with `benchmark_transfer_and_directory_listing --ignored --nocapture` under `taskset` on one logical CPU per physical core. On the measured machine those CPUs are 0 to 3. Cargo builds continue to use all available CPUs.
 

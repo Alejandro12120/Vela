@@ -111,8 +111,8 @@ pub fn shortcut(event: &KeyEvent) -> Option<Shortcut> {
     }
 }
 
-/// The workspace's chords (`secondary-1`, `secondary-2`, `secondary-,` and
-/// `secondary-s`), which work even while the terminal has focus.
+/// The workspace's chords (Cmd on macOS, Ctrl elsewhere, with 1, 2, comma and
+/// S), which work even while the terminal has focus.
 pub fn workspace_chord(event: &KeyEvent) -> bool {
     matches!(event.key, Key::Command('1' | '2' | ',' | 's'))
         && platform_chord(event.mods)

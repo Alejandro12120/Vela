@@ -2,7 +2,7 @@
 
 # Vela
 
-A native SSH and SFTP client for macOS, Linux and Windows, written in Rust with GPUI.
+A native SSH and SFTP client for macOS, Linux and Windows, written in Rust with [Rune](https://github.com/anomalyco/rune).
 
 [![CI](https://github.com/Alejandro12120/Vela/actions/workflows/ci.yml/badge.svg)](https://github.com/Alejandro12120/Vela/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Alejandro12120/Vela?label=release)](https://github.com/Alejandro12120/Vela/releases)
@@ -16,7 +16,7 @@ A native SSH and SFTP client for macOS, Linux and Windows, written in Rust with 
 
 </div>
 
-Vela puts a dual-pane SFTP file manager and an SSH terminal in one native binary. It runs your system `ssh` binary for connections, uses about 50 to 60 MB of RAM at idle on macOS, and opens in 100 to 150 ms.
+Vela puts a dual-pane SFTP file manager and an SSH terminal in one native binary. It runs your system `ssh` binary for connections. On Linux it uses about 70 MB of RAM at idle and opens in about 0.1 seconds; the first launch takes about a second while it compiles its shaders. See the [measurements](docs/RUNE_MIGRATION.md#final-measurements).
 
 ## What Vela does
 
@@ -25,7 +25,7 @@ Vela puts a dual-pane SFTP file manager and an SSH terminal in one native binary
 - **Post-quantum key exchange indicator.** The connected server's header shows whether the connection negotiated a post-quantum key exchange (ML-KEM or sntrup761 hybrids, which OpenSSH 9.0 and later offer by default). **Post-quantum**, **Classical**, or **Unknown** sits next to `user@host`; hover it to see the key exchange, host key, cipher and, unless the cipher includes it, MAC. Vela reads these from the connection's own `ssh` with `LogVerbose` limited to the OpenSSH functions that report them, so it reflects the target host even through `ProxyJump`, and other debug output is neither stored nor shown in error messages. Clients older than OpenSSH 8.5 report Unknown. On Windows, the indicator reflects the file-transfer `ssh.exe`; each terminal opens its own connection.
 - **Bitwarden SSH agent and password auth.** The server form lists keys from your Bitwarden SSH agent and passes `IdentitiesOnly=yes` with the chosen public key, so extra keys do not exhaust authentication attempts. Password authentication prompts at connection time and never writes passwords to disk.
 - **Remote editing with upload on save.** Double-clicking a remote text file downloads a working copy and opens it in your editor, such as VS Code, Cursor, Zed, Sublime Text, or the OS default. When you save, Vela checks the remote file for conflicts and overwrites it in place, so the remote inode, owner, and permissions stay the same.
-- **Integrated SSH terminal.** Each connected server keeps its own SSH terminal tabs, built on `alacritty_terminal` and GPUI. A single tab fills the body; additional tabs show a compact strip with shell titles. Use + to open a terminal in the remote pane's current directory. Right-click a remote folder or file and choose **Open Terminal Here** to open a new tab in that folder. Settings > Terminal lets you choose an external terminal, import font and color settings, and reload the configuration. Open the active SSH session or run a remote script in a new tab or window of your chosen terminal. See [Terminal settings](docs/TERMINALS.md).
+- **Integrated SSH terminal.** Each connected server keeps its own SSH terminal tabs, built on `alacritty_terminal`. A single tab fills the body; additional tabs show a compact strip with shell titles. Use + to open a terminal in the remote pane's current directory. Right-click a remote folder or file and choose **Open Terminal Here** to open a new tab in that folder. Settings > Terminal lets you choose an external terminal, import font and color settings, and reload the configuration. Open the active SSH session or run a remote script in a new tab or window of your chosen terminal. See [Terminal settings](docs/TERMINALS.md).
 - **Desktop integration.** On macOS, you can drag files to and from Finder and copy or paste remote files with Finder. Deleting local files moves them to the macOS Trash, or to the freedesktop Trash on Linux.
 - **Themes and translucency.** Vela has six built-in themes, separate light and dark theme choices, a live color editor with contrast checks, and optional frosted glass.
 
@@ -95,12 +95,12 @@ Vela carries forward indexed remote-edit copies, including pending changes and c
 ## Requirements
 
 - **macOS.** Apple Silicon, macOS 14 or newer, and system OpenSSH.
-- **Linux.** An x86_64 machine running a Wayland compositor, a Vulkan driver such as `vulkan-intel` or `vulkan-radeon` or Mesa EGL, system OpenSSH, and `xdg-open`.
-- **Windows.** Windows 10 or 11 on x86_64, the built-in OpenSSH Client (`C:\Windows\System32\OpenSSH\ssh.exe`, an optional Windows feature that is installed by default on current releases), and a GPU with DirectX 11 or newer. Vela uses the system `ssh.exe`, `curl.exe` and `tar.exe`; it needs neither Git Bash nor MSYS2.
+- **Linux.** An x86_64 machine running a Wayland compositor, `libwayland-client`, `libxkbcommon`, fontconfig, system OpenSSH, and `xdg-open`. A Vulkan driver such as `vulkan-intel` or `vulkan-radeon` is recommended; without one, Vela draws on the CPU.
+- **Windows.** Windows 10 or 11 on x86_64, the built-in OpenSSH Client (`C:\Windows\System32\OpenSSH\ssh.exe`, an optional Windows feature that is installed by default on current releases), and preferably a GPU with a DirectX 12 driver; without one, Vela draws on the CPU. Vela uses the system `ssh.exe`, `curl.exe` and `tar.exe`; it needs neither Git Bash nor MSYS2.
 
 On Windows, Win32-OpenSSH has no dependable connection multiplexing, so the integrated terminal and MCP commands open their own SSH connections. Background MCP operations reuse cached askpass credentials and fail without prompting when the cache is empty or rejected. Vela answers its password prompt with the password it keeps in memory for the session, so you type it once per session. The SSH agent defaults to the `\\.\pipe\openssh-ssh-agent` pipe served by the OpenSSH Authentication Agent service or Bitwarden Desktop. Deleted local items go to the Recycle Bin. Copying, pasting and dragging files to or from Explorer is not available yet. Copying between Vela's panes works.
 
-On Wayland, file copy/paste works with Dolphin and other file managers when the compositor supports `ext-data-control-v1` or `zwlr-data-control-v1` (such as Hyprland and KWin). On other compositors, copy/paste works only between Vela's panes. You can also drag remote files and folders to Dolphin through the standard Wayland data-device protocol, which needs no data-control support. The first drag prepares a local copy of up to 2 GB. Wait for "Ready to drag" and drag again. Dropping inside Vela cancels that preparation, because the other pane copies straight from the server with no size limit. For a selection over 2 GB, Vela shows a notice when the drag leaves the window, and Ctrl/Cmd+C shows the same limit immediately. Without modifiers, Dolphin offers Move, Copy and Link. Both act on Vela's temporary copy, never on the remote file, and after a Move the next drag prepares the copy again. Dragging local files out of Vela is disabled on Linux until Dolphin's drop behavior with modifiers on original files has been verified. In the other direction, drag files and folders from Dolphin or another file manager onto a remote pane to upload them: onto a folder row to upload into that folder (the row highlights), or onto the rest of the pane to upload into its folder. Vela accepts only Copy there, so the originals never move. A drop is refused when any item is one of Vela's own temporary copies from a drag out, so they are never uploaded back to the server.
+On Wayland, file copy/paste works with Dolphin and other file managers when the compositor supports `ext-data-control-v1` or `zwlr-data-control-v1` (such as Hyprland and KWin). On other compositors, copy/paste works only between Vela's panes. You can also drag remote files and folders to Dolphin through the standard Wayland data-device protocol, which needs no data-control support. The first drag prepares a local copy of up to 2 GB. Wait for "Ready to drag" and drag again. Dropping inside Vela cancels that preparation, because the other pane copies straight from the server with no size limit. For a selection over 2 GB, Vela shows a notice when the drag leaves the window, and Ctrl/Cmd+C shows the same limit immediately. The drag offers Copy only, and it copies Vela's temporary copy, never the remote file itself. Dragging local files out of Vela is disabled on Linux until Dolphin's drop behavior with modifiers on original files has been verified. In the other direction, drag files and folders from Dolphin or another file manager onto a remote pane to upload them: onto a folder row to upload into that folder (the row highlights), or onto the rest of the pane to upload into its folder. Vela accepts only Copy there, so the originals never move. A drop is refused when any item is one of Vela's own temporary copies from a drag out, so they are never uploaded back to the server.
 
 ## MCP
 
@@ -141,7 +141,7 @@ Hover over the operation in an MCP approval to read the full paths or command. T
 
 ## Build from source
 
-Building from source requires Rust `1.99.1`, pinned in [`rust-toolchain.toml`](rust-toolchain.toml).
+Building from source requires Rust `1.99.1`, pinned in [`rust-toolchain.toml`](rust-toolchain.toml), a C toolchain, Git and Python 3. `scripts/rune-source.py` downloads the pinned Rune source (about 310 MB, into `.rune/`) and applies [our patch](docs/upstream/rune-hyprland-copy-drop.md). Run it once before the first build, and again when the build asks for it.
 
 <details>
 <summary>Show Linux packages and build commands</summary>
@@ -149,21 +149,21 @@ Building from source requires Rust `1.99.1`, pinned in [`rust-toolchain.toml`](r
 On Arch Linux:
 
 ```sh
-sudo pacman -S --needed base-devel pkgconf wayland libxkbcommon libxkbcommon-x11 \
-  vulkan-icd-loader vulkan-headers fontconfig freetype2 openssh libx11 libxcb
+sudo pacman -S --needed base-devel git python wayland libxkbcommon \
+  vulkan-icd-loader fontconfig openssh
 ```
 
 On Ubuntu or Debian:
 
 ```sh
-sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
-  libvulkan-dev libfontconfig1-dev libfreetype-dev libx11-dev libxcb1-dev \
-  libxcb-shape0-dev libxcb-xfixes0-dev fontconfig openssh-client openssh-server
+sudo apt-get install -y build-essential git python3 libwayland-client0 libxkbcommon0 \
+  libvulkan1 mesa-vulkan-drivers fontconfig openssh-client openssh-server
 ```
 
 Build and run the release binary:
 
 ```sh
+python3 scripts/rune-source.py
 cargo build --release
 ./target/release/vela
 ```

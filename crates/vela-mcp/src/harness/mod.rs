@@ -1,5 +1,5 @@
-//! Detección y edición de la configuración MCP de usuario en Linux y macOS.
-//! Las operaciones de biblioteca usan un entorno explícito y no arrancan el agente.
+//! Detects and edits the user's MCP configuration of each agent. The library
+//! functions take an explicit environment and never start the agent.
 
 mod env;
 pub(crate) mod fsx;
@@ -379,7 +379,8 @@ pub fn detect_all(env: &HarnessEnv, cmd: &VelaCommand) -> Vec<(HarnessId, Harnes
         .collect()
 }
 
-/// Fragmento para fusionar con la configuración existente. Usa el formato actual del agente.
+/// A fragment to merge into the existing configuration, in the agent's current
+/// format.
 pub fn snippet(id: HarnessId, cmd: &VelaCommand) -> String {
     make_snippet(id, false, cmd)
 }
@@ -493,7 +494,7 @@ fn unified_diff(original: &str, updated: &str) -> String {
         .count();
     let old = &old[..old.len() - suffix];
     let new = &new[..new.len() - suffix];
-    let mut output = String::from("--- original\n+++ propuesta\n");
+    let mut output = String::from("--- original\n+++ proposed\n");
     let line = |count| prefix + usize::from(count != 0);
     writeln!(
         output,

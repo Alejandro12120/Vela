@@ -243,7 +243,7 @@ pub(super) fn body(ws: &Workspace, t: &Theme) -> El {
     let snippet = harness::snippet(HarnessId::Cursor, &scan.command);
     body = body.child(group(rows, t)).child(
         ellipsis(
-            format!("Ejecutable: {}", scan.command.program().display()),
+            format!("Executable: {}", scan.command.program().display()),
             t,
         )
         .font(type_::MONO_META),

@@ -1035,9 +1035,9 @@ mod tests {
         assert!(matches!(tree.rows[1].state, RowState::Loading(_)));
         assert_eq!(tree.rows[1].depth, 1);
         assert_eq!(tree.count, 2);
-        tree.finish(path("a"), Err("permiso denegado".into()));
+        tree.finish(path("a"), Err("permission denied".into()));
         assert!(
-            matches!(&tree.rows[1].state, RowState::Error(_, error) if error.as_ref() == "permiso denegado")
+            matches!(&tree.rows[1].state, RowState::Error(_, error) if error.as_ref() == "permission denied")
         );
         tree.set_expanded(path("a"), false);
         assert_eq!(names(&tree), vec![("a", 0), ("z", 0)]);

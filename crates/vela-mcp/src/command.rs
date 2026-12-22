@@ -1,4 +1,4 @@
-//! Tokenización POSIX básica y validación estructurada de `exec_command`.
+//! Basic POSIX tokenization and structured validation of `exec_command`.
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -7,7 +7,7 @@ use crate::checks::{self, Check};
 use crate::config::{Decision, ExecMode};
 use crate::path::normalize_lexical;
 
-/// Tipo de operador shell encontrado fuera de comillas.
+/// A kind of shell operator found outside quotes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OperatorKind {
     Chaining,
@@ -15,7 +15,7 @@ pub enum OperatorKind {
     Subshell,
 }
 
-/// Token con información de si es un operador shell.
+/// A token, and whether it is a shell operator.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Token {
     pub text: String,
@@ -24,16 +24,16 @@ pub struct Token {
     pub(crate) glob: bool,
 }
 
-/// Error de tokenización de un comando.
+/// An error tokenizing a command.
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum CommandError {
-    #[error("comilla sin cerrar")]
+    #[error("unclosed quote")]
     UnclosedQuote,
-    #[error("escape final incompleto")]
+    #[error("unfinished escape at the end")]
     TrailingEscape,
 }
 
-/// Avisos que acompañan a una evaluación de comando.
+/// Warnings attached to a command's evaluation.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum CommandWarning {
     ContainsSudo,
@@ -43,7 +43,7 @@ pub enum CommandWarning {
     UnclosedQuote,
 }
 
-/// Resultado de validar un comando.
+/// The result of validating a command.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CommandCheck {
     pub outcome: Decision,
@@ -52,7 +52,7 @@ pub struct CommandCheck {
     pub reason: String,
 }
 
-/// Tokeniza un comando reconociendo comillas, escapes y operadores shell.
+/// Tokenizes a command, recognizing quotes, escapes and shell operators.
 pub fn tokenize(command: &str) -> Result<Vec<Token>, CommandError> {
     let mut tokens = Vec::new();
     let mut word = Token::default();
@@ -172,7 +172,7 @@ pub fn tokenize(command: &str) -> Result<Vec<Token>, CommandError> {
     Ok(tokens)
 }
 
-/// Compara una palabra con un patrón glob sencillo (`*` y `?`).
+/// Matches a word against a simple glob pattern (`*` and `?`).
 fn word_match(pattern: &str, word: &str) -> bool {
     let pattern: Vec<char> = pattern.chars().collect();
     let word: Vec<char> = word.chars().collect();
@@ -210,7 +210,7 @@ fn plain_tokens(tokens: &[Token]) -> Vec<String> {
         .collect()
 }
 
-/// Índices de los tokens que están en posición de comando.
+/// Indexes of the tokens in command position.
 fn command_positions(tokens: &[Token]) -> Vec<usize> {
     let mut positions = Vec::new();
     let mut expect_command = true;
@@ -229,7 +229,8 @@ fn command_positions(tokens: &[Token]) -> Vec<usize> {
         }
         if expect_command {
             positions.push(index);
-            // `env FOO=bar ...` y los wrappers no cambian el comando esperado.
+            // `env FOO=bar ...` and the wrappers don't change the expected
+            // command.
             if matches!(basename(&token.text), "env" | "command" | "nohup" | "nice")
                 || token.text.starts_with('-')
                 || token.text.contains('=')
@@ -256,7 +257,7 @@ fn without_redirections(tokens: &[Token]) -> Vec<Token> {
     words
 }
 
-/// Sub-comandos separados por operadores, empezando en cada posición de comando.
+/// Subcommands separated by operators, starting at each command position.
 fn subcommands(tokens: &[Token]) -> Vec<Vec<String>> {
     command_positions(tokens)
         .iter()
@@ -313,7 +314,7 @@ fn hard_denylist_match(command: &str, tokens: &[Token]) -> Option<String> {
                     }
                     match normalize_lexical(arg) {
                         Ok(normalized) => matches!(normalized.as_str(), "/" | "/*"),
-                        // `/*` no es una ruta normalizable como tal, pero es raíz.
+                        // `/*` doesn't normalize as a path, but it is the root.
                         Err(_) => *arg == "/*",
                     }
                 });
@@ -395,7 +396,7 @@ pub(crate) fn mutating_check(tokens: &[String]) -> bool {
     })
 }
 
-/// Comprueba si los tokens del comando empiezan por un patrón configurado.
+/// Whether the command's tokens start with a configured pattern.
 fn command_matches_pattern(tokens: &[String], pattern: &str) -> bool {
     let pattern_tokens = match tokenize(pattern) {
         Ok(parsed) => plain_tokens(&parsed),
@@ -410,8 +411,8 @@ fn command_matches_pattern(tokens: &[String], pattern: &str) -> bool {
     let last = pattern_tokens.len() - 1;
     for (index, expected) in pattern_tokens.iter().enumerate() {
         if index == last && expected.contains('*') {
-            // El `*` final absorbe el resto de argumentos; un `*` suelto también
-            // admite cero argumentos.
+            // The final `*` takes the remaining arguments; a lone `*` also
+            // allows none.
             if index >= tokens.len() {
                 return expected == "*";
             }
@@ -441,7 +442,7 @@ pub struct CommandPolicy<'a> {
     pub cwd: Option<&'a str>,
 }
 
-/// Evalúa un comando con el modo de ejecución y las listas indicadas.
+/// Evaluates a command under the given execution mode and lists.
 pub fn evaluate_command(command: &str, policy: CommandPolicy<'_>) -> CommandCheck {
     let CommandPolicy {
         mode,
@@ -511,8 +512,8 @@ pub fn evaluate_command(command: &str, policy: CommandPolicy<'_>) -> CommandChec
     }
 
     let plain = plain_tokens(&tokens);
-    // La denylist se aplica al comando completo y a cada sub-comando por
-    // separado: `true && systemctl stop api` no puede eludirla encadenando.
+    // The denylist applies to the whole command and to each subcommand on its
+    // own: `true && systemctl stop api` can't evade it by chaining.
     let mut denied_segments = vec![plain.clone()];
     denied_segments.extend(subcommands(&tokens));
     denied_segments.push(plain_tokens(&argv_tokens));

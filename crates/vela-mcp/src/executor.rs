@@ -1,10 +1,9 @@
-//! Ejecutor de las herramientas MCP v1 sobre sesiones `vela-core`.
+//! Runs the v1 MCP tools over `vela-core` sessions.
 //!
-//! Todas las herramientas siguen el mismo orden: resolver rutas canónicas
-//! reales, consultar Ediciones, evaluar la política con ese contexto y solo
-//! entonces escribir o ejecutar. Una respuesta `Ask` devuelve una vista previa
-//! y no produce efectos; `ApprovedOnce` vuelve a evaluar la política, de modo
-//! que una denegación o un conflicto de ediciones sigue bloqueando la llamada.
+//! Every tool follows the same order: resolve the real canonical paths, check
+//! Edits, evaluate the policy with that context, and only then write or run. An
+//! `Ask` answer returns a preview and has no effect; `ApprovedOnce` evaluates
+//! the policy again, so a denial or an Edits conflict still blocks the call.
 
 use std::{
     borrow::Cow,
@@ -27,55 +26,56 @@ use crate::{
     rollback::RollbackStore,
 };
 
-/// Tope duro de lectura para `fs_read` (512 KiB).
+/// Hard read limit for `fs_read` (512 KiB).
 pub const MAX_READ_BYTES: u64 = 512 * 1024;
-/// Tope propio de lectura para parchear, independiente del límite de rollback.
-/// Un archivo mayor no puede leerse, pero sí puede recibir un aviso de rollback.
+/// Read limit for patching, independent of the rollback limit. A larger file
+/// can't be read, but it can still get a rollback warning.
 pub const MAX_PATCH_BYTES: u64 = 32 * 1024 * 1024;
-/// Líneas devueltas por página si el agente no indica otra cosa.
+/// Lines returned per page when the agent doesn't ask for a number.
 pub const DEFAULT_MAX_LINES: usize = 500;
-/// Límite superior de líneas por página y de profundidad de `fs_list`.
+/// Upper limit of lines per page and of `fs_list` depth.
 pub const MAX_LINES: usize = 5000;
 pub const MAX_DEPTH: u8 = 5;
 
-/// Fallos previos a la evaluación de política o durante la ejecución.
+/// Failures before the policy is evaluated or while running.
 #[derive(Debug, Error)]
 pub enum ExecutorError {
-    #[error("servidor desconocido: {0}")]
+    #[error("unknown server: {0}")]
     UnknownServer(String),
-    #[error("el servidor {0} no tiene una sesión conectada")]
+    #[error("server {0} has no connected session")]
     NoSession(String),
-    #[error("ruta no válida: {0}")]
+    #[error("invalid path: {0}")]
     InvalidPath(String),
-    #[error("ruta no encontrada: {0}")]
+    #[error("path not found: {0}")]
     NotFound(String),
-    #[error("no existe el directorio padre del destino")]
+    #[error("the destination’s parent folder doesn’t exist")]
     DestinationParentMissing,
-    #[error("el archivo es binario: {0}")]
+    #[error("the file is binary: {0}")]
     BinaryFile(String),
-    #[error("el archivo supera el límite de lectura para parcheo: {0}")]
+    #[error("the file is over the read limit for patching: {0}")]
     FileTooLarge(String),
-    #[error("edición no válida: {0}")]
+    #[error("invalid edit: {0}")]
     Patch(#[from] PatchError),
-    #[error("no existe una copia de seguridad con identificador {0}")]
+    #[error("no backup has the identifier {0}")]
     SnapshotNotFound(String),
-    #[error("error de E/S: {0}")]
+    #[error("I/O error: {0}")]
     Io(#[from] io::Error),
     #[error("SSH/SFTP: {0}")]
     Core(#[from] vela_core::Error),
 }
 
-/// Estado de aprobación de una llamada ya revisada por la persona.
+/// Approval state of a call the person has already reviewed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ApprovalMode {
-    /// Una decisión `Ask` se devuelve sin ejecutar.
+    /// An `Ask` decision is returned without running.
     Normal,
-    /// La persona aprobó la llamada: se reevalúa la política y solo se ejecuta
-    /// si el resultado es `Allow` o `Ask`, nunca `Deny` ni con `edits_conflict`.
+    /// The person approved the call: the policy is evaluated again and it runs
+    /// only if the result is `Allow` or `Ask`, never `Deny` nor with
+    /// `edits_conflict`.
     ApprovedOnce,
 }
 
-/// Vista previa que se muestra a la persona antes de autorizar la acción.
+/// The preview shown to the person before they authorize the action.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ApprovalPreview {
     pub operation: String,
@@ -84,19 +84,39 @@ pub struct ApprovalPreview {
     pub command: Option<String>,
     pub unified_diff: Option<String>,
     pub warnings: Vec<String>,
-    /// Motivo enviado por el agente, conservado tal cual.
+    /// The reason the agent sent, kept as is.
     #[serde(default)]
     pub agent_reason: Option<String>,
-    /// Motivo de la política, distinto del motivo del agente.
+    /// The policy's reason, separate from the agent's.
     pub reason: String,
     pub matched_rule: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope_parameter: Option<String>,
 }
 
+/// `scope_parameter` of a delete that takes a folder and everything in it.
+pub const RECURSIVE: &str = "recursive";
+/// What [`RECURSIVE`] was up to Vela 0.2.1. Exceptions saved in mcp.toml keep
+/// it, and still apply.
+pub const LEGACY_RECURSIVE: &str = "recursivo";
+
 impl ApprovalPreview {
-    /// Rutas canónicas y comando efectivo (incluido su cwd) tras evaluación.
+    /// Canonical paths and effective command (with its cwd) after evaluation.
     pub fn scoped_rule(&self) -> Option<ScopedRule> {
+        self.rule_with(self.scope_parameter.as_deref())
+    }
+
+    /// Whether `rules` holds this exact operation, as written now or before.
+    pub(crate) fn is_saved_in(&self, rules: &[ScopedRule]) -> bool {
+        let saved = |parameter| {
+            self.rule_with(parameter)
+                .is_some_and(|rule| rules.contains(&rule))
+        };
+        let parameter = self.scope_parameter.as_deref();
+        saved(parameter) || parameter == Some(RECURSIVE) && saved(Some(LEGACY_RECURSIVE))
+    }
+
+    fn rule_with(&self, parameter: Option<&str>) -> Option<ScopedRule> {
         if self.paths.is_empty() && self.command.is_none() {
             return None;
         }
@@ -106,20 +126,20 @@ impl ApprovalPreview {
             // temporary scopes distinct, even when they contain punctuation.
             scope: format!(
                 "exact:{}",
-                serde_json::json!([self.paths, self.command, self.scope_parameter])
+                serde_json::json!([self.paths, self.command, parameter])
             ),
         })
     }
 }
 
-/// Resultado común de cualquier herramienta.
+/// The result every tool shares.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ToolOutcome<T> {
     Executed(T),
     NeedsApproval {
         decision: PolicyDecision,
-        /// Se boxea para no inflar el tamaño del enum con la vista previa.
+        /// Boxed so the preview doesn't inflate the enum.
         preview: Box<ApprovalPreview>,
     },
     Denied(PolicyDecision),
@@ -138,22 +158,22 @@ impl<T> ToolOutcome<T> {
     }
 }
 
-/// Datos que el ejecutor necesita del proceso anfitrión (interfaz, ajustes...).
+/// What the executor needs from its host process (interface, settings…).
 pub trait McpBackend {
-    /// Servidores registrados y su identidad real.
+    /// Registered servers and their real identity.
     fn list_servers(&self) -> Vec<(String, ServerIdentity)>;
-    /// Sesión activa de un servidor, si está conectado.
+    /// A server's active session, if it is connected.
     fn session(&self, server_id: &str) -> Option<&Session>;
-    /// ¿Hay ediciones locales sin subir para esa ruta canónica?
+    /// Are there local edits not yet uploaded for this canonical path?
     fn edits_dirty(&self, server_id: &str, canonical_path: &str) -> bool;
-    /// Contexto de la interfaz: `(server_id, ruta remota actual)`.
+    /// The interface's context: `(server_id, current remote path)`.
     fn ui_context(&self) -> Option<(String, String)>;
-    /// ¿Hay interfaz gráfica abierta para resolver aprobaciones? En modo
-    /// headless la política falla cerrada; M3 podrá devolver `false`.
+    /// Is a graphical interface open to answer approvals? Headless, the policy
+    /// fails closed.
     fn vela_gui_open(&self) -> bool {
         true
     }
-    /// Directorio de configuración de Vela (siempre bloqueado para el agente).
+    /// Vela's configuration directory (always blocked for the agent).
     fn vela_config_dir(&self) -> Option<PathBuf>;
     fn home_dir(&self) -> Option<PathBuf> {
         std::env::home_dir()
@@ -167,7 +187,7 @@ pub trait McpBackend {
     }
 }
 
-/// Ejecutor de herramientas. `policy` y `rollback` se comparten con la interfaz.
+/// The tool executor. It shares `policy` and `rollback` with the interface.
 pub struct Executor<B: McpBackend> {
     pub backend: B,
     pub policy: PolicyEngine,
@@ -302,8 +322,9 @@ impl<B: McpBackend> Executor<B> {
         Ok(PathBuf::from(value))
     }
 
-    /// Ruta canónica real del servidor. Si el destino no existe todavía se
-    /// resuelve el padre y se añade el nombre normalizado sin seguir symlinks.
+    /// The server's real canonical path. If the target doesn't exist yet,
+    /// resolves its parent and appends the normalized name without following
+    /// symlinks.
     async fn canonical_remote(
         &self,
         session: &Session,
@@ -350,7 +371,7 @@ impl<B: McpBackend> Executor<B> {
         Ok(join_remote(&vela_core::path::remote_text(&parent), name))
     }
 
-    /// Ruta local canónica, con el mismo criterio para destinos nuevos.
+    /// The canonical local path, with the same rule for new targets.
     fn canonical_local(
         &self,
         value: &str,
@@ -540,20 +561,20 @@ impl<B: McpBackend> Executor<B> {
         input: GetUiContextInput,
         mode: ApprovalMode,
     ) -> Result<ToolOutcome<UiContext>, ExecutorError> {
-        // La ruta abierta pertenece al servidor activo, no al que el agente
-        // diga: se comprueba primero la identidad y después la política de ese
-        // servidor real.
+        // The open path belongs to the active server, not to whichever one the
+        // agent names: check the identity first, then the policy of that real
+        // server.
         let (active_server, current_remote_path) = self
             .backend
             .ui_context()
-            .ok_or_else(|| ExecutorError::NotFound("contexto de interfaz".into()))?;
+            .ok_or_else(|| ExecutorError::NotFound("interface context".into()))?;
         if let Some(requested) = &input.server_id
             && requested != &active_server
         {
             return Ok(ToolOutcome::Denied(PolicyDecision {
                 outcome: Decision::Deny,
                 matched_rule: "ui_context_server_mismatch".into(),
-                reason: "El contexto de la interfaz pertenece a otro servidor.".into(),
+                reason: "Another server is active in Vela.".into(),
                 warnings: Vec::new(),
                 requires_launch_vela: false,
             }));
@@ -726,8 +747,8 @@ impl<B: McpBackend> Executor<B> {
         if decision.outcome == Decision::Deny {
             return Ok(ToolOutcome::Denied(decision));
         }
-        // Solo se lee el original para construir el diff de aprobación; la
-        // política ya ha decidido antes de cualquier acceso al contenido.
+        // The original is read only to build the approval diff; the policy has
+        // already decided before any access to its contents.
         let original = session
             .stat(PathBuf::from(&canonical))
             .await
@@ -796,9 +817,9 @@ impl<B: McpBackend> Executor<B> {
         let canonical = self.canonical_remote(session, &input.path, true).await?;
         let dirty = self.dirty_for(&input.server_id, std::slice::from_ref(&canonical));
         let ctx = self.context(&input.server_id, dirty);
-        // La política va ANTES de leer cualquier byte del archivo: si está
-        // denegado, debe devolver siempre `Denied`, sin filtrar con
-        // `PatchError::NotFound` ni con `BinaryFile` pistas sobre su contenido.
+        // The policy runs BEFORE reading a single byte: a denied file must
+        // always answer `Denied`, without leaking hints about its contents
+        // through `PatchError::NotFound` or `BinaryFile`.
         let action = McpAction::FsPatch {
             server_id: input.server_id.clone(),
             path: input.path.clone(),
@@ -814,9 +835,9 @@ impl<B: McpBackend> Executor<B> {
         if first.outcome == Decision::Deny {
             return Ok(ToolOutcome::Denied(first));
         }
-        // Tope propio de parcheo: no se usa `rollback.max_file_bytes`, porque
-        // un archivo más grande que el límite de copia debe poder parchearse y
-        // avisar con `FileExceedsRollbackLimit`.
+        // Patching has its own limit instead of `rollback.max_file_bytes`: a
+        // file over the backup limit must still be patchable, with a
+        // `FileExceedsRollbackLimit` warning.
         let limit = MAX_PATCH_BYTES.max(self.rollback.config().max_file_bytes);
         let (original_bytes, truncated) = session
             .read_bytes_limited(PathBuf::from(&canonical), limit)
@@ -826,7 +847,7 @@ impl<B: McpBackend> Executor<B> {
         }
         let original = Self::text(&original_bytes, &input.path)?;
         let result = patch::apply_edits(&original, &input.edits)?;
-        // Se reevalúa con el tamaño real para adjuntar el aviso de rollback.
+        // Evaluate again with the real size to attach the rollback warning.
         let action = McpAction::FsPatch {
             server_id: input.server_id.clone(),
             path: input.path.clone(),
@@ -947,7 +968,7 @@ impl<B: McpBackend> Executor<B> {
         preview.agent_reason = input.reason.clone();
         let path = PathBuf::from(&canonical);
         let entry = if input.recursive {
-            preview.scope_parameter = Some("recursivo".into());
+            preview.scope_parameter = Some(RECURSIVE.into());
             None
         } else {
             let entry = session.stat(path.clone()).await?;
@@ -1130,8 +1151,8 @@ impl<B: McpBackend> Executor<B> {
         let mut decision = self
             .policy()
             .evaluate_exec_base(&action, &ctx, input.cwd.as_deref());
-        // Un comando denegado nunca puede rebajarse a `Ask` por un cwd fuera
-        // del ámbito, ni siquiera con aprobación previa.
+        // A denied command can never be downgraded to `Ask` by a cwd outside
+        // the scope, not even with a prior approval.
         if decision.outcome == Decision::Deny {
             return Ok(ToolOutcome::Denied(decision));
         }
@@ -1162,7 +1183,7 @@ impl<B: McpBackend> Executor<B> {
             return Ok(ToolOutcome::Denied(decision));
         }
         if let (Some(cwd), Some(canonical)) = (&input.cwd, &canonical_cwd) {
-            // El directorio de trabajo se valida igual que cualquier otra ruta remota.
+            // The working directory is validated like any other remote path.
             let path_action = McpAction::FsList {
                 server_id: input.server_id.clone(),
                 path: cwd.clone(),
@@ -1190,15 +1211,15 @@ impl<B: McpBackend> Executor<B> {
                 if path_decision.outcome == Decision::Deny {
                     return Ok(ToolOutcome::Denied(path_decision));
                 }
-                // Solo un `Allow` puede elevarse a `Ask`: un `Ask` previo conserva
-                // su regla y su motivo; el `Deny` ya se ha devuelto arriba.
+                // Only an `Allow` can be raised to `Ask`: an earlier `Ask`
+                // keeps its rule and reason; `Deny` has already returned above.
                 if path_decision.outcome == Decision::Ask && decision.outcome == Decision::Allow {
                     let mut warnings = decision.warnings.clone();
                     warnings.extend(path_decision.warnings.clone());
                     decision = PolicyDecision {
                         outcome: Decision::Ask,
                         matched_rule: path_decision.matched_rule.clone(),
-                        reason: format!("Directorio de trabajo: {}", path_decision.reason),
+                        reason: format!("Working directory: {}", path_decision.reason),
                         warnings,
                         requires_launch_vela: false,
                     };
@@ -1212,7 +1233,7 @@ impl<B: McpBackend> Executor<B> {
             return Ok(outcome);
         }
         let options = ExecOptions {
-            // Se ejecuta en la ruta canónica validada, no en la cadena cruda.
+            // Runs in the validated canonical path, not in the raw string.
             cwd: canonical_cwd,
             timeout: Duration::from_secs(input.timeout_secs.unwrap_or(30).clamp(1, 300)),
             max_output_bytes: 64 * 1024,
@@ -1243,8 +1264,8 @@ async fn collect_entries(
             &directory.to_string_lossy(),
             &entry.name.to_string_lossy(),
         ));
-        // Ni se listan ni se recorren rutas de la denylist crítica, del perfil
-        // o del servidor (por ejemplo `.ssh` o `.env`).
+        // Paths on the critical, profile or server denylist (such as `.ssh` or
+        // `.env`) are neither listed nor walked.
         let access = path::check_remote_path(&full.to_string_lossy(), None, allowed, denied);
         if matches!(access, PathAccess::Denied { .. }) {
             continue;
@@ -1264,9 +1285,8 @@ async fn collect_entries(
             mode: entry.mode,
             mtime_secs: entry.mtime.and_then(system_secs),
         });
-        // Solo se desciende por directorios reales: `entry.is_directory()` es
-        // cierto para symlinks a directorios y permitiría salir del ámbito o
-        // entrar en un ciclo.
+        // Only real folders are descended into: `entry.is_directory()` is true
+        // for symlinks to folders and could leave the scope or enter a loop.
         if depth > 1 && can_descend && entry.kind == vela_core::EntryKind::Directory {
             Box::pin(collect_entries(
                 session,
@@ -1299,7 +1319,7 @@ fn destination_parent(error: vela_core::Error) -> ExecutorError {
     }
 }
 
-/// Fusiona dos listas de reglas conservando el orden y evitando duplicados.
+/// Merges two rule lists, keeping the order and dropping duplicates.
 fn merge_unique(base: Vec<String>, extra: &[String]) -> Vec<String> {
     let mut merged = base;
     for value in extra {
@@ -1320,7 +1340,7 @@ fn entry_kind(entry: &vela_core::Entry) -> String {
     format!("{:?}", entry.kind).to_lowercase()
 }
 
-// Entradas ------------------------------------------------------------------
+// Inputs --------------------------------------------------------------------
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ListServersInput {}
@@ -1332,7 +1352,7 @@ pub struct DescribePermissionsInput {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct GetUiContextInput {
-    /// Si se indica, debe coincidir con el servidor activo de la interfaz.
+    /// When given, it must match the server active in the interface.
     #[serde(default)]
     pub server_id: Option<String>,
 }
@@ -1449,7 +1469,7 @@ pub struct ExecCommandInput {
     pub reason: Option<String>,
 }
 
-// Salidas -------------------------------------------------------------------
+// Outputs -------------------------------------------------------------------
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct AgentServerSummary {
@@ -1741,7 +1761,7 @@ mod tests {
             },
         );
         config.servers.insert(
-            "otro".into(),
+            "other".into(),
             crate::ServerMcpPolicy {
                 availability: crate::ServerAvailability::Headless,
                 profile_id: "readonly".into(),
@@ -1754,11 +1774,11 @@ mod tests {
         };
         let (_dir, executor) = executor_with(backend, config);
 
-        // Pedir un servidor distinto no revela la ruta del activo.
+        // Asking for another server doesn't reveal the active one's path.
         let outcome = executor
             .get_ui_context(
                 GetUiContextInput {
-                    server_id: Some("otro".into()),
+                    server_id: Some("other".into()),
                 },
                 ApprovalMode::Normal,
             )
@@ -1766,7 +1786,8 @@ mod tests {
         assert!(outcome.is_denied());
         assert!(outcome.executed().is_none());
 
-        // Sin identificador se evalúa al servidor realmente activo: Disabled.
+        // Without an identifier, the server that is really active is evaluated:
+        // Disabled.
         let outcome = executor
             .get_ui_context(GetUiContextInput { server_id: None }, ApprovalMode::Normal)
             .unwrap();
@@ -1809,13 +1830,13 @@ mod tests {
     fn approval_preview_keeps_the_agent_reason() {
         let decision = PolicyDecision {
             outcome: Decision::Ask,
-            matched_rule: "regla".into(),
-            reason: "motivo de la política".into(),
+            matched_rule: "rule".into(),
+            reason: "policy reason".into(),
             warnings: Vec::new(),
             requires_launch_vela: false,
         };
         let preview = ApprovalPreview {
-            agent_reason: Some("motivo del agente".into()),
+            agent_reason: Some("agent reason".into()),
             ..ApprovalPreview::default()
         };
         let (_dir, executor) = executor_with(plain_backend(), McpConfig::default());
@@ -1825,8 +1846,8 @@ mod tests {
             .unwrap();
         match outcome {
             ToolOutcome::NeedsApproval { preview, .. } => {
-                assert_eq!(preview.agent_reason.as_deref(), Some("motivo del agente"));
-                assert_eq!(preview.reason, "motivo de la política");
+                assert_eq!(preview.agent_reason.as_deref(), Some("agent reason"));
+                assert_eq!(preview.reason, "policy reason");
             }
             other => panic!("se esperaba NeedsApproval: {other:?}"),
         }

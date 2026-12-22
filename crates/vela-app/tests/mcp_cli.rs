@@ -45,7 +45,7 @@ fn vela_mcp_responds_and_exits_without_a_display() {
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            panic!("vela mcp no terminó tras EOF");
+            panic!("vela mcp didn't end after EOF");
         }
         sleep(Duration::from_millis(10));
     }
@@ -198,20 +198,20 @@ fn vela_mcp_status_describes_conflicts_and_outdated_paths_without_secrets() {
         (
             json!({"command":"other","args":["SECRET"],"env":{"SECRET":"fake"}}),
             "conflict",
-            "Ocupada por",
+            "Taken by",
             "other",
         ),
         (
             json!({"url":"https://SECRET:fake@example.org/SECRET?token=fake",
                 "headers":{"Authorization":"fake"}}),
             "conflict",
-            "Ocupada por",
+            "Taken by",
             "url: example.org",
         ),
         (
             json!({"command":if cfg!(windows) { r"C:\old\vela.exe" } else { "/old/vela" },"args":["mcp"],"env":{"SECRET":"fake"}}),
             "outdated",
-            "Ejecutable anterior",
+            "Previous executable",
             if cfg!(windows) {
                 r"C:\old\vela.exe"
             } else {

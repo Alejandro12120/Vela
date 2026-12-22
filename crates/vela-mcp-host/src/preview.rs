@@ -4,7 +4,11 @@
 use std::time::{Duration, Instant, SystemTime};
 
 use tokio::sync::oneshot;
-use vela_mcp::{McpConfig, ServerMcpPolicy, config::ServerAvailability, executor::ApprovalPreview};
+use vela_mcp::{
+    McpConfig, ServerMcpPolicy,
+    config::ServerAvailability,
+    executor::{ApprovalPreview, RECURSIVE},
+};
 
 use crate::broker::{Activity, Answer, Approval, Broker, Status};
 
@@ -100,7 +104,7 @@ pub fn fill(broker: &Broker, mode: &str, id: &str, name: &str) -> Preview {
                 operation: "fs_delete".into(),
                 server_id: id.to_owned(),
                 paths: vec!["/home/dev/projects/api/build".into()],
-                scope_parameter: Some("recursivo".into()),
+                scope_parameter: Some(RECURSIVE.into()),
                 agent_reason: Some("Remove the stale build output before rebuilding.".into()),
                 ..Default::default()
             },

@@ -1,4 +1,4 @@
-//! Esquema de `mcp.toml` y persistencia privada y atómica.
+//! The `mcp.toml` schema and its private, atomic persistence.
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -11,22 +11,22 @@ use serde::{Deserialize, Serialize};
 
 use crate::presets::PermissionProfile;
 
-/// Versión del formato `mcp.toml` que entiende esta versión de Vela.
+/// The `mcp.toml` format version this version of Vela reads.
 pub const FILE_VERSION: u32 = 2;
 pub const CONFIG_FILE_NAME: &str = "mcp.toml";
 
-/// Qué hacer cuando una aprobación se solicita sin interfaz gráfica.
+/// What to do when an approval is requested without a graphical interface.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HeadlessAskBehavior {
-    /// No aprobar nada sin interfaz: fallo cerrado.
+    /// Approve nothing without an interface: fail closed.
     #[default]
     Deny,
-    /// Abrir Vela para que la persona resuelva la aprobación.
+    /// Open Vela so the person can answer the approval.
     OpenVela,
 }
 
-/// Resultado de una decisión de política.
+/// The outcome of a policy decision.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Decision {
@@ -36,7 +36,7 @@ pub enum Decision {
     Deny,
 }
 
-/// Disponibilidad de un servidor para el agente MCP.
+/// How available a server is to the MCP agent.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServerAvailability {
@@ -47,7 +47,7 @@ pub enum ServerAvailability {
     Headless,
 }
 
-/// Política de ejecución de comandos remotos.
+/// The policy for running remote commands.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExecMode {
@@ -59,7 +59,7 @@ pub enum ExecMode {
     AllowExceptDenylist,
 }
 
-/// Límites de la copia de seguridad previa a una escritura remota.
+/// Limits of the backup taken before a remote write.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct RollbackConfig {
@@ -80,14 +80,14 @@ impl Default for RollbackConfig {
     }
 }
 
-/// Excepción aprobada por la persona para una operación y su destino exacto.
+/// An exception the person approved for one operation and its exact target.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ScopedRule {
     pub operation: String,
     pub scope: String,
 }
 
-/// Política MCP de un servidor, indexada por su `server_id`.
+/// A server's MCP policy, indexed by its `server_id`.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ServerMcpPolicy {
     #[serde(default)]
@@ -98,14 +98,14 @@ pub struct ServerMcpPolicy {
     pub alias: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
-    /// `None` hereda el ajuste global `hide_server_identity`.
+    /// `None` inherits the global `hide_server_identity` setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hide_server_identity: Option<bool>,
     #[serde(default)]
     pub allowed_remote_paths: Vec<String>,
     #[serde(default)]
     pub denied_remote_paths: Vec<String>,
-    /// Vacía por defecto: ninguna ruta local se comparte hasta configurarla.
+    /// Empty by default: no local path is shared until it is configured.
     #[serde(default)]
     pub allowed_local_paths: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -151,7 +151,7 @@ impl Default for ServerMcpPolicy {
     }
 }
 
-/// Configuración global del sistema MCP de Vela.
+/// The global configuration of Vela's MCP system.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct McpConfig {
     #[serde(default = "legacy_version")]
@@ -168,7 +168,8 @@ pub struct McpConfig {
     pub approval_timeout_secs: u64,
     #[serde(default)]
     pub rollback: RollbackConfig,
-    /// Perfiles creados o editados por la persona; se resuelven antes que los integrados.
+    /// Profiles the person created or edited; they resolve before the built-in
+    /// ones.
     #[serde(default)]
     pub profiles: Vec<PermissionProfile>,
     #[serde(default)]
@@ -204,17 +205,17 @@ impl Default for McpConfig {
 }
 
 impl McpConfig {
-    /// Normaliza los valores cargados o editados antes de usarlos.
+    /// Normalizes loaded or edited values before they are used.
     ///
-    /// El tiempo de aprobación se limita a 30–600 segundos y los perfiles con
-    /// identificadores vacíos o repetidos se descartan (el último gana).
+    /// The approval timeout is clamped to 30–600 seconds, and profiles with
+    /// empty or repeated identifiers are dropped (the last one wins).
     pub fn validate(&mut self) {
         self.version = FILE_VERSION;
         self.approval_timeout_secs = self.approval_timeout_secs.clamp(30, 600);
         self.profiles
             .retain(|profile| !profile.id.trim().is_empty());
-        // Recorremos al revés para que, en caso de identificadores repetidos,
-        // gane la última definición y se conserve el orden de las supervivientes.
+        // Walk backwards so that, with repeated identifiers, the last
+        // definition wins and the survivors keep their order.
         let mut seen = HashSet::new();
         self.profiles.reverse();
         self.profiles
@@ -223,12 +224,12 @@ impl McpConfig {
     }
 }
 
-/// Serializa la configuración a JSON para la capa de transporte MCP.
+/// Serializes the configuration to JSON for the MCP transport layer.
 pub fn to_json(config: &McpConfig) -> Result<String, serde_json::Error> {
     serde_json::to_string(config)
 }
 
-/// Carga `mcp.toml` desde `dir`. Un archivo inexistente equivale a la configuración por defecto.
+/// Loads `mcp.toml` from `dir`. A missing file means the default configuration.
 pub fn load(dir: &Path) -> io::Result<McpConfig> {
     Ok(ConfigSnapshot::load(dir)?.config)
 }
@@ -288,7 +289,7 @@ fn read(dir: &Path) -> io::Result<Option<String>> {
     }
 }
 
-/// Configuración y contenido original, usados para detectar ediciones externas.
+/// The configuration and its original text, to detect external edits.
 #[derive(Clone, Debug)]
 pub struct ConfigSnapshot {
     pub config: McpConfig,
@@ -574,7 +575,7 @@ fn patch_inline_profiles(
     }
 }
 
-/// Guarda la configuración conservando el documento existente.
+/// Saves the configuration, keeping the existing document.
 pub fn save(dir: &Path, config: &McpConfig) -> io::Result<()> {
     ConfigSnapshot::load(dir)?.save(dir, config)?;
     Ok(())
@@ -640,12 +641,12 @@ mod tests {
             ServerMcpPolicy {
                 availability: ServerAvailability::ConnectedOnly,
                 profile_id: "supervised".to_owned(),
-                alias: Some("Producción".to_owned()),
-                notes: Some("solo lectura".to_owned()),
+                alias: Some("Production".to_owned()),
+                notes: Some("read only".to_owned()),
                 hide_server_identity: Some(true),
                 allowed_remote_paths: vec!["/srv/api/**".to_owned()],
                 denied_remote_paths: vec!["/srv/api/secrets".to_owned()],
-                allowed_local_paths: vec!["~/proyectos/**".to_owned()],
+                allowed_local_paths: vec!["~/projects/**".to_owned()],
                 exec_mode: Some(ExecMode::Allowlist),
                 allowed_commands: vec!["ls *".to_owned()],
                 denied_commands: vec!["rm *".to_owned()],
@@ -751,7 +752,7 @@ mod tests {
     fn save_refuses_to_overwrite_corrupt_file() {
         let dir = temp_dir();
         let path = dir.path().join(CONFIG_FILE_NAME);
-        fs::write(&path, "esto no es toml = = =").unwrap();
+        fs::write(&path, "this is not toml = = =").unwrap();
         let before = fs::read(&path).unwrap();
         let error = save(dir.path(), &McpConfig::default()).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
@@ -818,8 +819,8 @@ mod tests {
                     ..PermissionProfile::default()
                 },
                 PermissionProfile {
-                    id: "otro".to_owned(),
-                    name: "otro".to_owned(),
+                    id: "other".to_owned(),
+                    name: "other".to_owned(),
                     ..PermissionProfile::default()
                 },
                 PermissionProfile {
@@ -836,7 +837,7 @@ mod tests {
             .iter()
             .map(|profile| profile.id.as_str())
             .collect();
-        assert_eq!(ids, vec!["otro", "custom"]);
+        assert_eq!(ids, vec!["other", "custom"]);
         assert_eq!(
             crate::presets::resolve_profile(&config, "custom")
                 .unwrap()
@@ -850,52 +851,52 @@ mod tests {
         let file = dir.path().join(CONFIG_FILE_NAME);
         fs::write(
             &file,
-            r#"# Ajustes MCP
-hide_server_identity = true # privacidad
-enabled = false # interruptor
+            r#"# MCP settings
+hide_server_identity = true # privacy
+enabled = false # switch
 
-[servers.produccion] # servidor
+[servers.production] # server
 profile_id = "personal"
-notes = "original" # equipo
+notes = "original" # team
 future = "reservation"
 
-[[profiles]] # perfil propio
+[[profiles]] # own profile
 id = "personal"
-name = "Personal" # etiqueta
+name = "Personal" # label
 
-[[profiles]] # segundo
-id = "perfiles"
-name = "Segundo"
+[[profiles]] # second
+id = "profiles"
+name = "Second"
 "#,
         )
         .unwrap();
         let snapshot = ConfigSnapshot::load(dir.path()).unwrap();
         let mut config = snapshot.config.clone();
         config.enabled = true;
-        config.servers.get_mut("produccion").unwrap().notes = Some("cambiado".into());
+        config.servers.get_mut("production").unwrap().notes = Some("changed".into());
         config
             .servers
-            .get_mut("produccion")
+            .get_mut("production")
             .unwrap()
             .denied_remote_paths = vec!["/secrets/**".into()];
-        config.profiles[0].name = "Nuevo nombre".into();
+        config.profiles[0].name = "New name".into();
         snapshot.save(dir.path(), &config).unwrap();
         let output = fs::read_to_string(file).unwrap();
         for expected in [
-            "# Ajustes MCP",
-            "hide_server_identity = true # privacidad",
-            "enabled = true # interruptor",
-            "[servers.produccion] # servidor",
-            r#"notes = "cambiado" # equipo"#,
+            "# MCP settings",
+            "hide_server_identity = true # privacy",
+            "enabled = true # switch",
+            "[servers.production] # server",
+            r#"notes = "changed" # team"#,
             r#"future = "reservation""#,
-            r#"name = "Nuevo nombre" # etiqueta"#,
-            "[[profiles]] # segundo",
+            r#"name = "New name" # label"#,
+            "[[profiles]] # second",
         ] {
             assert!(output.contains(expected), "{expected}: {output}");
         }
         assert!(output.find("hide_server_identity") < output.find("enabled"));
-        assert!(output.find("[servers.produccion]") < output.find(r#"id = "personal""#));
-        assert!(output.find(r#"id = "personal""#) < output.find(r#"id = "perfiles""#));
+        assert!(output.find("[servers.production]") < output.find(r#"id = "personal""#));
+        assert!(output.find(r#"id = "personal""#) < output.find(r#"id = "profiles""#));
         assert_eq!(load(dir.path()).unwrap(), config);
     }
 
@@ -904,7 +905,7 @@ name = "Segundo"
         let dir = temp_dir();
         let snapshot = ConfigSnapshot::load(dir.path()).unwrap();
         let file = dir.path().join(CONFIG_FILE_NAME);
-        let other = "# escrito fuera de Vela\nenabled = true\n";
+        let other = "# written outside Vela\nenabled = true\n";
         fs::write(&file, other).unwrap();
         let error = snapshot.save(dir.path(), &snapshot.config).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
@@ -953,19 +954,19 @@ name = "Segundo"
             &file,
             r#"profiles = [
   # personal
-  { id = "personal", name = "Antes", future = "dato" },
+  { id = "personal", name = "Before", future = "data" },
 ]
 [servers.demo]
 allowed_remote_paths = [
-  # informes
-  "/srv/reportes/**",
-] # ámbitos
+  # reports
+  "/srv/reports/**",
+] # scopes
 "#,
         )
         .unwrap();
         let snapshot = ConfigSnapshot::load(dir.path()).unwrap();
         let mut config = snapshot.config.clone();
-        config.profiles[0].name = "Después".into();
+        config.profiles[0].name = "After".into();
         config
             .servers
             .get_mut("demo")
@@ -974,12 +975,7 @@ allowed_remote_paths = [
             .push("/logs/**".into());
         snapshot.save(dir.path(), &config).unwrap();
         let text = fs::read_to_string(file).unwrap();
-        for expected in [
-            "# personal",
-            "# informes",
-            "# ámbitos",
-            r#"future = "dato""#,
-        ] {
+        for expected in ["# personal", "# reports", "# scopes", r#"future = "data""#] {
             assert!(text.contains(expected), "{expected}: {text}");
         }
         assert_eq!(load(dir.path()).unwrap(), config);

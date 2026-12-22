@@ -1,4 +1,4 @@
-//! Motor de políticas unificado, introspección para el agente y simulador.
+//! The unified policy engine, introspection for the agent, and the simulator.
 
 use std::{path::PathBuf, time::SystemTime};
 
@@ -12,7 +12,7 @@ use crate::{
     presets::{self, PermissionProfile},
 };
 
-/// Todas las acciones MCP disponibles en v1.
+/// Every MCP action available in v1.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum McpAction {
     ListServers,
@@ -118,7 +118,7 @@ impl McpAction {
         }
     }
 
-    /// Nombre estable de la operación, usado también en las autorizaciones temporales.
+    /// The operation's stable name, also used in temporary permissions.
     pub fn operation_name(&self) -> &'static str {
         match self {
             Self::ListServers => "list_servers",
@@ -262,7 +262,7 @@ struct PathTarget<'a> {
     local: bool,
 }
 
-/// Normaliza el ámbito de una concesión efímera igual que se normalizan las rutas.
+/// Normalizes a temporary grant's scope the same way paths are normalized.
 fn normalized_scope(value: &str, home: Option<&std::path::Path>, local: bool) -> Option<String> {
     let value = if cfg!(windows) && local {
         value.replace('\\', "/")
@@ -277,8 +277,8 @@ fn normalized_scope(value: &str, home: Option<&std::path::Path>, local: bool) ->
     }
 }
 
-/// Una concesión sobre una ruta no puede aprovechar un symlink que apunta a
-/// otra: si se conoce la ruta canónica, el permiso debe coincidir con ambas.
+/// A grant on a path can't be used through a symlink that points at another
+/// one: when the canonical path is known, the grant must match both.
 fn scoped_allow_for_target(
     jit: &JitGrants,
     server_id: &str,
@@ -345,7 +345,7 @@ fn profile_decision(profile: &PermissionProfile, action: &McpAction) -> (Decisio
     }
 }
 
-/// Estado del entorno que afecta a una decisión.
+/// State of the environment that affects a decision.
 #[derive(Clone, Debug)]
 pub struct EvalContext {
     pub server_connected: bool,
@@ -369,7 +369,7 @@ impl Default for EvalContext {
     }
 }
 
-/// Avisos no bloqueantes que se muestran junto a una decisión.
+/// Non-blocking warnings shown beside a decision.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum PolicyWarning {
     OutOfScopePath { path: String, reason: String },
@@ -378,7 +378,7 @@ pub enum PolicyWarning {
     FileExceedsRollbackLimit { size: u64, max_bytes: u64 },
 }
 
-/// Decisión devuelta por el motor de políticas.
+/// A decision of the policy engine.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct PolicyDecision {
     pub outcome: Decision,
@@ -400,7 +400,7 @@ impl PolicyDecision {
     }
 }
 
-/// Identidad real de un servidor, que puede ocultarse al agente.
+/// A server's real identity, which can be hidden from the agent.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ServerIdentity {
     pub host: String,
@@ -408,7 +408,7 @@ pub struct ServerIdentity {
     pub user: String,
 }
 
-/// Información de un servidor que se expone al agente MCP.
+/// What the MCP agent is told about a server.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AgentServerInfo {
     pub id: String,
@@ -423,7 +423,8 @@ pub struct AgentServerInfo {
     pub user: Option<String>,
 }
 
-/// Motor de políticas: combina configuración, perfiles, ámbitos de rutas y autorizaciones temporales.
+/// The policy engine: configuration, profiles, path scopes and temporary
+/// permissions.
 #[derive(Clone, Debug)]
 pub struct PolicyEngine {
     config: McpConfig,
@@ -454,9 +455,9 @@ impl PolicyEngine {
         &mut self.jit
     }
 
-    /// Ámbitos remotos efectivos de un servidor: perfil configurado, reglas del
-    /// servidor y denylist crítica. Se usan también al recorrer el árbol para
-    /// no listar ni atravesar rutas denegadas.
+    /// A server's effective remote scopes: its configured profile, the server's
+    /// rules and the critical denylist. Also used while walking the tree, so
+    /// denied paths are neither listed nor crossed.
     pub fn effective_remote_path_scopes(&self, server_id: &str) -> (Vec<String>, Vec<String>) {
         let policy = self
             .config
@@ -471,7 +472,7 @@ impl PolicyEngine {
         (allowed.remote, denied.remote)
     }
 
-    /// Evalúa la acción sin los datos canónicos de una aprobación previa.
+    /// Evaluates the action without the canonical data of an earlier approval.
     pub fn evaluate(&self, action: &McpAction, ctx: &EvalContext) -> PolicyDecision {
         self.finish_evaluation(
             self.evaluate_base_scoped(action, ctx, None, None),
@@ -562,10 +563,10 @@ impl PolicyEngine {
             return decision;
         }
 
-        // Las acciones globales (ListServers) no tienen política de servidor:
-        // solo quedan sujetas al interruptor general `enabled`.
-        // `DescribePermissions` solo lee metadatos locales: no abre SSH, así que
-        // no depende de que el servidor esté conectado.
+        // Global actions (ListServers) have no server policy: only the general
+        // `enabled` switch applies. `DescribePermissions` reads only local
+        // metadata: it doesn't open SSH, so it doesn't depend on the server
+        // being connected.
         let has_server = server_id.is_some();
         let is_metadata = matches!(action, McpAction::DescribePermissions { .. });
         if has_server && policy.availability == ServerAvailability::Disabled {
@@ -679,8 +680,8 @@ impl PolicyEngine {
             }
         }
 
-        // Una conexión bajo demanda nunca puede convertir una autorización del
-        // perfil en un acceso directo: siempre requiere aprobación previa.
+        // An on-demand connection can never turn a profile's permission into
+        // direct access: it always needs approval first.
         if availability_ask && decision == Decision::Allow {
             decision = Decision::Ask;
             matched_rule = "on_demand_ask".to_owned();
@@ -689,9 +690,7 @@ impl PolicyEngine {
 
         if decision != Decision::Deny {
             let approved_rule = preview.and_then(|preview| preview.scoped_rule());
-            let saved = approved_rule
-                .as_ref()
-                .is_some_and(|rule| policy.scoped_rules.contains(rule));
+            let saved = preview.is_some_and(|preview| preview.is_saved_in(&policy.scoped_rules));
             let grant = approved_rule.as_ref().is_some_and(|rule| {
                 self.jit.has_scoped_allow(
                     server_id.unwrap_or(""),
@@ -764,9 +763,9 @@ impl PolicyEngine {
             }
         }
 
-        // Las concesiones efímeras solo pueden convertir un `Ask` en `Allow`:
-        // nunca sortean un `Deny`, un conflicto de ediciones ni la aprobación
-        // exigida por una conexión bajo demanda.
+        // Temporary grants can only turn an `Ask` into `Allow`: they never
+        // bypass a `Deny`, an Edits conflict or the approval an on-demand
+        // connection requires.
         if decision == Decision::Ask && !availability_ask && !ctx.open_in_edits_dirty {
             let server = server_id.unwrap_or("");
             let operation = action.operation_name();
@@ -799,8 +798,8 @@ impl PolicyEngine {
         }
     }
 
-    // La vista previa canónica conserva los parámetros de la aprobación, como
-    // el cwd de un comando o la eliminación recursiva.
+    // The canonical preview keeps the approval's parameters, such as a
+    // command's cwd or a recursive delete.
     pub(crate) fn finish_evaluation(
         &self,
         mut result: PolicyDecision,
@@ -817,7 +816,7 @@ impl PolicyEngine {
             && (ctx.server_connected || policy.availability != ServerAvailability::OnDemandAsk)
             && let Some(rule) = preview.scoped_rule()
         {
-            if policy.scoped_rules.contains(&rule) {
+            if preview.is_saved_in(&policy.scoped_rules) {
                 result.outcome = Decision::Allow;
                 result.matched_rule = "saved_scoped_allow".to_owned();
                 result.reason = "A saved rule allows this operation.".to_owned();
@@ -847,7 +846,7 @@ impl PolicyEngine {
         result
     }
 
-    /// Describe un servidor para el agente, ocultando su identidad si procede.
+    /// Describes a server to the agent, hiding its identity when required.
     pub fn describe_server_for_agent(
         &self,
         server_id: &str,
@@ -874,11 +873,11 @@ impl PolicyEngine {
         })
     }
 
-    /// Simula una entrada sencilla del panel de Ajustes, por ejemplo
-    /// `fs_read /etc/nginx/.env` o `exec sudo nginx -t`.
+    /// Simulates a simple entry of the Settings panel, such as `fs_read
+    /// /etc/nginx/.env` or `exec sudo nginx -t`.
     ///
-    /// El simulador fuerza un servidor conectado con interfaz abierta para que
-    /// muestre la decisión del perfil y no el bloqueo global de arranque.
+    /// The simulator assumes a connected server with the interface open, so it
+    /// shows the profile's decision and not the global block at startup.
     pub fn simulate(&self, profile_or_server: &str, input: &str) -> PolicyDecision {
         let context = EvalContext {
             home_dir: std::env::home_dir(),
@@ -888,7 +887,7 @@ impl PolicyEngine {
         self.simulate_target(profile_or_server, is_server, input, &context)
     }
 
-    /// Previsualiza reglas sin conexiones ni consultas al sistema de archivos.
+    /// Previews rules without connections or filesystem access.
     pub fn simulate_target(
         &self,
         target: &str,
@@ -905,8 +904,8 @@ impl PolicyEngine {
         config.enabled = true;
         let server_id = if is_server {
             let policy = config.servers.entry(target.to_owned()).or_default();
-            // Ajustes debe poder previsualizar las reglas de un servidor
-            // desactivado antes de activarlo.
+            // Settings must be able to preview the rules of a disabled server
+            // before enabling it.
             if policy.availability == ServerAvailability::Disabled {
                 policy.availability = ServerAvailability::ConnectedOnly;
             }
@@ -1094,10 +1093,10 @@ mod tests {
             ServerMcpPolicy {
                 availability,
                 profile_id: profile_id.to_owned(),
-                alias: Some("Producción".to_owned()),
-                notes: Some("servidor de pruebas".to_owned()),
+                alias: Some("Production".to_owned()),
+                notes: Some("test server".to_owned()),
                 allowed_remote_paths: vec!["/srv/api/**".to_owned()],
-                allowed_local_paths: vec!["~/proyectos/**".to_owned()],
+                allowed_local_paths: vec!["~/projects/**".to_owned()],
                 ..ServerMcpPolicy::default()
             },
         );
@@ -1325,8 +1324,8 @@ mod tests {
             .describe_server_for_agent("srv", &identity, true)
             .unwrap();
         assert_eq!(info.id, "srv");
-        assert_eq!(info.alias.as_deref(), Some("Producción"));
-        assert_eq!(info.notes.as_deref(), Some("servidor de pruebas"));
+        assert_eq!(info.alias.as_deref(), Some("Production"));
+        assert_eq!(info.notes.as_deref(), Some("test server"));
         assert_eq!(info.effective_profile, "readonly");
         assert_eq!(info.host, None);
         assert_eq!(info.port, None);
@@ -1347,7 +1346,7 @@ mod tests {
         assert_eq!(info.user.as_deref(), Some("root"));
         assert!(
             policy_engine
-                .describe_server_for_agent("otro", &identity, false)
+                .describe_server_for_agent("other", &identity, false)
                 .is_none()
         );
     }
@@ -1390,7 +1389,7 @@ mod tests {
         let policy_engine = engine(ServerAvailability::ConnectedOnly, "development");
         let upload = McpAction::TransferUpload {
             server_id: "srv".to_owned(),
-            local_path: "~/proyectos/app.js".to_owned(),
+            local_path: "~/projects/app.js".to_owned(),
             local_canonical_path: None,
             remote_path: "/srv/api/app.js".to_owned(),
             remote_canonical_path: None,
@@ -1414,7 +1413,7 @@ mod tests {
         );
         let bad_remote = McpAction::TransferUpload {
             server_id: "srv".to_owned(),
-            local_path: "~/proyectos/app.js".to_owned(),
+            local_path: "~/projects/app.js".to_owned(),
             local_canonical_path: None,
             remote_path: "/etc/shadow".to_owned(),
             remote_canonical_path: None,
@@ -1454,6 +1453,45 @@ mod tests {
         assert_eq!(
             policy_engine.evaluate(&action, &ctx()).outcome,
             Decision::Allow
+        );
+    }
+
+    /// Vela 0.2.1 and earlier wrote a recursive delete's scope in Spanish.
+    #[test]
+    fn a_recursive_delete_saved_by_an_older_vela_still_applies() {
+        use crate::executor::{ApprovalPreview, RECURSIVE};
+
+        let path = "/srv/api/build";
+        let action = McpAction::FsDelete {
+            server_id: "srv".into(),
+            path: path.into(),
+            canonical_path: Some(path.into()),
+        };
+        let preview = |parameter: Option<&str>| ApprovalPreview {
+            server_id: "srv".into(),
+            operation: "fs_delete".into(),
+            paths: vec![path.into()],
+            scope_parameter: parameter.map(Into::into),
+            ..Default::default()
+        };
+        let mut engine = engine(ServerAvailability::ConnectedOnly, "supervised");
+        let outcome = |engine: &PolicyEngine, preview: &ApprovalPreview| {
+            engine
+                .evaluate_with_preview(&action, &ctx(), preview)
+                .outcome
+        };
+        assert_eq!(outcome(&engine, &preview(Some(RECURSIVE))), Decision::Ask);
+        let policy = engine.config_mut().servers.get_mut("srv").unwrap();
+        policy.scoped_rules = vec![crate::config::ScopedRule {
+            operation: "fs_delete".into(),
+            scope: format!(r#"exact:[["{path}"],null,"recursivo"]"#),
+        }];
+        assert_eq!(outcome(&engine, &preview(Some(RECURSIVE))), Decision::Allow);
+        // It covers nothing else.
+        assert_eq!(outcome(&engine, &preview(None)), Decision::Ask);
+        assert_eq!(
+            outcome(&engine, &preview(Some("Empty directory only"))),
+            Decision::Ask
         );
     }
 
@@ -1665,7 +1703,7 @@ mod tests {
             Decision::Deny
         );
         assert_eq!(
-            policy_engine.simulate("readonly", "chorrada rara").outcome,
+            policy_engine.simulate("readonly", "nonsense").outcome,
             Decision::Deny
         );
     }
@@ -1692,7 +1730,8 @@ mod tests {
         assert_eq!(decision.outcome, Decision::Deny);
         assert_eq!(decision.matched_rule, "outside_shared_folders");
 
-        // Tampoco basta conceder solo la ruta real: la solicitada no coincide.
+        // Granting only the real path isn't enough either: the requested one
+        // doesn't match.
         let mut policy_engine = engine(ServerAvailability::ConnectedOnly, "readonly");
         policy_engine.jit_mut().grant_scoped_allow(
             "srv",
@@ -1712,9 +1751,9 @@ mod tests {
         let action = McpAction::TransferUpload {
             server_id: "srv".into(),
             local_path: if cfg!(windows) {
-                "C:/Users/Alice/proyectos/app.js"
+                "C:/Users/Alice/projects/app.js"
             } else {
-                "/home/alice/proyectos/app.js"
+                "/home/alice/projects/app.js"
             }
             .into(),
             local_canonical_path: None,

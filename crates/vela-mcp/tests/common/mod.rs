@@ -1,4 +1,4 @@
-//! Fixture OpenSSH compartido entre las pruebas de herramientas y de stdio.
+//! The OpenSSH fixture shared by the tool and stdio tests.
 
 use std::{
     fs::{self, File},
@@ -192,7 +192,7 @@ impl Fixture {
 }
 
 pub async fn connect(fixture: &Fixture) -> Session {
-    // `/bin/true` nunca se invoca: la clave del host ya está en known_hosts.
+    // `/bin/true` is never called: the host key is already in known_hosts.
     let client = Client::new(PathBuf::from("/bin/true")).unwrap();
     let connection = client.connect(fixture.spec());
     tokio::pin!(connection);

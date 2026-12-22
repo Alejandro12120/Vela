@@ -1,19 +1,19 @@
-//! Autorizaciones temporales por operación, solo en memoria.
+//! Temporary permissions per operation, in memory only.
 
 use std::time::SystemTime;
 
-/// Autorizaciones temporales de una sesión. Nunca se escriben en disco y el
-/// tiempo se pasa explícitamente a cada método para poder probarlas sin esperas.
+/// A session's temporary permissions. They are never written to disk, and each
+/// method takes the time explicitly so tests need no waits.
 #[derive(Clone, Debug, Default)]
 pub struct JitGrants {
     scoped: Vec<ScopedGrant>,
     next_id: u64,
 }
 
-/// Una autorización temporal para una acción y un ámbito exactos.
+/// A temporary permission for one exact action and scope.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ScopedGrant {
-    /// Identificador estable dentro de la sesión, para revocarla individualmente.
+    /// Identifier, stable within the session, to revoke it individually.
     pub id: u64,
     pub server_id: String,
     pub action: String,
@@ -26,8 +26,8 @@ impl JitGrants {
         Self::default()
     }
 
-    /// Concede una acción concreta sobre un ámbito (por ejemplo una ruta) hasta
-    /// `expires_at` y devuelve el identificador de la concesión.
+    /// Grants one action on a scope (such as a path) until `expires_at` and
+    /// returns the grant's identifier.
     pub fn grant_scoped_allow(
         &mut self,
         server_id: impl Into<String>,
@@ -47,30 +47,29 @@ impl JitGrants {
         id
     }
 
-    /// Elimina todas las concesiones de un servidor.
+    /// Removes every grant of a server.
     pub fn revoke_server(&mut self, server_id: &str) {
         self.scoped.retain(|grant| grant.server_id != server_id);
     }
 
-    /// Elimina una concesión. Devuelve `false` si ya no existía.
+    /// Removes a grant. Returns `false` if it no longer existed.
     pub fn revoke(&mut self, id: u64) -> bool {
         let before = self.scoped.len();
         self.scoped.retain(|grant| grant.id != id);
         self.scoped.len() != before
     }
 
-    /// Elimina todas las concesiones, incluidas las de todos los servidores.
+    /// Removes every grant of every server.
     pub fn revoke_all(&mut self) {
         self.scoped.clear();
     }
 
-    /// Descarta las concesiones cuyo vencimiento ya se alcanzó.
+    /// Drops the grants that have expired.
     pub fn prune_expired(&mut self, now: SystemTime) {
         self.scoped.retain(|grant| grant.expires_at > now);
     }
 
-    /// Concesiones vivas en el instante indicado, de la que vence antes a la
-    /// que vence después.
+    /// Grants alive at the given instant, soonest to expire first.
     pub fn active(&self, now: SystemTime) -> Vec<&ScopedGrant> {
         let mut grants: Vec<_> = self
             .scoped
@@ -81,7 +80,7 @@ impl JitGrants {
         grants
     }
 
-    /// Comprueba una concesión efímera para una acción y un ámbito exactos.
+    /// Checks for a temporary grant with an exact action and scope.
     pub fn has_scoped_allow(
         &self,
         server_id: &str,
@@ -97,8 +96,8 @@ impl JitGrants {
         })
     }
 
-    /// Comprueba las concesiones vivas aplicando un predicado al ámbito guardado.
-    /// Permite al motor normalizar rutas antes de compararlas con el ámbito.
+    /// Checks the live grants with a predicate on the stored scope, so the
+    /// engine can normalize paths before comparing.
     pub fn any_scoped_allow(
         &self,
         server_id: &str,
@@ -114,7 +113,7 @@ impl JitGrants {
         })
     }
 
-    /// Número de concesiones vivas en el instante indicado, para introspección.
+    /// Number of grants alive at the given instant, for introspection.
     pub fn active_count(&self, now: SystemTime) -> usize {
         self.scoped
             .iter()

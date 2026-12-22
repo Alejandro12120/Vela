@@ -240,7 +240,7 @@ impl Workspace {
         let initial = if duplicate {
             let mut index = 1;
             loop {
-                let id = format!("{}-copia-{index}", profile.id);
+                let id = format!("{}-copy-{index}", profile.id);
                 if presets::resolve_profile(config, &id).is_none() {
                     profile.id = id;
                     break;

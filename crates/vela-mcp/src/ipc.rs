@@ -1,4 +1,4 @@
-//! Transporte local entre el puente MCP y un proceso Vela del mismo UID.
+//! Local transport between the MCP bridge and a Vela process of the same user.
 
 use std::{
     collections::HashMap,
@@ -105,7 +105,7 @@ fn uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
-/// Resuelve la ruta explícita, VELA_MCP_SOCK y la ruta compartida por defecto.
+/// Resolves the explicit path, VELA_MCP_SOCK and the shared default path.
 #[cfg(unix)]
 pub fn socket_path(explicit: Option<PathBuf>) -> io::Result<PathBuf> {
     Ok(explicit
@@ -202,12 +202,12 @@ fn verify_peer(stream: &UnixStream) -> io::Result<()> {
 fn in_use() -> io::Error {
     io::Error::new(
         io::ErrorKind::AddrInUse,
-        "Ya hay un servidor MCP escuchando.",
+        "An MCP server is already listening.",
     )
 }
 
 fn invalid_message() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "Mensaje IPC inesperado.")
+    io::Error::new(io::ErrorKind::InvalidData, "Unexpected IPC message.")
 }
 
 async fn receive<T: DeserializeOwned>(
@@ -226,7 +226,7 @@ async fn send(writer: &mut (impl AsyncWrite + Unpin), message: &impl Serialize) 
     timeout(IO_TIMEOUT, ndjson::write(writer, message)).await?
 }
 
-/// Se conserva el inode para no eliminar un socket que haya reemplazado al propio.
+/// Keeps the inode so as not to remove a socket that replaced our own.
 #[cfg(unix)]
 struct SocketFile {
     path: PathBuf,
@@ -259,9 +259,10 @@ impl Drop for SocketFile {
     }
 }
 
-/// Listener IPC privado. La ruta se libera al terminar `run` o al descartar el listener.
+/// A private IPC listener. Its path is released when `run` ends or the listener
+/// is dropped.
 pub struct IpcServer {
-    // Desenlazar mientras el listener propio todavía sigue vivo.
+    // Unlink while our own listener is still alive.
     #[cfg(unix)]
     socket: SocketFile,
     #[cfg(unix)]
@@ -274,8 +275,8 @@ impl IpcServer {
     #[cfg(unix)]
     pub async fn bind(path: PathBuf) -> io::Result<Self> {
         let parent = private_parent(&path, true)?;
-        // Serializa bind, chmod y retirada de un socket huérfano entre instancias.
-        // Usar el directorio evita introducir un segundo fichero persistente.
+        // Serializes bind, chmod and the removal of an orphan socket across
+        // instances. Locking the directory avoids a second persistent file.
         let directory = File::open(&parent)?;
         directory.try_lock().map_err(|error| match error {
             std::fs::TryLockError::WouldBlock => in_use(),
@@ -362,8 +363,8 @@ impl IpcServer {
         self.listener.accept().await
     }
 
-    /// Acepta clientes concurrentes hasta que se resuelve `shutdown`.
-    /// Cierra cada conversación y cancela sus llamadas antes de regresar.
+    /// Accepts concurrent clients until `shutdown` resolves. Closes every
+    /// conversation and cancels its calls before returning.
     pub async fn run(
         self,
         handler: impl ToolHandler,
@@ -474,7 +475,7 @@ async fn serve_client(
                     if let Some((request_id, _)) = pending.remove(&task) {
                         match send(&mut writer, &ServerMessage::response(request_id, result)).await {
                             Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-                                let result = ToolResponse::error("La respuesta supera el límite de tamaño.");
+                                let result = ToolResponse::error("The response is over the size limit.");
                                 send(&mut writer, &ServerMessage::response(request_id, Ok(result))).await?;
                             }
                             result => result?,
@@ -544,7 +545,7 @@ impl Drop for CancelOnDrop<'_> {
     }
 }
 
-/// Conexión multiplexada. Los clones comparten el socket y la identidad MCP.
+/// A multiplexed connection. Clones share the socket and the MCP identity.
 #[derive(Clone)]
 pub struct IpcClient {
     tx: mpsc::UnboundedSender<ClientCommand>,
@@ -602,7 +603,7 @@ impl IpcClient {
         .await?
     }
 
-    /// Al descartar el futuro, envía `Cancel` para esa llamada.
+    /// Dropping the future sends `Cancel` for that call.
     pub async fn call(
         &self,
         tool: ToolCall,

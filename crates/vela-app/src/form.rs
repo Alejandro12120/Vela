@@ -349,12 +349,12 @@ impl Form {
 
     fn status(&self, t: &Theme) -> (&'static str, Color) {
         match &self.keys {
-            Keys::Loading(_) => ("consultando…", t.secondary_text),
-            Keys::Ready(keys) if keys.is_empty() => ("bloqueado", t.warning),
+            Keys::Loading(_) => ("checking…", t.secondary_text),
+            Keys::Ready(keys) if keys.is_empty() => ("locked", t.warning),
             Keys::Ready(_) => ("available", t.success),
             Keys::Failed(error) => match error {
                 AgentError::Unavailable => ("not found", t.secondary_text),
-                AgentError::Refused | AgentError::Timeout => ("bloqueado", t.warning),
+                AgentError::Refused | AgentError::Timeout => ("locked", t.warning),
                 AgentError::Protocol(_) => ("error", t.danger),
             },
         }
@@ -1181,7 +1181,7 @@ mod tests {
         assert_eq!(error(Identity::None), Some("Choose a key"));
         assert_eq!(
             error(Identity::File {
-                path: "/tmp/mala.pub".into(),
+                path: "/tmp/bad.pub".into(),
                 key: None,
                 chosen: true
             }),
@@ -1193,7 +1193,7 @@ mod tests {
                 values,
                 true,
                 &Identity::File {
-                    path: "/tmp/vieja.pub".into(),
+                    path: "/tmp/old.pub".into(),
                     key: None,
                     chosen: false
                 }

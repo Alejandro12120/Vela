@@ -1,4 +1,4 @@
-//! Catálogo de herramientas v1 y despacho tipado al ejecutor de M2.
+//! The v1 tool catalogue and the typed dispatch to the executor.
 
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -58,7 +58,7 @@ macro_rules! tools {
         $variant:ident($input:ty) => $name:ident $kind:ident, $description:literal,
         { $($required:ident: $req:expr),* }, { $($optional:ident: $opt:expr),* };
     )*) => {
-        /// Llamada v1 con argumentos validados por el transporte.
+        /// A v1 call with arguments the transport has validated.
         #[derive(Clone, Debug)]
         pub enum ToolCall {
             $($variant($input),)*
@@ -85,7 +85,7 @@ macro_rules! tools {
                             .map(Self::$variant)
                             .map_err(|_| RpcError::invalid_params())
                     })*
-                    _ => Err(RpcError::new(-32602, "Herramienta desconocida.")),
+                    _ => Err(RpcError::new(-32602, "Unknown tool.")),
                 }
             }
 
@@ -106,7 +106,7 @@ macro_rules! tools {
             }
         }
 
-        /// Definiciones MCP para `tools/list`.
+        /// The MCP definitions for `tools/list`.
         pub fn definitions() -> Vec<Value> {
             vec![$(json!({
                 "name": stringify!($name), "description": $description,
@@ -120,73 +120,73 @@ macro_rules! tools {
 }
 
 tools! {
-    ListServers(ListServersInput) => list_servers sync, "Lista los servidores disponibles para el agente.",
+    ListServers(ListServersInput) => list_servers sync, "Lists the servers available to the agent.",
     {}, {};
     DescribePermissions(DescribePermissionsInput) => describe_permissions sync, "Show the server’s permission level, category decisions, supported checks, shared folders and detailed rules.",
     { server_id: server_id() }, {};
-    GetUiContext(GetUiContextInput) => get_ui_context sync, "Devuelve el servidor y la ruta activos cuando Vela comparte ese contexto.",
-    {}, { server_id: optional(string("ID del servidor que se espera encontrar activo.")) };
-    FsList(FsListInput) => fs_list async, "Lista un directorio remoto dentro del ámbito permitido.",
+    GetUiContext(GetUiContextInput) => get_ui_context sync, "Returns the active server and path when Vela shares that context.",
+    {}, { server_id: optional(string("ID of the server expected to be active.")) };
+    FsList(FsListInput) => fs_list async, "Lists a remote folder within the allowed scope.",
     { server_id: server_id(), path: remote_path() },
-    { depth: optional(integer("Profundidad (1 por defecto, máximo efectivo 5).", u8::MAX.into())), pattern: optional(string("Glob para filtrar entradas.")) };
-    FsStat(FsStatInput) => fs_stat async, "Consulta los metadatos de un archivo o directorio remoto.",
+    { depth: optional(integer("Depth (1 by default, effective maximum 5).", u8::MAX.into())), pattern: optional(string("Glob to filter entries.")) };
+    FsStat(FsStatInput) => fs_stat async, "Reads the metadata of a remote file or folder.",
     { server_id: server_id(), path: remote_path() }, {};
-    FsRead(FsReadInput) => fs_read async, "Lee una página de un archivo remoto de texto (hasta 512 KiB).",
+    FsRead(FsReadInput) => fs_read async, "Reads a page of a remote text file (up to 512 KiB).",
     { server_id: server_id(), path: remote_path() },
-    { start_line: optional(integer("Primera línea solicitada (0-based: la primera línea es 0).", usize::MAX as u64)), max_lines: optional(integer("Líneas solicitadas (500 por defecto, máximo efectivo 5000).", usize::MAX as u64)) };
-    FsWrite(FsWriteInput) => fs_write async, "Crea o reemplaza el contenido de un archivo de texto remoto.",
-    { server_id: server_id(), path: remote_path(), content: string("Contenido UTF-8 completo.") },
+    { start_line: optional(integer("First line to return (0-based: the first line is 0).", usize::MAX as u64)), max_lines: optional(integer("Lines to return (500 by default, effective maximum 5000).", usize::MAX as u64)) };
+    FsWrite(FsWriteInput) => fs_write async, "Creates a remote text file or replaces its contents.",
+    { server_id: server_id(), path: remote_path(), content: string("The complete UTF-8 contents.") },
     { mode: optional(file_mode()), reason: approval_reason() };
-    FsPatch(FsPatchInput) => fs_patch async, "Aplica sustituciones precisas a un archivo de texto remoto.",
+    FsPatch(FsPatchInput) => fs_patch async, "Applies precise replacements to a remote text file.",
     { server_id: server_id(), path: remote_path(), edits: edit_schema() },
     { reason: approval_reason() };
-    FsMkdir(FsMkdirInput) => fs_mkdir async, "Crea un directorio remoto.",
+    FsMkdir(FsMkdirInput) => fs_mkdir async, "Creates a remote folder.",
     { server_id: server_id(), path: remote_path() }, { reason: approval_reason() };
-    FsMove(FsMoveInput) => fs_move async, "Mueve o renombra un archivo o directorio remoto. El destino debe estar libre y su directorio padre debe existir.",
-    { server_id: server_id(), from: string("Ruta remota absoluta del origen."), to: string("Ruta remota absoluta con el nombre final. Para mover dentro de un directorio existente, incluye el nombre del archivo o directorio de origen.") }, { reason: approval_reason() };
-    FsDelete(FsDeleteInput) => fs_delete async, "Elimina un archivo o directorio vacío de forma predeterminada. Usa recursive: true para borrar un directorio con contenido.",
+    FsMove(FsMoveInput) => fs_move async, "Moves or renames a remote file or folder. The destination must be free and its parent folder must exist.",
+    { server_id: server_id(), from: string("Absolute remote path of the source."), to: string("Absolute remote path with the final name. To move into an existing folder, include the name of the source file or folder.") }, { reason: approval_reason() };
+    FsDelete(FsDeleteInput) => fs_delete async, "Deletes a file or an empty folder by default. Use recursive: true to delete a folder with contents.",
     { server_id: server_id(), path: remote_path() },
-    { recursive: json!({"type": "boolean", "default": false, "description": "Con false solo se permite borrar un archivo o directorio vacío. Con true se elimina todo el árbol."}), reason: approval_reason() };
-    FsChmod(FsChmodInput) => fs_chmod async, "Cambia los permisos de una ruta remota.",
+    { recursive: json!({"type": "boolean", "default": false, "description": "With false, only a file or an empty folder can be deleted. With true, the whole tree is deleted."}), reason: approval_reason() };
+    FsChmod(FsChmodInput) => fs_chmod async, "Changes the permissions of a remote path.",
     { server_id: server_id(), path: remote_path(), mode: file_mode() }, { reason: approval_reason() };
-    TransferUpload(TransferUploadInput) => transfer_upload async, "Sube un archivo local a una ruta remota permitida.",
-    { server_id: server_id(), local_path: string("Ruta local de origen."), remote_path: string("Ruta remota de destino.") }, { reason: approval_reason() };
-    TransferDownload(TransferDownloadInput) => transfer_download async, "Descarga un archivo remoto a una ruta local permitida.",
-    { server_id: server_id(), remote_path: string("Ruta remota de origen."), local_path: string("Ruta local de destino.") }, { reason: approval_reason() };
-    ExecCommand(ExecCommandInput) => exec_command async, "Ejecuta un comando remoto no interactivo sujeto a la política del servidor.",
-    { server_id: server_id(), command: string("Comando en sintaxis de shell POSIX.") },
-    { cwd: optional(string("Directorio de trabajo remoto.")), timeout_secs: optional(integer("Tiempo en segundos (30 por defecto, rango efectivo 1–300).", u64::MAX)), reason: approval_reason() };
+    TransferUpload(TransferUploadInput) => transfer_upload async, "Uploads a local file to an allowed remote path.",
+    { server_id: server_id(), local_path: string("Local source path."), remote_path: string("Remote destination path.") }, { reason: approval_reason() };
+    TransferDownload(TransferDownloadInput) => transfer_download async, "Downloads a remote file to an allowed local path.",
+    { server_id: server_id(), remote_path: string("Remote source path."), local_path: string("Local destination path.") }, { reason: approval_reason() };
+    ExecCommand(ExecCommandInput) => exec_command async, "Runs a non-interactive remote command subject to the server's policy.",
+    { server_id: server_id(), command: string("Command in POSIX shell syntax.") },
+    { cwd: optional(string("Remote working directory.")), timeout_secs: optional(integer("Time in seconds (30 by default, effective range 1–300).", u64::MAX)), reason: approval_reason() };
 }
 
 fn server_id() -> Value {
-    string("ID devuelto por list_servers.")
+    string("ID returned by list_servers.")
 }
 
 fn remote_path() -> Value {
-    string("Ruta remota absoluta.")
+    string("Absolute remote path.")
 }
 
 fn file_mode() -> Value {
     integer(
-        "Modo POSIX en decimal (por ejemplo 420 para 0644).",
+        "POSIX mode in decimal (for example 420 for 0644).",
         u32::MAX.into(),
     )
 }
 
 fn approval_reason() -> Value {
-    optional(string("Motivo para mostrar en la aprobación."))
+    optional(string("Reason to show in the approval."))
 }
 
 fn edit_schema() -> Value {
-    json!({"type": "array", "description": "Sustituciones aplicadas en orden.", "items": schema(
-        &[("old_text", string("Texto que debe aparecer exactamente una vez.")),
-          ("new_text", string("Texto de reemplazo."))], &[]
+    json!({"type": "array", "description": "Replacements, applied in order.", "items": schema(
+        &[("old_text", string("Text that must appear exactly once.")),
+          ("new_text", string("Replacement text."))], &[]
     )})
 }
 
 impl ToolCall {
-    /// Servidor que necesita una sesión SSH para esta llamada. Los metadatos
-    /// locales nunca conectan por SSH ni abren la interfaz.
+    /// The server that needs an SSH session for this call. Local metadata never
+    /// connects over SSH or opens the interface.
     pub fn session_server(&self) -> Option<&str> {
         Some(match self {
             Self::ListServers(_) | Self::DescribePermissions(_) | Self::GetUiContext(_) => {

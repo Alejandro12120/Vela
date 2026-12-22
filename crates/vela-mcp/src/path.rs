@@ -1,4 +1,4 @@
-//! Normalización léxica, globbing y ámbitos de rutas locales y remotas.
+//! Lexical normalization, globbing and scopes of local and remote paths.
 
 use std::path::Path;
 
@@ -9,7 +9,7 @@ use crate::presets::CRITICAL_DENIED_PATHS;
 pub const EMPTY_REMOTE_SCOPE_REASON: &str = "No allowed paths are configured.";
 pub const EMPTY_LOCAL_SCOPE_REASON: &str = "No allowed local paths are configured.";
 
-/// Error al normalizar una ruta solicitada.
+/// An error normalizing a requested path.
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum PathError {
     #[error("The path contains a null byte.")]
@@ -20,13 +20,13 @@ pub enum PathError {
     Traversal(String),
 }
 
-/// Resultado de comprobar una ruta contra las listas de control.
+/// The result of checking a path against the control lists.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PathAccess {
     Allowed {
         matched_rule: String,
     },
-    /// Fuera del allowlist: el motor decide entre preguntar y denegar.
+    /// Outside the allowlist: the engine chooses between asking and denying.
     OutsideScope {
         reason: String,
     },
@@ -35,9 +35,9 @@ pub enum PathAccess {
     },
 }
 
-/// Normaliza una ruta absoluta sin acceder al sistema de archivos.
+/// Normalizes an absolute path without touching the filesystem.
 ///
-/// Colapsa `//`, `.` y `..`; un `..` por encima de `/` es un error.
+/// Collapses `//`, `.` and `..`; a `..` above `/` is an error.
 pub fn normalize_lexical(path: &str) -> Result<String, PathError> {
     if path.as_bytes().contains(&0) {
         return Err(PathError::NulByte);
@@ -109,7 +109,7 @@ fn segments(value: &str) -> Vec<&str> {
     }
 }
 
-/// Compara un segmento con un patrón que admite `*` y `?`.
+/// Matches a segment against a pattern that accepts `*` and `?`.
 fn segment_match(pattern: &str, text: &str) -> bool {
     let pattern: Vec<char> = pattern.chars().collect();
     let text: Vec<char> = text.chars().collect();
@@ -155,7 +155,7 @@ fn match_segments(pattern: &[&str], path: &[&str]) -> bool {
     segment_match(pattern[0], path[0]) && match_segments(&pattern[1..], &path[1..])
 }
 
-/// Valida patrones editados en la interfaz según la sintaxis de ámbitos de Vela.
+/// Validates patterns edited in the interface against Vela's scope syntax.
 pub fn valid_scope_pattern(pattern: &str, local: bool) -> bool {
     let normalized;
     let pattern = if local {
@@ -180,10 +180,10 @@ pub fn valid_scope_pattern(pattern: &str, local: bool) -> bool {
             .any(|part| matches!(*part, "." | ".."))
 }
 
-/// Compara una ruta con un patrón glob.
+/// Matches a path against a glob pattern.
 ///
-/// `**` coincide con cero o más segmentos completos; `*` con cero o más
-/// caracteres dentro de un segmento y `?` con exactamente un carácter.
+/// `**` matches zero or more whole segments; `*` zero or more characters within
+/// a segment, and `?` exactly one character.
 pub fn glob_match(pattern: &str, path: &str) -> bool {
     if pattern.as_bytes().contains(&0) || path.as_bytes().contains(&0) {
         return false;
@@ -193,7 +193,7 @@ pub fn glob_match(pattern: &str, path: &str) -> bool {
     match_segments(&pattern, &path)
 }
 
-/// Expande `~/` al directorio personal indicado.
+/// Expands `~/` to the given home directory.
 pub(crate) fn expand_tilde(value: &str, home: Option<&Path>) -> Option<String> {
     if value == "~" || value.starts_with("~/") {
         let home = home?;
@@ -272,8 +272,8 @@ fn access_for(
         None => None,
     };
 
-    // La denylist se evalúa primero y sobre las dos rutas: un enlace simbólico
-    // no puede sortearla apuntando a un archivo sensible.
+    // The denylist is evaluated first and on both paths: a symlink can't evade
+    // it by pointing at a sensitive file.
     for pattern in denied {
         let Some(expanded) = expand(pattern) else {
             continue;
@@ -324,8 +324,8 @@ fn access_for(
     PathAccess::Allowed { matched_rule }
 }
 
-/// Comprueba una ruta remota. La denylist crítica se aplica siempre, además de
-/// la denylist del perfil y del servidor.
+/// Checks a remote path. The critical denylist always applies, besides the
+/// profile's and the server's.
 pub fn check_remote_path(
     requested: &str,
     canonical: Option<&str>,
@@ -335,8 +335,8 @@ pub fn check_remote_path(
     let critical = CRITICAL_DENIED_PATHS
         .iter()
         .map(|pattern| (*pattern).to_owned());
-    // Las reglas explícitas van primero para que `matched_rule` identifique la
-    // del usuario; la crítica se añade después pero se evalúa igualmente.
+    // Explicit rules go first so `matched_rule` names the user's one; the
+    // critical rule is added after them but is evaluated all the same.
     let all_denied: Vec<String> = denied.iter().cloned().chain(critical).collect();
     access_for(
         requested,
@@ -349,8 +349,8 @@ pub fn check_remote_path(
     )
 }
 
-/// Comprueba una ruta local. `~/.ssh/**` y el directorio de configuración de
-/// Vela están bloqueados siempre, aunque el usuario permita `~/**`.
+/// Checks a local path. `~/.ssh/**` and Vela's configuration directory are
+/// always blocked, even if the user allows `~/**`.
 pub fn check_local_path(
     requested: &str,
     canonical: Option<&str>,
@@ -358,8 +358,8 @@ pub fn check_local_path(
     vela_config_dir: Option<&Path>,
     allowed: &[String],
 ) -> PathAccess {
-    // Se aplica siempre, también sin directorio personal conocido: rutas como
-    // `/home/alice/.ssh/id_rsa` o `/root/.ssh/config` siguen bloqueadas.
+    // Always applies, even without a known home directory: paths such as
+    // `/home/alice/.ssh/id_rsa` or `/root/.ssh/config` stay blocked.
     let mut fixed_denied = vec!["**/.ssh/**".to_owned()];
     if let Some(home) = home_dir {
         fixed_denied.push(expand_tilde("~/.ssh/**", Some(home)).unwrap());
@@ -620,23 +620,23 @@ mod tests {
         let home = PathBuf::from("/home/alice");
         assert_eq!(
             check_local_path(
-                "~/proyectos/app.js",
+                "~/projects/app.js",
                 None,
                 Some(&home),
                 None,
-                &["~/proyectos/**".to_owned()]
+                &["~/projects/**".to_owned()]
             ),
             PathAccess::Allowed {
-                matched_rule: "~/proyectos/**".to_owned()
+                matched_rule: "~/projects/**".to_owned()
             }
         );
         assert!(matches!(
             check_local_path(
-                "~/otro/app.js",
+                "~/other/app.js",
                 None,
                 Some(&home),
                 None,
-                &["~/proyectos/**".to_owned()]
+                &["~/projects/**".to_owned()]
             ),
             PathAccess::OutsideScope { .. }
         ));
@@ -709,11 +709,11 @@ mod tests {
         let home = PathBuf::from("/home/alice");
         assert!(matches!(
             check_local_path(
-                "/home/alice/proyectos/app.js",
+                "/home/alice/projects/app.js",
                 Some("/home/alice/.ssh/id_rsa"),
                 Some(&home),
                 None,
-                &["/home/alice/proyectos/**".to_owned()]
+                &["/home/alice/projects/**".to_owned()]
             ),
             PathAccess::Denied { .. }
         ));

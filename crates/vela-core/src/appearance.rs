@@ -496,7 +496,7 @@ fn slug(name: &str) -> String {
 
 pub fn new_theme_id<'a>(name: &str, existing: impl IntoIterator<Item = &'a str>) -> String {
     let slug = slug(name);
-    let base = if slug.is_empty() { "tema" } else { &slug };
+    let base = if slug.is_empty() { "theme" } else { &slug };
     let existing: std::collections::HashSet<String> =
         existing.into_iter().map(str::to_ascii_lowercase).collect();
     let mut id = base.to_owned();
@@ -796,7 +796,7 @@ mod tests {
             (next.id.as_str(), next.name.as_str()),
             ("vela-3", "Vela (3)")
         );
-        assert_eq!(new_theme_id("✨", ["tema"]), "tema-2");
+        assert_eq!(new_theme_id("✨", ["theme"]), "theme-2");
     }
 
     #[test]

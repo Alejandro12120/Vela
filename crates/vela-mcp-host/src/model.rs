@@ -6,6 +6,7 @@ use vela_core::Auth;
 use vela_mcp::{
     ApprovalPreview, Decision, McpConfig, PermissionProfile, ServerAvailability, ServerMcpPolicy,
     config::{ExecMode, RollbackConfig},
+    executor::{LEGACY_RECURSIVE, RECURSIVE},
     harness::{
         self, ChangeReport, EntryState, HarnessEnv, HarnessError, HarnessId, HarnessStatus,
         InstallOptions, VelaCommand,
@@ -57,7 +58,7 @@ pub fn approval_text<'a>(preview: &'a ApprovalPreview, server: &str) -> Approval
         _ => paths.iter().map(ToString::to_string).collect(),
     };
     let parameter = match preview.scope_parameter.as_deref() {
-        Some("recursivo") => Some("Recursive"),
+        Some(RECURSIVE) => Some("Recursive"),
         None if preview.operation == "fs_delete" => Some("File"),
         parameter => parameter,
     }
@@ -140,7 +141,7 @@ pub fn operation_line(operation: &str, scope_parameter: Option<&str>) -> Operati
         "fs_delete" => (
             Delete,
             match scope_parameter {
-                Some("recursivo") => "Delete a folder and everything in it",
+                Some(RECURSIVE) => "Delete a folder and everything in it",
                 Some("Empty directory only") => "Delete an empty folder",
                 _ => "Delete a file",
             }
@@ -183,7 +184,10 @@ pub fn decode_scope(scope: &str) -> ScopeParts {
             |(paths, command, parameter)| ScopeParts {
                 paths,
                 command,
-                parameter,
+                parameter: parameter.map(|parameter| match parameter.as_str() {
+                    LEGACY_RECURSIVE => RECURSIVE.into(),
+                    _ => parameter,
+                }),
             },
         )
 }
@@ -242,7 +246,7 @@ pub enum DiffLine {
 
 pub fn classify_diff_line(line: &str) -> DiffLine {
     match line {
-        "--- original" | "+++ propuesta" => DiffLine::Header,
+        "--- original" | "+++ proposed" => DiffLine::Header,
         _ if line.starts_with("@@") => DiffLine::Header,
         _ if line.starts_with('+') => DiffLine::Added,
         _ if line.starts_with('-') => DiffLine::Removed,
@@ -916,7 +920,7 @@ mod tests {
         assert!(delete.danger);
         assert_eq!(delete.text, "Delete a file");
         assert_eq!(
-            line("fs_delete", Some("recursivo")).text,
+            line("fs_delete", Some(RECURSIVE)).text,
             "Delete a folder and everything in it"
         );
         assert_eq!(
@@ -947,15 +951,15 @@ mod tests {
             serde_json::json!([["/srv"], "nginx -t && ls", null])
         );
         assert_eq!(scope_label(&command), "nginx -t && ls");
-        let delete = format!(
-            "exact:{}",
-            serde_json::json!([["/srv/old"], null, "recursivo"])
-        );
-        assert_eq!(
-            decode_scope(&delete).parameter.as_deref(),
-            Some("recursivo")
-        );
-        assert_eq!(scope_label(&delete), "/srv/old · recursivo");
+        // Vela 0.2.1 and earlier saved "recursivo".
+        for parameter in [RECURSIVE, LEGACY_RECURSIVE] {
+            let delete = format!(
+                "exact:{}",
+                serde_json::json!([["/srv/old"], null, parameter])
+            );
+            assert_eq!(decode_scope(&delete).parameter.as_deref(), Some(RECURSIVE));
+            assert_eq!(scope_label(&delete), "/srv/old · recursive");
+        }
         assert_eq!(scope_label("/srv/legacy"), "/srv/legacy");
         assert_eq!(scope_label("exact:not json"), "exact:not json");
     }
@@ -965,7 +969,7 @@ mod tests {
         use DiffLine::*;
 
         let diff =
-            "--- original\r\n+++ propuesta\r\n@@ -1,2 +1,2 @@\r\n-old\r\n+  new\r\n +context\r\n";
+            "--- original\r\n+++ proposed\r\n@@ -1,2 +1,2 @@\r\n-old\r\n+  new\r\n +context\r\n";
         assert_eq!(
             diff.lines().map(classify_diff_line).collect::<Vec<_>>(),
             [Header, Header, Header, Removed, Added, Context],

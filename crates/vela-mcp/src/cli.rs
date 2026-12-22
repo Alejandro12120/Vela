@@ -1,4 +1,4 @@
-//! Entrada CLI, llamada por `vela mcp` antes de inicializar GPUI.
+//! The command line behind `vela mcp`, called before the UI starts.
 
 use std::{ffi::OsString, io, path::PathBuf};
 
@@ -14,7 +14,7 @@ use crate::{
     protocol::serve_stdio,
 };
 
-const HELP: &str = "Uso: vela mcp [--headless] [--socket <ruta>] [--config-dir <ruta>] [--help]
+const HELP: &str = "Usage: vela mcp [--headless] [--socket <path>] [--config-dir <path>] [--help]
      vela mcp status [--json]
      vela mcp install|uninstall [--harness <id>]... [--all] [--dry-run] [--force]
 
@@ -34,7 +34,7 @@ fn options(
                     .map_err(|_| "Invalid local MCP endpoint.")?
             }
             Some("--config-dir") => options.config_dir = Some(path_argument(&mut args)?),
-            _ => return Err("Opción no válida."),
+            _ => return Err("Unknown option."),
         }
     }
     Ok(Some(options))
@@ -44,10 +44,10 @@ fn path_argument(args: &mut impl Iterator<Item = OsString>) -> Result<PathBuf, &
     args.next()
         .filter(|arg| !arg.is_empty() && !arg.as_encoded_bytes().starts_with(b"--"))
         .map(PathBuf::from)
-        .ok_or("Falta una ruta para la opción.")
+        .ok_or("The option needs a path.")
 }
 
-/// Ejecuta el mismo servicio que el binario sobre un reader y writer inyectados.
+/// Runs the binary's service on an injected reader and writer.
 pub async fn run<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
     reader: R,
     writer: W,
@@ -143,7 +143,7 @@ fn status(mut args: impl Iterator<Item = OsString>) -> i32 {
             return 0;
         }
         None => false,
-        _ => return usage_error("Opción no válida para status."),
+        _ => return usage_error("Unknown option for status."),
     };
     let Some((env, cmd)) = harness_context() else {
         return 1;
@@ -168,30 +168,26 @@ fn status(mut args: impl Iterator<Item = OsString>) -> i32 {
             }
         }
     } else {
-        println!("{:<16} {:<21} Archivo", "Agente", "Estado");
+        println!("{:<16} {:<21} File", "Agent", "Status");
         for (id, status) in statuses {
             let (label, path) = match &status {
-                HarnessStatus::NotDetected => ("No detectado", None),
+                HarnessStatus::NotDetected => ("Not detected", None),
                 HarnessStatus::Detected {
                     entry, config_path, ..
                 } => (
                     match entry {
-                        EntryState::NotInstalled => "Sin instalar",
-                        EntryState::Installed => "Instalado",
-                        EntryState::Outdated { .. } => "Ruta anterior",
-                        EntryState::Conflict { .. } => "Conflicto",
+                        EntryState::NotInstalled => "Not installed",
+                        EntryState::Installed => "Installed",
+                        EntryState::Outdated { .. } => "Outdated path",
+                        EntryState::Conflict { .. } => "Conflict",
                     },
                     Some(config_path),
                 ),
-                HarnessStatus::Malformed { config_path, .. } => {
-                    ("Archivo inválido", Some(config_path))
-                }
+                HarnessStatus::Malformed { config_path, .. } => ("Invalid file", Some(config_path)),
                 HarnessStatus::ManualRequired { config_path, .. } => {
-                    ("Edición manual", Some(config_path))
+                    ("Manual edit needed", Some(config_path))
                 }
-                HarnessStatus::Unreadable { config_path, .. } => {
-                    ("Error de lectura", Some(config_path))
-                }
+                HarnessStatus::Unreadable { config_path, .. } => ("Read error", Some(config_path)),
             };
             println!(
                 "{:<16} {label:<21} {}",
@@ -200,8 +196,8 @@ fn status(mut args: impl Iterator<Item = OsString>) -> i32 {
             );
             if let HarnessStatus::Detected { entry, .. } = status {
                 match entry {
-                    EntryState::Conflict { found } => println!("  Ocupada por: {found}"),
-                    EntryState::Outdated { found } => println!("  Ejecutable anterior: {found}"),
+                    EntryState::Conflict { found } => println!("  Taken by: {found}"),
+                    EntryState::Outdated { found } => println!("  Previous executable: {found}"),
                     _ => {}
                 }
             }
@@ -228,17 +224,17 @@ fn change(mut args: impl Iterator<Item = OsString>, installing: bool) -> i32 {
                     .next()
                     .and_then(|arg| HarnessId::ALL.into_iter().find(|id| arg == id.id()))
                 else {
-                    return usage_error("Indica un ID válido tras --harness.");
+                    return usage_error("Give a valid ID after --harness.");
                 };
                 if !ids.contains(&id) {
                     ids.push(id);
                 }
             }
-            _ => return usage_error("Opción no válida para install o uninstall."),
+            _ => return usage_error("Unknown option for install or uninstall."),
         }
     }
     if ids.is_empty() && !all {
-        return usage_error("Indica --harness o --all.");
+        return usage_error("Give --harness or --all.");
     }
     let Some((env, cmd)) = harness_context() else {
         return 1;
@@ -261,20 +257,20 @@ fn change(mut args: impl Iterator<Item = OsString>, installing: bool) -> i32 {
         match result {
             Ok(report) => {
                 let action = match report.action {
-                    Action::Created => "Alta",
-                    Action::Updated => "Actualización",
-                    Action::AlreadyUpToDate => "Ya instalado",
-                    Action::Removed => "Eliminación",
-                    Action::NothingToRemove => "Sin entrada que eliminar",
+                    Action::Created => "Added",
+                    Action::Updated => "Updated",
+                    Action::AlreadyUpToDate => "Already installed",
+                    Action::Removed => "Removed",
+                    Action::NothingToRemove => "No entry to remove",
                 };
-                let prefix = if opts.dry_run { "[simulación] " } else { "" };
+                let prefix = if opts.dry_run { "[dry run] " } else { "" };
                 println!(
                     "{prefix}{}: {action} · {}",
                     id.display_name(),
                     report.config_path.display()
                 );
                 if let Some(backup) = report.backup {
-                    println!("  Copia: {}", backup.display());
+                    println!("  Backup: {}", backup.display());
                 }
                 if !report.diff.is_empty() {
                     print!("{}", report.diff);
@@ -287,7 +283,7 @@ fn change(mut args: impl Iterator<Item = OsString>, installing: bool) -> i32 {
                         if installing {
                             eprint!("{snippet}");
                         } else {
-                            eprintln!("Elimina solo la entrada vela.");
+                            eprintln!("Remove only the vela entry.");
                         }
                         3
                     }

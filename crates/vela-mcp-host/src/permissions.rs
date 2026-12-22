@@ -69,9 +69,9 @@ impl Rule {
 
     pub fn placeholder(self) -> &'static str {
         match self {
-            Self::RemoteAllow => "/srv/proyecto/**",
+            Self::RemoteAllow => "/srv/project/**",
             Self::RemoteDeny => "**/.secrets/**",
-            Self::LocalAllow => "~/proyectos/**",
+            Self::LocalAllow => "~/projects/**",
             Self::CommandAllow => "systemctl status *",
             Self::CommandDeny => "systemctl stop *",
         }

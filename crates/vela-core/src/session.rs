@@ -278,8 +278,8 @@ fn closed<T>(_: T) -> Error {
     .into()
 }
 
-/// Acumula como máximo `max` bytes y drena el resto hasta EOF para no bloquear
-/// al proceso hijo ni consumir memoria sin límite.
+/// Collects at most `max` bytes and drains the rest until EOF, so the child
+/// process never blocks and memory stays bounded.
 #[cfg(feature = "desktop")]
 async fn read_capped<R: AsyncRead + Unpin>(reader: &mut R, max: usize) -> (Vec<u8>, bool) {
     let mut bytes = Vec::new();
@@ -306,7 +306,7 @@ async fn read_capped<R: AsyncRead + Unpin>(reader: &mut R, max: usize) -> (Vec<u
     (bytes, truncated)
 }
 
-/// Evita filtrar al agente la ruta interna del directorio de control.
+/// Keeps the control directory's internal path from reaching the agent.
 #[cfg(feature = "desktop")]
 fn sanitize_stderr(stderr: &str, control_dir: &std::path::Path) -> String {
     let directory = control_dir.to_string_lossy();
@@ -331,10 +331,10 @@ mod exec_tests {
 
     #[tokio::test]
     async fn capped_reader_reports_clean_eof() {
-        let bytes = b"hola";
+        let bytes = b"hello";
         let mut reader = &bytes[..];
         let (kept, truncated) = read_capped(&mut reader, 100).await;
-        assert_eq!(kept, b"hola");
+        assert_eq!(kept, b"hello");
         assert!(!truncated);
     }
 
@@ -680,9 +680,9 @@ impl Session {
             .await
     }
 
-    /// Ejecuta un comando no interactivo reutilizando el `ControlPath` de la
-    /// sesión. Nunca abre un TTY, nunca reenvía el agente y nunca espera una
-    /// contraseña. La salida se acota por stream y un vencimiento mata al hijo.
+    /// Runs a non-interactive command over the session's `ControlPath`. It
+    /// never opens a TTY, forwards the agent or waits for a password. Output is
+    /// bounded per stream and a deadline kills the child.
     #[cfg(feature = "desktop")]
     pub async fn exec(&self, command: String, options: ExecOptions) -> Result<ExecOutput, Error> {
         let terminal = self
@@ -696,11 +696,11 @@ impl Session {
             .ok_or_else(|| io::Error::from(io::ErrorKind::Unsupported))?;
         let spec = terminal.0.clone();
         let control_dir = terminal.1.clone();
-        // El proceso, las lecturas concurrentes y la espera viven dentro de
-        // `run`, en el worker Tokio `vela-network`. Así se puede llamar desde
-        // el hilo de la interfaz (sin reactor) y una desconexión aborta la operación:
-        // `kill_on_drop(true)` mata al `ssh` hijo y el `oneshot` devuelve
-        // `BrokenPipe` al llamante.
+        // The process, the concurrent reads and the wait live inside `run`, on
+        // the `vela-network` Tokio worker. That lets the UI thread (which has
+        // no reactor) call it, and a disconnection aborts the operation:
+        // `kill_on_drop(true)` kills the child `ssh` and the `oneshot` gives
+        // the caller `BrokenPipe`.
         self.run(move |_sftp| async move {
             let budget = options.timeout.min(ssh::MAX_EXEC_TIMEOUT);
             let limit = options.max_output_bytes;
@@ -762,7 +762,7 @@ impl Session {
             .await
     }
 
-    /// Cambia los permisos de una ruta remota (bits `0o7777`).
+    /// Changes the permissions of a remote path (bits `0o7777`).
     pub async fn chmod(&self, path: PathBuf, mode: u32) -> Result<(), Error> {
         self.run(move |sftp| async move { sftp::chmod(&sftp, &path, mode).await })
             .await
@@ -786,7 +786,7 @@ impl Session {
         .await
     }
 
-    /// Lee como máximo `max_bytes`; el booleano indica que el archivo sigue.
+    /// Reads at most `max_bytes`; the boolean tells whether the file goes on.
     pub async fn read_bytes_limited(
         &self,
         path: PathBuf,
@@ -796,7 +796,7 @@ impl Session {
             .await
     }
 
-    /// Escribe bytes y cierra el handle SFTP antes de devolver el control.
+    /// Writes the bytes and closes the SFTP handle before returning.
     pub async fn write_bytes(&self, path: PathBuf, bytes: Vec<u8>) -> Result<(), Error> {
         self.run(move |sftp| async move { sftp::write_bytes(&sftp, &path, bytes).await })
             .await

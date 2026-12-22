@@ -603,8 +603,8 @@ pub(crate) async fn chmod(sftp: &Sftp, path: &Path, mode: u32) -> Result<(), Err
     Ok(())
 }
 
-/// Lee hasta `max_bytes`, sin cargar el archivo completo en memoria. El segundo
-/// valor indica que quedaban más bytes después del límite.
+/// Reads up to `max_bytes` without loading the whole file. The second value
+/// tells whether more bytes followed the limit.
 async fn is_dir(sftp: &Sftp, path: &Path) -> bool {
     sftp.fs()
         .metadata(remote(path))
@@ -627,7 +627,8 @@ pub(crate) async fn read_bytes_limited(
     loop {
         let remaining = max_bytes.saturating_sub(result.len() as u64);
         if remaining == 0 {
-            // Comprobar si queda algo para informar de truncamiento sin acumularlo.
+            // Check whether anything is left, to report truncation without
+            // storing it.
             let probe = source.read(1, buffer).await?;
             let truncated = probe.is_some();
             let _ = source.close().await;
@@ -644,7 +645,7 @@ pub(crate) async fn read_bytes_limited(
     }
 }
 
-/// Escribe todos los bytes y cierra el handle antes de devolver el control.
+/// Writes every byte and closes the handle before returning.
 pub(crate) async fn write_bytes(sftp: &Sftp, path: &Path, bytes: Vec<u8>) -> Result<(), Error> {
     let opened = sftp
         .options()

@@ -278,6 +278,132 @@ fn a_card_dragged_by_one_and_six_tenths_rows_targets_two_slots_further() {
     );
 }
 
+/// How far a server's row is drawn from the top of the list.
+fn row_y(rt: &Runtime<App>, id: &str) -> f32 {
+    rect(rt, &sidebar::row_key(id))[1] - sidebar::LIST_TOP
+}
+
+/// Moves the pointer as a mouse does, several times per frame. The last move
+/// of a frame rarely changes the slot.
+fn glide(rt: &mut Runtime<App>, x: f32, from: f32, to: f32, steps: usize) {
+    for step in 1..=steps {
+        for part in [0.6, 0.8, 1.] {
+            let at = (step as f32 - 1. + part) / steps as f32;
+            rt.pointer_move(x, from + (to - from) * at);
+        }
+        rt.frame(1. / 60.);
+    }
+}
+
+fn pressed_row(dir: &Path) -> (Runtime<App>, f32, f32) {
+    let mut rt = runtime(
+        dir,
+        ["a", "b", "c", "d"]
+            .map(|id| server(id, id, false))
+            .to_vec(),
+    );
+    frames(&mut rt, 60);
+    let (x, y) = rt.find(&sidebar::select_key("a")).unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.frame(1. / 60.);
+    (rt, x, y)
+}
+
+#[test]
+fn a_passed_card_and_a_dropped_one_overshoot_and_settle_within_half_a_second() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rt, x, y) = pressed_row(dir.path());
+    let top = row_y(&rt, "a");
+    glide(&mut rt, x, y, y + 40., 6);
+    let mut passed = Vec::new();
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+        passed.push(row_y(&rt, "b"));
+        assert_eq!(row_y(&rt, "a"), top + 40., "the pointer rests");
+    }
+    rt.pointer_up(x, y + 40.);
+    rt.frame(1. / 60.);
+    let mut dropped = Vec::new();
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+        dropped.push(row_y(&rt, "a"));
+    }
+    // "b" moved up to the first slot, "a" down to the second.
+    let up: Vec<f32> = passed.iter().map(|at| at - top).collect();
+    let down: Vec<f32> = dropped.iter().map(|at| top + sidebar::ROW_H - at).collect();
+    for (name, left, past) in [("passed", up, 3.), ("dropped", down, 0.3)] {
+        assert!(left[0] > 2., "{name} jumped: {left:?}");
+        let low = left.iter().copied().fold(0., f32::min);
+        assert!((-7. ..=-past).contains(&low), "{name} overshoot: {left:?}");
+        assert!(left.last().unwrap().abs() < 0.5, "{name} settles: {left:?}");
+    }
+}
+
+#[test]
+fn a_dragged_card_stays_under_the_pointer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rt, x, y) = pressed_row(dir.path());
+    let raised = rt.state.ws.appearance.current(false, false).raised;
+    let top = row_y(&rt, "a");
+    for (step, offset) in [5., 30., 80., 120., 60., 95., 20.].into_iter().enumerate() {
+        rt.pointer_move(x, y + offset - 3.);
+        rt.pointer_move(x, y + offset);
+        rt.frame(1. / 60.);
+        assert_eq!(row_y(&rt, "a"), top + offset, "move {step}");
+        // Opaque from the first frame, over the cards it passes.
+        let elements = rt.elements();
+        let card = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some(&*sidebar::select_key("a")));
+        assert_eq!(card.unwrap().fill, raised, "move {step}");
+    }
+}
+
+#[test]
+fn a_card_called_back_midway_turns_without_a_jerk() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rt, x, y) = pressed_row(dir.path());
+    let home = row_y(&rt, "b");
+    glide(&mut rt, x, y, y + 40., 4);
+    let mut at = vec![row_y(&rt, "b")];
+    let step = |rt: &mut Runtime<App>, at: &mut Vec<f32>| {
+        rt.frame(1. / 60.);
+        at.push(row_y(rt, "b"));
+    };
+    for _ in 0..3 {
+        step(&mut rt, &mut at);
+    }
+    let before = at[at.len() - 1] - at[at.len() - 2];
+    assert!(before < -2., "still on its way up: {at:?}");
+    rt.pointer_move(x, y + 10.);
+    for _ in 0..40 {
+        step(&mut rt, &mut at);
+    }
+    let speed: Vec<f32> = at.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    // It keeps the speed it had and turns gradually, so one frame changes it
+    // by no more than the spring can: about 7 px over a whole row.
+    for pair in speed.windows(2) {
+        assert!((pair[1] - pair[0]).abs() < 8., "{speed:?}");
+    }
+    let turn = speed[3];
+    assert!(turn < before / 3., "it stopped dead: {speed:?}");
+    assert_eq!(*at.last().unwrap(), home, "and goes home");
+}
+
+#[test]
+fn reduce_motion_moves_the_other_cards_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rt, x, y) = pressed_row(dir.path());
+    rt.set_system_reduced_motion(true);
+    let (a, b) = (row_y(&rt, "a"), row_y(&rt, "b"));
+    glide(&mut rt, x, y, y + 40., 4);
+    assert_eq!(row_y(&rt, "b"), a);
+    rt.pointer_up(x, y + 40.);
+    rt.frame(1. / 60.);
+    assert_eq!(row_y(&rt, "a"), b);
+}
+
 /// The pin button's place against the glyphs of the card's two lines.
 #[track_caller]
 fn assert_text_clears_the_pin(rt: &Runtime<App>, id: &str, when: &str) -> Vec<[f32; 4]> {

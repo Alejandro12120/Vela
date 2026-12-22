@@ -76,7 +76,19 @@ the GPUI app is `15fb4c4`. The go/no-go spike is on `spike/rune-ui`.
     panel and 3.31:1 on the sidebar, and the ring 5.17:1. Vela dark gives
     3.65:1, 3.49:1 and 6.70:1. Primary labels keep 4.5:1. The themes' own
     primary hover, unchanged from GPUI, goes down to 4.30:1 (Amber light).
-  - **f. Room for the pin button** (user request 2026-12-22). A server card's
+  - **f. Livelier server drag** (user request 2026-12-22). GPUI slides the
+    cards with the nearly critically damped spring everything shares (520/44). Cards
+    making room for a dragged one, the divider and the dropped card now use
+    their own `motion::reorder_spring` (520/26): they pass their place by
+    about 11 % (5 to 6 px for one row) and rest within 0.3 s. Tried in the
+    app: 520/30 and 420/26 (3 px, hardly seen), 300/19 (the same bounce,
+    slower to answer) and 420/20 (8 px, it wobbles). The dragged card stays
+    exactly under the pointer. It keeps its slot until its centre is 4 px past
+    the edge (`SLOT_HOLD`), so resting on a boundary doesn't flicker. Every
+    move of the drag calls `tx.animated()`: Rune applies a drag's moves at
+    once otherwise, and a single move that doesn't ask makes its whole frame
+    instant, which is why no card moved smoothly before with a real pointer.
+  - **g. Room for the pin button** (user request 2026-12-22). A server card's
     two lines always end before the pin button, which used to cover the end of
     a long address. Long names and addresses are cut 28 px sooner even while
     the button is hidden, so that nothing moves when it appears.

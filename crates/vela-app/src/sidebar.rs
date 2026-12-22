@@ -5,8 +5,8 @@
 //! `user@host`.
 
 use rune::{
-    Align, Anim, Color, Drag, El, Key, Phase, PointerPress, Side, Transition, Tx, col, el, row,
-    text,
+    Align, Anim, Color, Drag, El, Key, Phase, PointerPress, Side, Spring, Transition, Tx, col, el,
+    row, text,
 };
 use vela_core::config::Server;
 
@@ -37,6 +37,8 @@ const ZONE_H: f32 = ROW_H;
 const LIST_END: f32 = 8.;
 /// Where the list starts in the window: padding, heading and gap.
 pub const LIST_TOP: f32 = 52.;
+/// How far past the edge of its slot a dragged card's centre keeps the slot.
+const SLOT_HOLD: f32 = 4.;
 const PIN_W: f32 = 24.;
 /// The pin button's part of a card's text area, with a gap before it.
 const PIN_ROOM: f32 = PIN_W + 4.;
@@ -170,6 +172,9 @@ fn layout_groups<'a, T>(
 /// of `current` makes its group one row taller. A card therefore has to cross
 /// the divider to leave a group and cross it back to return.
 ///
+/// Within a group the card keeps its slot until its centre is [`SLOT_HOLD`]
+/// past the edge, so a pointer resting there doesn't switch back and forth.
+///
 /// Without pinned servers there is no pinned group in the list, so the cursor
 /// above the list means the heading, which turns into the drop zone while dragging.
 pub fn target_for(
@@ -180,7 +185,15 @@ pub fn target_for(
     pointer: f32,
     centre: f32,
 ) -> Target {
-    let slot = |top: f32| ((centre - top) / ROW_H).floor().max(0.) as usize;
+    let slot = |pinned: bool, top: f32| {
+        let y = centre - top;
+        let held = current.index as f32 * ROW_H;
+        if current.pinned == pinned && (held - SLOT_HOLD..held + ROW_H + SLOT_HOLD).contains(&y) {
+            current.index
+        } else {
+            (y / ROW_H).floor().max(0.) as usize
+        }
+    };
     if !grouped {
         return if pointer < 0. {
             Target {
@@ -190,7 +203,7 @@ pub fn target_for(
         } else {
             Target {
                 pinned: false,
-                index: slot(0.).min(unpinned_len),
+                index: slot(false, 0.).min(unpinned_len),
             }
         };
     }
@@ -203,13 +216,13 @@ pub fn target_for(
     if centre < divider_middle {
         Target {
             pinned: true,
-            index: slot(HEADER_H).min(pinned_len),
+            index: slot(true, HEADER_H).min(pinned_len),
         }
     } else {
         let top = HEADER_H + pinned_size + DIVIDER_H;
         Target {
             pinned: false,
-            index: slot(top).min(unpinned_len),
+            index: slot(false, top).min(unpinned_len),
         }
     }
 }
@@ -371,7 +384,9 @@ fn body(ws: &Workspace, t: &Theme) -> El {
     }
     if let Some(y) = positions.divider {
         content = content.child(
+            // Moves with the cards around it.
             el().key("sidebar/divider")
+                .frame_motion(motion::reorder_spring())
                 .absolute(0., y)
                 .w_full()
                 .h(1.)
@@ -754,15 +769,20 @@ fn server_row(server: &Server, y: f32, floating: bool, ws: &Workspace, t: &Theme
     if floating {
         row.frame_motion(Anim::INSTANT).raise()
     } else {
-        row.frame_motion(motion::spring())
+        row.frame_motion(motion::reorder_spring())
     }
 }
 
 /// The press-and-drag gesture on a row: past a few points it lifts the card
 /// and follows the pointer; release over the sidebar drops it, anywhere else
 /// or Escape puts it back.
+///
+/// Rune applies what a drag's moves change at once unless they ask for motion.
+/// A pointer sends several moves per frame and one that doesn't ask makes the
+/// whole frame instant, so every move asks, not only one that changes the slot.
+/// The dragged card has no motion of its own and stays under the pointer.
 fn row_drag(id: String) -> impl Fn(&mut App, &mut Drag, &mut Tx) + 'static {
-    move |s: &mut App, drag: &mut Drag, _: &mut Tx| match drag.phase {
+    move |s: &mut App, drag: &mut Drag, tx: &mut Tx| match drag.phase {
         Phase::Down => {
             // Where the press landed, in list coordinates.
             let (pinned, unpinned) = split(&s.ws.servers);
@@ -771,6 +791,9 @@ fn row_drag(id: String) -> impl Fn(&mut App, &mut Drag, &mut Tx) + 'static {
             drag.data_xy = [drag.y, 0.];
         }
         Phase::Move => {
+            tx.animated();
+            // The lifted card's fill hides what it passes over from the start.
+            tx.color_motion(Spring::NONE);
             let pointer = drag.data + drag.dy;
             if s.ws.reorder.is_none() {
                 if drag.dx.hypot(drag.dy) < DRAG_THRESHOLD {
@@ -789,6 +812,7 @@ fn row_drag(id: String) -> impl Fn(&mut App, &mut Drag, &mut Tx) + 'static {
                 && (0.0..=WIDTH).contains(&drag.window[0])
                 && drag.data + drag.dy >= -(LIST_TOP - 12.);
             s.ws.finish_reorder(inside);
+            tx.animated();
         }
     }
 }
@@ -966,7 +990,8 @@ mod tests {
         let at = |rows: f32| target_for(4, 2, true, target(true, 0), 0., top + rows * ROW_H);
         assert_eq!(at(0.), target(true, 0));
         assert_eq!(at(0.99), target(true, 0));
-        assert_eq!(at(1.), target(true, 1));
+        assert_eq!(at(1.), target(true, 0));
+        assert_eq!(at(1.1), target(true, 1));
         assert_eq!(at(2.5), target(true, 2));
         assert_eq!(at(3.9), target(true, 3));
         // Past the last row it is the end of the group.
@@ -977,6 +1002,20 @@ mod tests {
             target_for(4, 2, true, target(true, 0), 0., -30.),
             target(true, 0)
         );
+    }
+
+    #[test]
+    fn a_card_resting_on_an_edge_keeps_its_slot() {
+        let edge = HEADER_H + 2. * ROW_H;
+        for start in [1, 2] {
+            let mut current = target(true, start);
+            for jitter in [1., -1., 2., -3., 3., -2.] {
+                current = target_for(4, 2, true, current, 0., edge + jitter);
+                assert_eq!(current, target(true, start), "jitter {jitter}");
+            }
+        }
+        let past = |start, y| target_for(4, 2, true, target(true, start), 0., edge + y).index;
+        assert_eq!((past(1, 5.), past(2, -5.)), (2, 1));
     }
 
     #[test]

@@ -18,6 +18,13 @@ pub fn spring() -> Spring {
     Spring::from_stiffness_damping(520., 44., 1.)
 }
 
+/// The spring of server cards making room for a dragged one and of the dropped
+/// card. As quick to answer as [`spring`] but less damped: a card passes its
+/// place by about 11 % (5 to 6 px for one row) and rests within 0.3 s.
+pub fn reorder_spring() -> Spring {
+    Spring::from_stiffness_damping(520., 26., 1.)
+}
+
 /// Fades the element in from `rise` px below its place.
 pub fn appear(el: El, rise: f32) -> El {
     el.transition(Transition::offset(0., rise).combined(Transition::opacity()))

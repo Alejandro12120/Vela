@@ -596,7 +596,7 @@ fn field(form: &Form, field: Field, t: &Theme) -> El {
             .items_center()
             .gap(4.)
             .child(label_text("Name", t))
-            .child(text("(opcional)").font(type_::BODY).color(t.secondary_text))
+            .child(text("(optional)").font(type_::BODY).color(t.secondary_text))
     } else {
         label_text(label, t)
     };

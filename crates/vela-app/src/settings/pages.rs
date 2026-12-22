@@ -505,11 +505,11 @@ fn miniature(colors: &Colors, first: bool, last: bool) -> El {
 
 fn agent_status(ws: &Workspace, t: &Theme) -> (&'static str, Color) {
     match &ws.settings_page.agent_probe {
-        None => ("consultando…", t.secondary_text),
-        Some(Ok(0)) => ("bloqueado", t.warning),
+        None => ("checking…", t.secondary_text),
+        Some(Ok(0)) => ("locked", t.warning),
         Some(Ok(_)) => ("available", t.success),
         Some(Err(AgentError::Unavailable)) => ("not found", t.secondary_text),
-        Some(Err(AgentError::Refused | AgentError::Timeout)) => ("bloqueado", t.warning),
+        Some(Err(AgentError::Refused | AgentError::Timeout)) => ("locked", t.warning),
         Some(Err(AgentError::Protocol(_))) => ("error", t.danger),
     }
 }

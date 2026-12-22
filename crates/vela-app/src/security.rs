@@ -6,6 +6,7 @@ use rune::{Align, Color, El, Side, Tx, col, row, text};
 use vela_core::{KexInfo, Session, kex::Cipher};
 
 use crate::{
+    components::tooltip,
     dev,
     icons::{IconName, sized},
     theme::{Theme, type_},
@@ -191,6 +192,7 @@ pub fn card(security: &Security, t: &Theme) -> El {
         .radius(6.)
         .border(1., t.border)
         .fill(t.raised)
+        .shadow(tooltip::SHADOW[0], tooltip::SHADOW[1], t.overlay)
         .a11y_hidden()
         .child(
             text(security.title())
@@ -199,29 +201,32 @@ pub fn card(security: &Security, t: &Theme) -> El {
                 .color(t.text),
         );
     if !rows.is_empty() {
-        card =
-            card.child(
+        let labels = if rows.iter().any(|(label, _)| label.contains('(')) {
+            104.
+        } else {
+            78.
+        };
+        card = card.child(col().key("rows").mt(6.).gap(2.).children(rows.iter().map(
+            |(label, value)| {
                 row()
-                    .key("rows")
-                    .mt(6.)
-                    .gap(12.)
-                    .child(col().gap(2.).children(
-                        rows.iter().map(|(label, _)| {
-                            text(*label).font(type_::META).color(t.secondary_text)
-                        }),
-                    ))
+                    .items_baseline()
+                    .gap(8.)
                     .child(
-                        col()
-                            .gap(2.)
+                        text(*label)
+                            .font(type_::META)
+                            .color(t.secondary_text)
+                            .w(labels),
+                    )
+                    .child(
+                        text(value.clone())
+                            .font(type_::MONO_META)
+                            .color(t.text)
+                            .min_w(0.)
                             .shrink()
-                            .children(rows.iter().map(|(_, value)| {
-                                text(value.clone())
-                                    .font(type_::MONO_META)
-                                    .color(t.text)
-                                    .truncate()
-                            })),
-                    ),
-            );
+                            .truncate(),
+                    )
+            },
+        )));
     }
     if let Some(note) = security.note() {
         card = card.child(

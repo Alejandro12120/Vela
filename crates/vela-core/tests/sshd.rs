@@ -995,12 +995,14 @@ async fn another_instance_keeps_its_connection_until_it_dies() {
     let mut spec = fixture.spec("b.pub");
     spec.server_id = Some("server".into());
     let open = || async {
+        // Dropping the handle cancels the connection.
+        let cancel = ConnectCancel::new();
         timeout(
             CONNECT_WAIT,
             client.connect_in_control_dir(
                 spec.clone(),
                 control.path().to_owned(),
-                ConnectCancel::new(),
+                cancel.clone(),
             ),
         )
         .await

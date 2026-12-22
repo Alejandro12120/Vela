@@ -756,7 +756,9 @@ pub fn view(ws: &Workspace, t: &Theme, cx: &mut Cx<App>) -> Option<El> {
                 .px(12.)
                 .py(8.)
                 .radius(8.)
+                .border(1., Theme::fade(t.warning, 0.35))
                 .fill(t.warning_bg)
+                .shadow(4., 16., t.overlay)
                 .child(icon(IconName::Warning).color(t.warning).mt(2.))
                 .child(
                     text(short(message, 220))

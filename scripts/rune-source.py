@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""Prepares the patched Rune source that vela-rune builds against.
+"""Prepares the patched Rune source that vela-app builds against.
 
     python3 scripts/rune-source.py                 prepare (idempotent)
     python3 scripts/rune-source.py --check         verify, change nothing
     python3 scripts/rune-source.py --unpatched     build once without the patches
     python3 scripts/rune-source.py --bump [SHA]    move the pin (default: head of `dev`)
 
-The pinned commit is the `rev` in crates/vela-rune/Cargo.toml, its only home.
+The pinned commit is the `rev` in crates/vela-app/Cargo.toml, its only home.
 This script fetches that commit into .rune/ (gitignored), verifies it, applies
 docs/upstream/*.patch in name order and writes .cargo/config.toml (gitignored),
 which tells Cargo to read that checkout in place of Rune's git repository. It
 is Cargo's source replacement, as `cargo vendor` uses, so Cargo.lock keeps
 naming the upstream commit and `--locked` works with and without the patches.
 
-crates/vela-rune/build.rs refuses to compile when the prepared source is
+crates/vela-app/build.rs refuses to compile when the prepared source is
 missing or stale. Other packages never need it.
 
 --dir puts the checkout elsewhere. CI keeps it outside the workspace so that
@@ -30,7 +30,7 @@ import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-MANIFEST = ROOT / "crates/vela-rune/Cargo.toml"
+MANIFEST = ROOT / "crates/vela-app/Cargo.toml"
 PATCHES = ROOT / "docs/upstream"
 CONFIG = ROOT / ".cargo/config.toml"
 URL = "https://github.com/anomalyco/rune"
@@ -206,7 +206,7 @@ def unpatched():
     owned_config()
     identity = f"{pinned_rev()}-unpatched"
     write_config(f'{MARKER}\n[env]\nVELA_RUNE_SOURCE = "{identity}"\n')
-    print("rune-source: vela-rune now builds against upstream Rune, WITHOUT the patches.")
+    print("rune-source: Vela now builds against upstream Rune, WITHOUT the patches.")
     print("rune-source: run the script again without arguments to go back.")
 
 

@@ -203,7 +203,7 @@ jobs:
           toolchain: '1.99.1'
           components: rustfmt, clippy
 
-      # vela-rune builds against Rune's pinned commit with docs/upstream/*.patch
+      # vela-app builds against Rune's pinned commit with docs/upstream/*.patch
       # applied. It lives outside the workspace so that rust-cache keeps its
       # artifacts, and comes first because the cache key reads .cargo/config.toml.
       - name: Prepare the patched Rune source
@@ -211,7 +211,7 @@ jobs:
         run: |
           # windows-latest provides python but not python3.
           python="$(command -v python3 || command -v python)"
-          "$python" scripts/rune-source.py --dir "$RUNNER_TEMP/vela-rune-source"
+          "$python" scripts/rune-source.py --dir "$RUNNER_TEMP/rune-source"
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2

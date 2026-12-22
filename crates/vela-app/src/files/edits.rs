@@ -224,7 +224,7 @@ impl Workspace {
                 self.edits.index = Some(writer);
                 self.edits.index_worker = Some(
                     std::thread::Builder::new()
-                        .name("vela-rune-edit-index".into())
+                        .name("vela-edit-index".into())
                         .spawn(move || block_on(worker))
                         .expect("edit index thread"),
                 );

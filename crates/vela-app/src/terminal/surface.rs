@@ -1370,7 +1370,7 @@ impl Bridge {
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         let handle = std::thread::Builder::new()
-            .name("vela-rune-terminal".into())
+            .name("vela-terminal".into())
             .spawn(move || {
                 let task = std::task::Waker::from(Arc::new(Unpark(std::thread::current())));
                 let mut cx = Context::from_waker(&task);

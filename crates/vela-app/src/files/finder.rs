@@ -1090,7 +1090,7 @@ impl Pane {
         let id = self.id;
         let inbox = self.inbox().clone();
         std::thread::Builder::new()
-            .name("vela-rune-stage".into())
+            .name("vela-stage".into())
             .spawn(move || {
                 let result = stage_job(&inbox, &session, &paths, purpose, &request, directory);
                 inbox.push(Box::new(move |files: &mut Files, tx: &mut Tx| {

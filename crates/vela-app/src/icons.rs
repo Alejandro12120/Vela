@@ -6,7 +6,7 @@ use rune::{El, Icon, icon as rune_icon};
 
 macro_rules! lucide {
     ($($id:ident => $file:literal),+ $(,)?) => {
-        $(pub static $id: Icon = Icon::svg(concat!("vela/", $file), include_str!(concat!("../../vela-app/assets/icons/", $file, ".svg")));)+
+        $(pub static $id: Icon = Icon::svg(concat!("vela/", $file), include_str!(concat!("../assets/icons/", $file, ".svg")));)+
         /// Every embedded icon file, for tests.
         #[cfg(test)]
         pub static FILES: &[(&str, &Icon)] = &[$(($file, &$id)),+];

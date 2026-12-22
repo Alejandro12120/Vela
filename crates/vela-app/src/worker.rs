@@ -88,7 +88,7 @@ impl<E: Send + 'static> Inbox<E> {
     pub fn spawn(&self, name: &str, job: impl FnOnce() -> E + Send + 'static) {
         let inbox = self.clone();
         std::thread::Builder::new()
-            .name(format!("vela-rune-{name}"))
+            .name(format!("vela-{name}"))
             .spawn(move || inbox.push(job()))
             .expect("worker thread");
     }
@@ -97,7 +97,7 @@ impl<E: Send + 'static> Inbox<E> {
     pub fn spawn_with(&self, name: &str, job: impl FnOnce(Inbox<E>) + Send + 'static) {
         let inbox = self.clone();
         std::thread::Builder::new()
-            .name(format!("vela-rune-{name}"))
+            .name(format!("vela-{name}"))
             .spawn(move || job(inbox))
             .expect("worker thread");
     }

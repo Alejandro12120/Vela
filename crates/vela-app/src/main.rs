@@ -6,7 +6,7 @@
 )]
 
 fn main() {
-    // ssh runs this binary as SSH_ASKPASS, as it does `vela`.
+    // ssh runs this binary as SSH_ASKPASS.
     if std::env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == "askpass")
@@ -20,6 +20,6 @@ fn main() {
     }
     // A previous update may have left the replaced vela.exe beside this one.
     vela_core::updater::remove_previous_binary();
-    vela_rune::heap::limit_free_memory();
-    vela_rune::run();
+    vela_app::heap::limit_free_memory();
+    vela_app::run();
 }

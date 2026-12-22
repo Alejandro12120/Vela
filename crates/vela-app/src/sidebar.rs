@@ -446,6 +446,9 @@ fn body(ws: &Workspace, t: &Theme) -> El {
                 .key(LIST_KEY)
                 .grow(1.)
                 .min_h(0.)
+                // To the sidebar's edges, so a lifted card's shadow is whole.
+                .mx(-12.)
+                .px(12.)
                 .scroll(rune::ScrollSpec::default())
                 .child(content),
         )

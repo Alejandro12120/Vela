@@ -88,7 +88,14 @@ the GPUI app is `15fb4c4`. The go/no-go spike is on `spike/rune-ui`.
     move of the drag calls `tx.animated()`: Rune applies a drag's moves at
     once otherwise, and a single move that doesn't ask makes its whole frame
     instant, which is why no card moved smoothly before with a real pointer.
-  - **g. Room for the pin button** (user request 2026-12-22). A server card's
+  - **g. Header labels stay in their buttons** (user request 2026-12-22). GPUI
+    changes the header at once. Rune springs a button to its new width but
+    lays its label out at the final width, so the label ran over the next
+    button when switching to a server with a longer MCP label. The width still
+    springs, and `button::header` cuts the content at the button's edge. The
+    server's name and address and the group that brings in "Open in …" are cut
+    the same way. The icon stays in place.
+  - **h. Room for the pin button** (user request 2026-12-22). A server card's
     two lines always end before the pin button, which used to cover the end of
     a long address. Long names and addresses are cut 28 px sooner even while
     the button is hidden, so that nothing moves when it appears.

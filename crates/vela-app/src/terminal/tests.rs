@@ -446,6 +446,42 @@ fn drawn_views(rt: &Runtime<App>) -> Vec<&'static str> {
         .collect()
 }
 
+#[test]
+fn reduce_motion_switches_the_view_and_the_header_at_once() {
+    let Some((mut f, _)) = fixture() else {
+        return;
+    };
+    let rt = &mut f.rt;
+    rt.set_system_reduced_motion(true);
+    frames(rt, 60);
+    // The list also keeps a few rows below the window for a while.
+    let drawn = |rt: &Runtime<App>| -> Vec<(String, [f32; 4], f32)> {
+        rt.elements()
+            .into_iter()
+            .filter(|e| e.visible[1] < 700.)
+            .filter(|e| e.path.contains("session-body") || e.path.contains("session-actions"))
+            .map(|e| (e.path, e.rect, e.opacity))
+            .collect()
+    };
+    for key in ['1', '2'] {
+        rt.key(KeyEvent {
+            key: Key::Command(key),
+            mods: ctrl(),
+        });
+        rt.frame(1. / 60.);
+        rt.frame(1. / 60.);
+        let first = drawn(rt);
+        frames(rt, 30);
+        let end = drawn(rt);
+        let late: Vec<_> = first
+            .iter()
+            .filter(|part| !end.contains(part))
+            .chain(end.iter().filter(|part| !first.contains(part)))
+            .collect();
+        assert!(late.is_empty(), "after Ctrl+{key}: {late:#?}");
+    }
+}
+
 /// The view and the texts in it.
 fn contents(rt: &Runtime<App>, view: &str) -> Vec<rune::ElementInfo> {
     let elements = rt.elements();

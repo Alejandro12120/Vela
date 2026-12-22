@@ -30,7 +30,7 @@ use super::{Event, muted, small, small_danger, with_tip};
 use crate::{
     App,
     components::{
-        button::{self, ButtonStyle, Variant, icon_text_button, small_icon_text_button},
+        button::{self, ButtonStyle, Variant, small_icon_text_button},
         text_input::{self, Edits as _},
     },
     details::{HEADER_BUTTON_CHROME, label_width},
@@ -681,22 +681,21 @@ pub fn agents_button(ws: &Workspace, t: &Theme) -> Option<(El, f32)> {
         // Padding, clock icon and its gap, plus the button gap.
         width += 12. + 12. + 3. + 6. + label_width(&temporary.to_string(), 12.);
     }
-    let button = icon_text_button(
+    let variant = if ws.mcp_live.popover {
+        Variant::Selected
+    } else {
+        Variant::Secondary
+    };
+    let button = button::header(
         AGENTS,
-        IconName::Activity,
-        "Agents",
-        if ws.mcp_live.popover {
-            Variant::Selected
-        } else {
-            Variant::Secondary
-        },
-        None,
+        variant,
+        button::header_label(IconName::Activity, "Agents", variant, t)
+            .into_iter()
+            .chain(count.map(|count| pill(count, t.warning, t.warning_bg)))
+            .chain((temporary > 0).then(|| temporary_pill(temporary, t))),
         t,
     )
-    .h(26.)
-    .px(4.)
-    .children(count.map(|count| pill(count, t.warning, t.warning_bg)))
-    .children((temporary > 0).then(|| temporary_pill(temporary, t)))
+    .label("Agents")
     .on_press(|s: &mut App| {
         s.ws.mcp_live.popover = !s.ws.mcp_live.popover;
         s.ws.edits_popover = false;

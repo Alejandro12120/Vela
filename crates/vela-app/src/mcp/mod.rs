@@ -648,19 +648,20 @@ pub fn header_button(id: &str, status: &McpHeaderStatus, label_max: f32, t: &The
     };
     let id = id.to_owned();
     with_tip(
-        button::shell(HEADER, Variant::Secondary, t)
-            .h(26.)
-            .px(4.)
-            .gap(6.)
-            .child(icon(IconName::Shield).color(color))
-            .child(
+        button::header(
+            HEADER,
+            Variant::Secondary,
+            [
+                icon(IconName::Shield).color(color),
                 text(status.button_label())
                     .font(type_::BODY_MEDIUM)
                     .color(color)
                     .max_w(label_max)
                     .truncate()
                     .a11y_hidden(),
-            ),
+            ],
+            t,
+        ),
         HEADER,
         status.tooltip(),
         Side::Bottom,
@@ -1024,4 +1025,4 @@ fn line(t: &Theme) -> El {
 #[cfg(test)]
 mod live_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

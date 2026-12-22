@@ -12,6 +12,9 @@ use crate::{
     theme::{Theme, type_},
 };
 
+/// Height of a header button, and the width of one with only an icon.
+pub const HEADER_HEIGHT: f32 = 26.;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Variant {
     Primary,
@@ -153,6 +156,40 @@ pub fn icon_text_button(
                 .color(color)
                 .a11y_hidden(),
         )
+}
+
+/// A 26 px header button. Its width springs when its label or badge changes,
+/// while the new content is laid out at its final width at once, so the content
+/// is cut at the button's edge. The clip is on a row inside the button: on the
+/// button itself it would also cut the focus ring.
+pub fn header(
+    key: impl Into<String>,
+    variant: Variant,
+    content: impl IntoIterator<Item = El>,
+    t: &Theme,
+) -> El {
+    shell(key, variant, t).h(HEADER_HEIGHT).px(0.).child(
+        row()
+            .key("content")
+            .h_full()
+            .items_center()
+            .px(4.)
+            .gap(6.)
+            .clip_rounded(5.)
+            .children(content),
+    )
+}
+
+/// The icon and label of a header button.
+pub fn header_label(name: IconName, label: &str, variant: Variant, t: &Theme) -> [El; 2] {
+    let color = text_color(variant, t);
+    [
+        icon(name).color(color),
+        text(label)
+            .font(type_::BODY_MEDIUM)
+            .color(color)
+            .a11y_hidden(),
+    ]
 }
 
 /// A 24 px button with 12 px text for dense settings rows.

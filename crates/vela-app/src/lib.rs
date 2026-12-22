@@ -500,6 +500,8 @@ pub fn run() {
 }
 
 #[cfg(all(test, unix))]
+mod header_tests;
+#[cfg(all(test, unix))]
 pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;

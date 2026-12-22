@@ -34,6 +34,10 @@ pub(crate) fn server(id: &str, name: &str, pinned: bool) -> Server {
 }
 
 pub(crate) fn runtime(dir: &Path, servers: Vec<Server>) -> Runtime<App> {
+    runtime_sized(dir, servers, 1100.)
+}
+
+pub(crate) fn runtime_sized(dir: &Path, servers: Vec<Server>, width: f32) -> Runtime<App> {
     config::save(dir, servers.clone()).unwrap();
     crate::dev::TEST_CONFIG.with(|config| *config.borrow_mut() = Some(dir.to_owned()));
     let app = App::with_workspace(
@@ -41,7 +45,7 @@ pub(crate) fn runtime(dir: &Path, servers: Vec<Server>) -> Runtime<App> {
         Workspace::with_servers(dir.to_owned(), servers),
     );
     let mut rt = crate::app(app).headless_runtime(
-        (1100., 700.),
+        (width, 700.),
         Env {
             system_dark: false,
             scale: 1.,

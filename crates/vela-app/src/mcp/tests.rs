@@ -28,7 +28,7 @@ pub(super) fn settled(dir: &Path, servers: Vec<Server>) -> Runtime<App> {
 
 /// A private directory with a short path: with MCP on, the broker's socket
 /// goes there and needs both.
-pub(super) fn private_dir() -> tempfile::TempDir {
+pub(crate) fn private_dir() -> tempfile::TempDir {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

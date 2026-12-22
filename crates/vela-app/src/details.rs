@@ -23,7 +23,8 @@ use crate::{
 
 /// Icon, label gap, horizontal padding and borders of a header button.
 pub const HEADER_BUTTON_CHROME: f32 = 16. + 6. + 8. + 2.;
-const ICON_BUTTON_WIDTH: f32 = 26.;
+const ICON_BUTTON_WIDTH: f32 = button::HEADER_HEIGHT;
+const EDITS_GROUP_ROOM: f32 = 4.;
 const COMPACT_BELOW: f32 = 708.;
 const MCP_LABEL_MAX: f32 = 160.;
 
@@ -159,25 +160,24 @@ fn sidebar_button(ws: &Workspace, t: &Theme) -> El {
 }
 
 fn edits_button(ws: &Workspace, t: &Theme) -> El {
-    icon_text_button(
+    let variant = if ws.edits_popover {
+        Variant::Selected
+    } else {
+        Variant::Secondary
+    };
+    let count = ws
+        .selected
+        .as_ref()
+        .and_then(|id| crate::files::edits::header_count(ws.edit_header_count(id), t));
+    button::header(
         "edits",
-        IconName::Edits,
-        "Edits",
-        if ws.edits_popover {
-            Variant::Selected
-        } else {
-            Variant::Secondary
-        },
-        None,
+        variant,
+        button::header_label(IconName::Edits, "Edits", variant, t)
+            .into_iter()
+            .chain(count),
         t,
     )
-    .h(26.)
-    .px(4.)
-    .children(
-        ws.selected
-            .as_ref()
-            .and_then(|id| crate::files::edits::header_count(ws.edit_header_count(id), t)),
-    )
+    .label("Edits")
     .on_press(|s: &mut App| s.ws.edits_popover = !s.ws.edits_popover)
 }
 
@@ -200,6 +200,7 @@ fn mcp_actions(
         .then(|| crate::mcp::header_button(id, &status, label_max, t));
     (agents.is_some() || access.is_some()).then(|| {
         row()
+            .key("mcp-actions")
             .items_center()
             .gap(4.)
             .children(agents)
@@ -600,11 +601,14 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
             |s: &mut App, view, tx: &mut Tx| s.ws.switch_session_view(view, tx),
         ))
         .child(
+            // Cut at its own edge, which springs to the new name's width.
             text(server.display_name())
+                .key("session-name")
                 .font(type_::BODY_MEDIUM)
                 .color(t.text)
                 .shrink()
-                .truncate(),
+                .truncate()
+                .clip_rounded(0.),
         )
         .child(
             row()
@@ -617,9 +621,11 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
                     text(format!("{}@{}", server.user, server.host))
                         .font(type_::BODY)
                         .color(t.secondary_text)
+                        .key("session-destination")
                         .min_w(80.)
                         .shrink()
-                        .truncate(),
+                        .truncate()
+                        .clip_rounded(0.),
                 )
                 .child(security::indicator(
                     security,
@@ -637,9 +643,21 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
         t,
     )
     .on_press(move |s: &mut App| s.ws.disconnect(&id));
-    let mut edits_group = row().items_center().gap(4.).child(edits_button(ws, t));
+    let still = ws.environment.get().reduced_motion;
+    // Its width springs as the terminal buttons come and go, in from the right
+    // edge, which is cut so they never slide over Disconnect. The padding
+    // leaves room for the buttons' focus rings and shadows.
+    let mut edits_group = row()
+        .key("edits-group")
+        .items_center()
+        .gap(4.)
+        .padding(EDITS_GROUP_ROOM)
+        .mx(-EDITS_GROUP_ROOM)
+        .my(-EDITS_GROUP_ROOM)
+        .clip_rounded(0.)
+        .child(edits_button(ws, t));
     if let Some(label) = terminal_label {
-        let mut group = row().items_center().gap(4.);
+        let mut group = row().key("terminal-actions").items_center().gap(4.);
         if show_new_terminal {
             group = group.child(
                 icon_button(
@@ -653,8 +671,7 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
                     "New Terminal · {}",
                     crate::keys::shortcut("⌘T", "Ctrl+⇧T")
                 ))
-                .h(ICON_BUTTON_WIDTH)
-                .w(ICON_BUTTON_WIDTH)
+                .size(ICON_BUTTON_WIDTH, ICON_BUTTON_WIDTH)
                 .px(0.)
                 .on_press(|s: &mut App, tx: &mut Tx| s.ws.new_terminal(tx)),
             );
@@ -669,6 +686,9 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
             )
             .on_press(|s: &mut App| s.ws.open_in_external_terminal()),
         );
+        if still {
+            group = group.mount_whole().transition(Transition::none());
+        }
         edits_group = edits_group.child(group);
     }
     let mut actions = row()
@@ -701,7 +721,6 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
     if current == SessionView::Terminal {
         session = session.children(crate::terminal::tabs::strip(&server.id, terminals, t));
     }
-    let still = ws.environment.get().reduced_motion;
     let files_view = || {
         crate::files::view::view(
             files,
@@ -731,15 +750,15 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
 /// A labelled header button that becomes a 26 px icon button with a tooltip
 /// when the header runs out of room.
 fn session_action_button(key: &str, name: IconName, label: &str, icon_only: bool, t: &Theme) -> El {
+    let variant = Variant::Secondary;
+    let content = button::header_label(name, label, variant, t);
+    let shown = if icon_only { 1 } else { 2 };
+    let button = button::header(key, variant, content.into_iter().take(shown), t).label(label);
     if icon_only {
-        icon_button(key, label, name, Variant::Secondary, t)
-            .w(ICON_BUTTON_WIDTH)
-            .px(0.)
-            .help(label)
+        button.help(label)
     } else {
-        icon_text_button(key, name, label, Variant::Secondary, None, t).px(4.)
+        button
     }
-    .h(ICON_BUTTON_WIDTH)
 }
 
 /// The Files or Terminal view. After a switch the old view goes at once and the

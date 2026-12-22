@@ -395,6 +395,11 @@ pub fn remote_delay() -> std::time::Duration {
 }
 
 pub fn local_root() -> Option<PathBuf> {
+    // Tests list their own folder, never the user's home.
+    #[cfg(test)]
+    if let Some(dir) = TEST_CONFIG.with(|dir| dir.borrow().clone()) {
+        return Some(dir);
+    }
     value("VELA_DEV_LOCAL_ROOT")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
@@ -507,7 +512,11 @@ pub fn paste_remote() -> bool {
 }
 
 pub fn staging_root() -> Option<PathBuf> {
-    value("VELA_DEV_STAGING_ROOT").map(PathBuf::from)
+    let root = value("VELA_DEV_STAGING_ROOT").map(PathBuf::from);
+    // Vela clears old copies when it starts, so tests keep away from the real ones.
+    #[cfg(test)]
+    let root = root.or_else(|| Some(concat!(env!("OUT_DIR"), "/test-staging").into()));
+    root
 }
 
 pub fn drop_highlight() -> bool {

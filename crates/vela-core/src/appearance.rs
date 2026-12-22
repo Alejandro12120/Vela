@@ -623,7 +623,7 @@ pub const VELA_DARK: Colors = Colors {
     panel: 0x1c1c1cff,
     text: 0xe5e5e5ff,
     secondary_text: 0xa1a1a1ff,
-    border: 0x282828ff,
+    border: 0x303030ff,
     selection: 0x343434ff,
     accent: 0x60a5faff,
     control_border: 0x747474ff,

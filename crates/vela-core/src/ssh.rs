@@ -868,7 +868,7 @@ const MUX_ALIVE_CHECK: u32 = 0x10000004;
 #[cfg(unix)]
 const MUX_ALIVE: u32 = 0x80000005;
 #[cfg(unix)]
-const MUX_TERMINATE: u32 = 0x10000006;
+const MUX_TERMINATE: u32 = 0x10000005;
 #[cfg(unix)]
 const MUX_OK: u32 = 0x80000001;
 
@@ -922,7 +922,19 @@ impl Mux {
 
     async fn terminate(&mut self) -> io::Result<()> {
         self.send(MUX_TERMINATE, 1).await?;
-        self.reply(8, MUX_OK, 1).await
+        match self.reply(8, MUX_OK, 1).await {
+            // The master may exit before it sends its reply, as `ssh -O exit`
+            // expects too.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset
+                ) =>
+            {
+                Ok(())
+            }
+            result => result,
+        }
     }
 
     fn invalid() -> io::Error {
@@ -1311,7 +1323,7 @@ mod tests {
                 .unwrap();
 
             socket.read_exact(&mut request).await.unwrap();
-            assert_eq!(request, [0, 0, 0, 8, 0x10, 0, 0, 6, 0, 0, 0, 1]);
+            assert_eq!(request, [0, 0, 0, 8, 0x10, 0, 0, 5, 0, 0, 0, 1]);
             socket
                 .write_all(&[0, 0, 0, 8, 0x80, 0, 0, 1, 0, 0, 0, 1])
                 .await

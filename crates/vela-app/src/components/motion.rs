@@ -1,7 +1,7 @@
 //! Shared motion constants and helpers: short transitions that never delay
 //! input. Rune renders the end state under Reduce Motion.
 
-use rune::{Curve, Easing, El, LoopSpec, Spring, Transition};
+use rune::{Curve, Easing, El, LoopSpec, Spring, SpringPair, Transition};
 
 /// Colour and opacity, in seconds.
 pub const FAST: f32 = 0.12;
@@ -42,6 +42,22 @@ pub fn enter(el: El, rise: f32, secs: f32) -> El {
     let from = Transition::offset(0., rise).combined(Transition::opacity());
     el.transition(Transition::asymmetric(from, Transition::none()))
         .transition_motion(Curve::tween(secs, OUT_QUINT), Curve::tween(secs, OUT_QUINT))
+}
+
+/// Fades the element in over `secs` without moving it; it goes at once. Rune
+/// still fades under Reduce Motion, so `still` shows the element whole, and its
+/// contents, which would otherwise fade in on their own.
+///
+/// The transition of an element's last build decides how it leaves, so one that
+/// may be removed long after it appeared must not carry an exit fade.
+pub fn fade_in(el: El, secs: f32, still: bool) -> El {
+    if still {
+        el.mount_whole().transition(Transition::none())
+    } else {
+        el.transition(
+            Transition::opacity().springs(SpringPair::new(Spring::new(secs, 0.), Spring::NONE)),
+        )
+    }
 }
 
 /// Fades the element in and out without moving it.

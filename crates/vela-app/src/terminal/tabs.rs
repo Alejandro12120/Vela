@@ -2,7 +2,7 @@
 //! scrollable tab strip, restarting, Run, Open Terminal Here and the external
 //! terminal.
 
-use std::{path::PathBuf, sync::Arc, time::Instant};
+use std::{path::PathBuf, sync::Arc};
 
 use rune::{Color, El, KeyEvent, Tx, row, text};
 use vela_core::{Session, run_script_command, shell_quote, terminal_start_command};
@@ -26,8 +26,9 @@ pub struct Terminals {
     pub tabs: Vec<TermPane>,
     pub active: Option<u64>,
     pub next_number: usize,
-    /// When the view last switched, for the cross-fade.
-    pub switched: Option<Instant>,
+    /// The view was switched since the server was selected, so the one shown
+    /// fades in. Selecting another server shows its view at once.
+    pub switched: bool,
 }
 
 impl Terminals {
@@ -289,7 +290,7 @@ impl Workspace {
         }
         if terminals.tabs.is_empty() {
             *view = SessionView::Files;
-            terminals.switched = None;
+            terminals.switched = false;
         }
         if focus_terminal && selected && !blocked {
             self.focus_session(tx);
@@ -344,11 +345,7 @@ impl Workspace {
         };
         if *view != target {
             *view = target;
-            terminals.switched = Some(Instant::now());
-            // Drops the outgoing view from under the fade once it ends.
-            tx.wake_after(std::time::Duration::from_secs_f32(
-                crate::components::motion::FAST,
-            ));
+            terminals.switched = true;
         }
         if target == SessionView::Terminal {
             let Some(id) = self.terminal_for(&server) else {

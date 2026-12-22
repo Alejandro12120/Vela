@@ -151,16 +151,17 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     let t = s.theme(cx);
     let titlebar_height = titlebar_height(cx);
     let (width, height) = cx.window_size();
+    if let Some(reduce) = dev::reduce_motion() {
+        cx.reduced_motion(reduce);
+    }
     s.ws.environment.set(workspace::Environment {
         dark: cx.system_dark(),
         reduced_transparency: cx.system_reduced_transparency(),
+        reduced_motion: cx.is_reduced_motion(),
         width,
         height: height - titlebar_height,
         titlebar: titlebar_height,
     });
-    if let Some(reduce) = dev::reduce_motion() {
-        cx.reduced_motion(reduce);
-    }
     // Return presses the focused control, as Space does.
     cx.press_on_return();
     components::tooltip::install(cx, &t);

@@ -3,7 +3,7 @@
 //! the Files/Terminal switch, the key exchange indicator, Edits, the terminal
 //! buttons and Disconnect, then the terminal tabs and the session body.
 
-use rune::{Color, Cx, El, Tx, col, el, row, text};
+use rune::{Color, Cx, El, Transition, Tx, col, el, row, text};
 use vela_core::{Error, config::Server};
 
 use crate::{
@@ -712,7 +712,14 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
         )
     };
     session = session
-        .child(body(&server.id, current, terminals, files_view, t))
+        .child(body(
+            &server.id,
+            current,
+            terminals,
+            files_view,
+            ws.environment.get().reduced_motion,
+            t,
+        ))
         .child(crate::files::edits::status(ws, &server.id, t))
         .child(crate::files::transfers::strip(
             &files.transfers,
@@ -740,59 +747,50 @@ fn session_action_button(key: &str, name: IconName, label: &str, icon_only: bool
     .h(ICON_BUTTON_WIDTH)
 }
 
-/// The Files or Terminal view; for `motion::FAST` after a switch the new view
-/// fades in over the old one.
+/// The Files or Terminal view. After a switch the old view goes at once and the
+/// new one fades in over the panel. Frosted glass has no panel behind the view:
+/// two views would show through each other and a lone one would let the bare
+/// backdrop flash, so there the new view is whole from the first frame.
 fn body(
     server: &str,
     current: SessionView,
     terminals: &Terminals,
-    files_view: impl Fn() -> El,
+    files_view: impl FnOnce() -> El,
+    still: bool,
     t: &Theme,
 ) -> El {
-    let files = || {
-        let mut files = files_view();
-        if !t.glassy {
-            files = files.fill(t.panel);
-        }
-        files
+    let (key, mut view) = match current {
+        SessionView::Files => ("files-view", files_view()),
+        SessionView::Terminal => (
+            "terminal-view",
+            row()
+                .key("session-terminal")
+                .w_full()
+                .h_full()
+                .children(terminals.active().map(|pane| pane.view(server, t))),
+        ),
     };
-    let terminal = || {
-        let mut view = row().key("session-terminal").w_full().h_full();
-        if !t.glassy {
-            view = view.fill(t.panel);
-        }
-        view.children(terminals.active().map(|pane| pane.view(server, t)))
-    };
-    let view = |view: SessionView| match view {
-        SessionView::Files => files(),
-        SessionView::Terminal => terminal(),
-    };
-    let mut body = el()
-        .key("session-body")
+    if !t.glassy {
+        view = view.fill(t.panel);
+    }
+    // One fade for the whole view: what it holds would add its own.
+    let view = el()
+        .key(key)
+        .w_full()
+        .h_full()
+        .child(view.mount_whole().transition(Transition::none()));
+    el().key("session-body")
         .grow(1.)
         .shrink()
         .min_h(0.)
         .min_w(0.)
         .w_full()
         .clip_rounded(0.)
-        .child_exit_motion(rune::Anim::INSTANT);
-    let mut current_view = view(current);
-    if terminals
-        .switched
-        .is_some_and(|switched| switched.elapsed().as_secs_f32() < motion::FAST)
-    {
-        let previous = match current {
-            SessionView::Files => SessionView::Terminal,
-            SessionView::Terminal => SessionView::Files,
-        };
-        body = body.child(view(previous).absolute(0., 0.));
-        current_view = current_view.transition(rune::Transition::opacity().springs(
-            rune::SpringPair::new(rune::Spring::new(motion::FAST, 0.), rune::Spring::NONE),
-        ));
-    } else {
-        current_view = current_view.transition(rune::Transition::none());
-    }
-    body.child(current_view)
+        .child(motion::fade_in(
+            view,
+            motion::FAST,
+            still || t.glassy || !terminals.switched,
+        ))
 }
 
 #[cfg(test)]

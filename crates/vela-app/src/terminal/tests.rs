@@ -432,3 +432,72 @@ fn appearance_changes_reach_running_terminals() {
         0x171f1b
     );
 }
+
+/// The session views on screen, leaving ones included.
+fn drawn_views(rt: &Runtime<App>) -> Vec<&'static str> {
+    let elements = rt.elements();
+    ["session-files", "session-terminal"]
+        .into_iter()
+        .filter(|key| {
+            elements
+                .iter()
+                .any(|e| e.key.as_deref() == Some(key) && e.opacity > 0.)
+        })
+        .collect()
+}
+
+/// The view and the texts in it.
+fn contents(rt: &Runtime<App>, view: &str) -> Vec<rune::ElementInfo> {
+    let elements = rt.elements();
+    let path = &elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some(view) && !e.exiting)
+        .unwrap()
+        .path;
+    elements
+        .iter()
+        .filter(|e| e.path == *path || (e.path.starts_with(path) && e.text.is_some()))
+        .cloned()
+        .collect()
+}
+
+/// Frosted glass has no fill to hide one view behind the other, so only the
+/// new one may be drawn, from the first frame and with no input afterwards.
+#[test]
+fn a_switch_never_draws_both_views() {
+    for glass in [false, true] {
+        let Some((mut f, _)) = fixture() else {
+            return;
+        };
+        let rt = &mut f.rt;
+        rt.state.ws.appearance.settings.glass.enabled = glass;
+        // The terminal may still be fading in.
+        frames(rt, 60);
+        for (key, shown) in [('1', "session-files"), ('2', "session-terminal")] {
+            rt.key(KeyEvent {
+                key: Key::Command(key),
+                mods: ctrl(),
+            });
+            rt.frame(0.);
+            for frame in 0..60 {
+                let drawn = drawn_views(rt);
+                assert!(
+                    drawn.is_empty() || drawn == [shown],
+                    "glass {glass}, frame {frame}: {drawn:?}"
+                );
+                // Glass has nothing behind the view to fade in over. On a panel
+                // the view and what it holds share one short fade.
+                if glass || frame > 11 {
+                    for part in contents(rt, shown) {
+                        assert!(
+                            part.opacity > 0.99,
+                            "glass {glass}, frame {frame}: {part:?}"
+                        );
+                    }
+                }
+                rt.frame(1. / 60.);
+            }
+            assert_eq!(drawn_views(rt), [shown]);
+        }
+    }
+}

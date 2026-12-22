@@ -278,8 +278,15 @@ pin name.
   - `[keys]` lines come from a window key-capture hook that only logs: the
     Rune key and modifiers, GPUI's action name (or `none`) and the contexts
     GPUI would have (`Workspace`, plus `Terminal` when one has focus).
-  - The session body cross-fades over `motion::FAST` as GPUI: the new view
-    fades in over the old one, then the old one goes.
+  - On a Files/Terminal switch the old view goes at once and the new one fades
+    in over `motion::FAST`, or is whole at once with glass on. GPUI fades the
+    new view in over the old one, but on glass neither has a fill, so both
+    showed through each other, and a fade alone lets the bare backdrop flash.
+    The old view was also dropped only by a later rebuild that nothing asked
+    for: `wake_after` runs `poll`, and the view is rebuilt only if `poll`
+    returns true. Views no longer read a clock while building; Rune's
+    transitions end on their own. What a view holds has Rune's default fade
+    too, so an instant entrance also needs `El::mount_whole`.
   - Measured against GPUI `vela` (release, 1100 × 700, loopback fixture,
     one run each, the same remote zsh where `cat` is `bat`):
 

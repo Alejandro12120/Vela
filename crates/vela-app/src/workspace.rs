@@ -158,6 +158,7 @@ pub enum Event {
 pub struct Environment {
     pub dark: bool,
     pub reduced_transparency: bool,
+    pub reduced_motion: bool,
     pub width: f32,
     /// The window's height below the title bar the view draws.
     pub height: f32,
@@ -781,6 +782,9 @@ impl Workspace {
         if self.selected.as_deref() != Some(id) {
             self.show_stderr = false;
             self.edits_popover = false;
+            if let Some(Connection::Connected { terminals, .. }) = self.connections.get_mut(id) {
+                terminals.switched = false;
+            }
         }
         self.selected = Some(id.to_owned());
         self.row_menu = None;

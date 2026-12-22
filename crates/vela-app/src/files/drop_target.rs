@@ -176,79 +176,73 @@ mod tests {
     }
 
     #[test]
-    fn collapsed_folder() {
-        assert_eq!(
-            resolve_at(Some(0), &["/root/file"], true),
-            folder("/root/closed", 0, 0, false)
-        );
+    fn a_drop_goes_to_the_folder_under_it_or_the_root() {
+        let open = || folder("/root/open", 1, 4, true);
+        for (name, hovered, dragged, target) in [
+            (
+                "a closed folder",
+                Some(0),
+                "/root/file",
+                folder("/root/closed", 0, 0, false),
+            ),
+            (
+                "an open folder with its items",
+                Some(1),
+                "/root/file",
+                open(),
+            ),
+            ("a file in an open folder", Some(3), "/root/file", open()),
+            (
+                "a file two levels down",
+                Some(7),
+                "/root/file",
+                folder("/root/outer/inner", 6, 7, true),
+            ),
+            ("a file of the root", Some(8), "/root/open/a", root()),
+            ("below the rows", None, "/root/open/a", root()),
+        ] {
+            assert_eq!(resolve_at(hovered, &[dragged], true), target, "{name}");
+        }
     }
 
     #[test]
-    fn expanded_folder_spans_three_children() {
-        assert_eq!(
-            resolve_at(Some(1), &["/root/file"], true),
-            folder("/root/open", 1, 4, true)
-        );
-    }
-
-    #[test]
-    fn file_uses_expanded_parent_block() {
-        assert_eq!(
-            resolve_at(Some(3), &["/root/file"], true),
-            folder("/root/open", 1, 4, true)
-        );
-    }
-
-    #[test]
-    fn grandchild_uses_direct_parent() {
-        assert_eq!(
-            resolve_at(Some(7), &["/root/file"], true),
-            folder("/root/outer/inner", 6, 7, true)
-        );
-    }
-
-    #[test]
-    fn root_file_targets_root() {
-        assert_eq!(resolve_at(Some(8), &["/root/open/a"], true), root());
-    }
-
-    #[test]
-    fn empty_space_targets_root() {
-        assert_eq!(resolve_at(None, &["/root/open/a"], true), root());
-    }
-
-    #[test]
-    fn rejects_folder_itself() {
-        assert_eq!(resolve_at(Some(5), &["/root/outer"], true), None);
-    }
-
-    #[test]
-    fn rejects_own_descendant() {
-        assert_eq!(resolve_at(Some(6), &["/root/outer"], true), None);
-    }
-
-    #[test]
-    fn rejects_same_parent_no_op() {
-        assert_eq!(
-            resolve_at(Some(1), &["/root/open/a", "/root/open/c"], true),
-            None
-        );
-    }
-
-    #[test]
-    fn accepts_selection_when_any_item_would_move() {
-        assert_eq!(
-            resolve_at(Some(1), &["/root/open/a", "/root/file"], true),
-            folder("/root/open", 1, 4, true)
-        );
-    }
-
-    #[test]
-    fn opposite_pane_ignores_matching_paths() {
-        assert_eq!(resolve_at(Some(8), &["/root/file"], false), root());
-        assert_eq!(
-            resolve_at(Some(6), &["/root/outer"], false),
-            folder("/root/outer/inner", 6, 7, true)
-        );
+    fn a_move_that_changes_nothing_or_nests_a_folder_in_itself_is_refused() {
+        let inner = || folder("/root/outer/inner", 6, 7, true);
+        for (name, hovered, dragged, same_pane, target) in [
+            ("onto itself", 5, &["/root/outer"][..], true, None),
+            ("into its own child", 6, &["/root/outer"], true, None),
+            (
+                "all from that folder",
+                1,
+                &["/root/open/a", "/root/open/c"],
+                true,
+                None,
+            ),
+            (
+                "one from elsewhere",
+                1,
+                &["/root/open/a", "/root/file"],
+                true,
+                folder("/root/open", 1, 4, true),
+            ),
+            // In the other pane the same path is another file.
+            (
+                "other pane, the same folder",
+                8,
+                &["/root/file"],
+                false,
+                root(),
+            ),
+            (
+                "other pane, the same path",
+                6,
+                &["/root/outer"],
+                false,
+                inner(),
+            ),
+        ] {
+            let got = resolve_at(Some(hovered), dragged, same_pane);
+            assert_eq!(got, target, "{name}");
+        }
     }
 }

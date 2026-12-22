@@ -206,7 +206,8 @@ pub fn mouse_button(button: PointerButton) -> Option<MouseButton> {
 
 #[cfg(test)]
 mod tests {
-    //! vela-terminal's key cases again, driven through Rune key events.
+    //! vela-terminal holds the cases of each encoding. These prove that Rune's
+    //! key events reach it with their key, modifiers and mode.
     use super::*;
 
     fn ev(key: Key, mods: Mods) -> KeyEvent {
@@ -221,77 +222,79 @@ mod tests {
         }
     }
 
-    fn send(event: KeyEvent, mode: TermMode) -> Option<Vec<u8>> {
-        bytes(&event, mode, false)
-    }
-
     #[test]
-    fn plain_text_and_named_keys() {
-        let none = TermMode::empty();
-        assert_eq!(
-            send(ev(Key::Text("é".into()), Mods::NONE), none).unwrap(),
-            "é".as_bytes()
-        );
-        assert_eq!(send(ev(Key::Enter, Mods::NONE), none).unwrap(), b"\r");
-        assert_eq!(send(ev(Key::Enter, Mods::SHIFT), none).unwrap(), b"\n");
-        assert_eq!(send(ev(Key::Backspace, Mods::NONE), none).unwrap(), b"\x7f");
-        assert_eq!(send(ev(Key::Tab, Mods::NONE), none).unwrap(), b"\t");
-        assert_eq!(send(ev(Key::Tab, Mods::SHIFT), none).unwrap(), b"\x1b[Z");
-        assert_eq!(send(ev(Key::Escape, Mods::NONE), none).unwrap(), b"\x1b");
-        assert_eq!(
-            send(ev(Key::Function(5), Mods::NONE), none).unwrap(),
-            b"\x1b[15~"
-        );
-    }
-
-    #[test]
-    fn application_cursor_mode() {
-        let app = TermMode::APP_CURSOR;
-        let none = TermMode::empty();
-        assert_eq!(send(ev(Key::Up, Mods::NONE), none).unwrap(), b"\x1b[A");
-        assert_eq!(send(ev(Key::Up, Mods::NONE), app).unwrap(), b"\x1bOA");
-        assert_eq!(send(ev(Key::Home, Mods::NONE), app).unwrap(), b"\x1bOH");
-        assert_eq!(send(ev(Key::End, Mods::SHIFT), none).unwrap(), b"\x1b[1;2F");
-    }
-
-    #[test]
-    fn ctrl_letters_and_symbols() {
-        let none = TermMode::empty();
-        for (c, code) in ('a'..='z').zip(1u8..) {
-            assert_eq!(
-                send(ev(Key::Command(c), ctrl()), none).unwrap(),
-                [code],
-                "ctrl-{c}"
-            );
-        }
-        assert_eq!(send(ev(Key::Command('['), ctrl()), none).unwrap(), b"\x1b");
-        assert_eq!(
-            send(ev(Key::Text(" ".into()), ctrl()), none).unwrap(),
-            b"\x00"
-        );
-        assert_eq!(send(ev(Key::Backspace, ctrl()), none).unwrap(), b"\x08");
-        // Ctrl alone never types its text.
-        assert_eq!(send(ev(Key::Text("ñ".into()), ctrl()), none), None);
-    }
-
-    #[test]
-    fn alt_is_meta_and_altgr_still_types() {
-        let none = TermMode::empty();
-        if !cfg!(target_os = "macos") {
-            for c in '!'..='~' {
-                let got = send(ev(Key::Text(c.to_string()), Mods::ALT), none);
-                assert_eq!(got, Some(format!("\x1b{c}").into_bytes()), "alt-{c}");
-            }
-        }
-        assert_eq!(send(ev(Key::Up, Mods::ALT), none).unwrap(), b"\x1b[1;3A");
+    fn key_events_send_the_bytes_of_the_engine() {
+        let text = |text: &str| Key::Text(text.into());
+        let (plain, app) = (TermMode::empty(), TermMode::APP_CURSOR);
         let ctrl_alt = Mods {
             alt: true,
             ..ctrl()
         };
-        assert_eq!(
-            send(ev(Key::Text("@".into()), ctrl_alt), none).unwrap(),
-            b"@"
-        );
+        let cases: [(&str, Key, Mods, TermMode, Option<&str>); 25] = [
+            ("text", text("é"), Mods::NONE, plain, Some("é")),
+            ("Return", Key::Enter, Mods::NONE, plain, Some("\r")),
+            ("Shift+Return", Key::Enter, Mods::SHIFT, plain, Some("\n")),
+            ("Backspace", Key::Backspace, Mods::NONE, plain, Some("\x7f")),
+            ("Tab", Key::Tab, Mods::NONE, plain, Some("\t")),
+            ("Shift+Tab", Key::Tab, Mods::SHIFT, plain, Some("\x1b[Z")),
+            ("Escape", Key::Escape, Mods::NONE, plain, Some("\x1b")),
+            ("F5", Key::Function(5), Mods::NONE, plain, Some("\x1b[15~")),
+            ("Up", Key::Up, Mods::NONE, plain, Some("\x1b[A")),
+            ("Down", Key::Down, Mods::NONE, plain, Some("\x1b[B")),
+            ("Right", Key::Right, Mods::NONE, plain, Some("\x1b[C")),
+            ("Left", Key::Left, Mods::NONE, plain, Some("\x1b[D")),
+            ("Up, application", Key::Up, Mods::NONE, app, Some("\x1bOA")),
+            (
+                "Home, application",
+                Key::Home,
+                Mods::NONE,
+                app,
+                Some("\x1bOH"),
+            ),
+            ("Shift+End", Key::End, Mods::SHIFT, plain, Some("\x1b[1;2F")),
+            ("Alt+Up", Key::Up, Mods::ALT, plain, Some("\x1b[1;3A")),
+            ("Ctrl+A", Key::Command('a'), ctrl(), plain, Some("\x01")),
+            ("Ctrl+Z", Key::Command('z'), ctrl(), plain, Some("\x1a")),
+            ("Ctrl+[", Key::Command('['), ctrl(), plain, Some("\x1b")),
+            ("Ctrl+Space", text(" "), ctrl(), plain, Some("\0")),
+            (
+                "Ctrl+Backspace",
+                Key::Backspace,
+                ctrl(),
+                plain,
+                Some("\x08"),
+            ),
+            ("Ctrl never types its text", text("ñ"), ctrl(), plain, None),
+            ("AltGr types", text("@"), ctrl_alt, plain, Some("@")),
+            // On macOS Option types unless the terminal's configuration says
+            // otherwise.
+            (
+                "Alt+B",
+                text("b"),
+                Mods::ALT,
+                plain,
+                Some(if cfg!(target_os = "macos") {
+                    "b"
+                } else {
+                    "\x1bb"
+                }),
+            ),
+            (
+                "Alt+.",
+                text("."),
+                Mods::ALT,
+                plain,
+                Some(if cfg!(target_os = "macos") {
+                    "."
+                } else {
+                    "\x1b."
+                }),
+            ),
+        ];
+        for (name, key, mods, mode, expected) in cases {
+            let sent = bytes(&ev(key, mods), mode, false);
+            assert_eq!(sent.as_deref(), expected.map(str::as_bytes), "{name}");
+        }
     }
 
     #[cfg(not(target_os = "macos"))]

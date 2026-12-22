@@ -128,45 +128,29 @@ mod tests {
     use super::word_range;
 
     #[test]
-    fn selects_the_path_segment_under_the_cursor() {
+    fn a_double_click_selects_the_word_the_slash_or_the_spaces_under_it() {
         let path = "/home/user/a b";
-        assert_eq!(&path[word_range(path, 3)], "home");
-        assert_eq!(&path[word_range(path, 1)], "home");
-        assert_eq!(&path[word_range(path, 9)], "user");
-        assert_eq!(&path[word_range(path, 11)], "a");
-        assert_eq!(&path[word_range(path, 13)], "b");
-    }
-
-    #[test]
-    fn selects_a_single_slash() {
-        let path = "/home/user/a b";
-        assert_eq!(word_range(path, 0), 0..1);
-        assert_eq!(word_range(path, 5), 5..6);
-        assert_eq!(word_range(path, 10), 10..11);
-    }
-
-    #[test]
-    fn selects_a_whitespace_run_whole() {
-        assert_eq!(word_range("a  b", 1), 1..3);
-    }
-
-    #[test]
-    fn never_splits_a_grapheme() {
-        let path = "/srv/ñandú/x";
-        // Inside the two bytes of "ñ".
-        assert_eq!(&path[word_range(path, 6)], "ñandú");
-        assert_eq!(&path[word_range(path, 13)], "x");
-        let decomposed = "/n\u{303}a/x";
-        assert_eq!(&decomposed[word_range(decomposed, 2)], "n\u{303}a");
-    }
-
-    #[test]
-    fn handles_empty_text_and_end_offsets() {
-        assert_eq!(word_range("", 0), 0..0);
-        assert_eq!(word_range("", 5), 0..0);
-        let path = "/home/user/a b";
-        assert_eq!(&path[word_range(path, path.len())], "b");
-        assert_eq!(&path[word_range(path, path.len() + 10)], "b");
-        assert_eq!(word_range("/", 1), 0..1);
+        let (accents, decomposed) = ("/srv/ñandú/x", "/n\u{303}a/x");
+        for (name, text, offset, range) in [
+            ("inside a segment", path, 3, 1..5),
+            ("start of a segment", path, 1, 1..5),
+            ("the next segment", path, 9, 6..10),
+            ("before the space", path, 11, 11..12),
+            ("after the space", path, 13, 13..14),
+            ("the first slash", path, 0, 0..1),
+            ("the second slash", path, 5, 5..6),
+            ("the third slash", path, 10, 10..11),
+            ("a slash alone", "/", 1, 0..1),
+            ("spaces", "a  b", 1, 1..3),
+            ("inside the bytes of an ñ", accents, 6, 5..12),
+            ("after the accents", accents, 13, 13..14),
+            ("inside a combined character", decomposed, 2, 1..5),
+            ("empty", "", 0, 0..0),
+            ("empty, past the end", "", 5, 0..0),
+            ("the end", path, path.len(), 13..14),
+            ("past the end", path, path.len() + 10, 13..14),
+        ] {
+            assert_eq!(word_range(text, offset), range, "{name}");
+        }
     }
 }

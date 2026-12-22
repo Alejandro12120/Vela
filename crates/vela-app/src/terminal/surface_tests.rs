@@ -261,10 +261,10 @@ fn ime_sends_only_the_utf8_commit() {
     assert!(pane.marked.is_none());
 }
 
-/// PTY output reaches the rows it draws, and a new layout resizes the grid and
-/// the PTY.
+/// vela-terminal tests its PTY; this is the pane on top: output reaches the
+/// rows it draws, and a new layout resizes the grid.
 #[test]
-fn pty_output_reaches_grid_and_can_resize() {
+fn a_pane_draws_the_output_and_its_layout_resizes_the_grid() {
     let mut pane = pane();
     pane.layout(800., 400., 1.);
     let (program, args) = hola_shell();

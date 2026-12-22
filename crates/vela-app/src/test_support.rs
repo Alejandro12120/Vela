@@ -4,6 +4,11 @@
 
 use std::path::Path;
 
+use crate::{
+    components::session_switch::SessionView, files::Files, security::Security,
+    workspace::Connection,
+};
+
 pub struct SftpServer {
     pub session: vela_core::Session,
     child: std::process::Child,
@@ -46,6 +51,17 @@ impl SftpServer {
             })
             .unwrap();
         Some(Self { session, child })
+    }
+}
+
+/// A connection over `session` that shows `view`.
+pub fn connected(session: &vela_core::Session, view: SessionView, files: Box<Files>) -> Connection {
+    Connection::Connected {
+        security: Security::of(session),
+        session: session.clone(),
+        view,
+        terminals: Default::default(),
+        files,
     }
 }
 

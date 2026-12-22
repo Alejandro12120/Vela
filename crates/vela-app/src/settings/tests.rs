@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rune::{Key, KeyEvent, Mods, Runtime, TextEdit};
+use rune::{Key, Mods, Runtime, TextEdit};
 use vela_core::{
     agent::AgentError,
     appearance::{Scheme, builtin_themes, load_user_themes, save_user_theme},
@@ -22,15 +22,10 @@ use super::{
 };
 use crate::{
     App, dev, dialogs,
-    tests::{frames, runtime, server, settle},
+    tests::{focus, frames, press as press_with, runtime, server, settle},
     theme::{Appearance, Variant},
     workspace::{Dialog, UpdateState},
 };
-
-fn press_with(rt: &mut Runtime<App>, key: Key, mods: Mods) {
-    rt.key(KeyEvent { key, mods });
-    frames(rt, 2);
-}
 
 fn press(rt: &mut Runtime<App>, key: Key) {
     press_with(rt, key, Mods::NONE);
@@ -42,12 +37,6 @@ fn shift_tab(rt: &mut Runtime<App>) {
         ..Mods::NONE
     };
     press_with(rt, Key::Tab, mods);
-}
-
-fn focus(rt: &mut Runtime<App>, key: &str) {
-    let key = key.to_owned();
-    rt.update(move |_, tx| tx.focus(key, true));
-    frames(rt, 2);
 }
 
 #[track_caller]
@@ -107,35 +96,27 @@ fn search(rt: &mut Runtime<App>, text: &str) {
 /// The top left corner of the window, outside the panel.
 const BACKDROP: (f32, f32) = (6., 6.);
 
-fn click_at(rt: &mut Runtime<App>, (x, y): (f32, f32)) {
-    rt.pointer_move(x, y);
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
+fn click_at(rt: &mut Runtime<App>, at: (f32, f32)) {
+    crate::tests::click_at(rt, at);
     rest(rt);
 }
 
 // ----- Panel -----
 
 #[test]
-fn the_shortcut_opens_settings_and_closes_it() {
+fn the_shortcut_opens_and_closes_settings_also_while_it_closes() {
     let dir = tempfile::tempdir().unwrap();
     let mut rt = open(dir.path());
     assert!(rt.find(PANEL).is_some());
-    press(&mut rt, Key::Command(','));
-    rest(&mut rt);
-    assert!(!rt.state.ws.settings_page.open);
-    assert!(rt.find(PANEL).is_none());
-}
-
-#[test]
-fn reopening_while_it_closes_keeps_settings_open() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut rt = open(dir.path());
     press(&mut rt, Key::Command(','));
     press(&mut rt, Key::Command(','));
     assert!(rt.state.ws.settings_page.open);
     rest(&mut rt);
-    assert!(rt.find(PANEL).is_some());
+    assert!(rt.find(PANEL).is_some(), "opened again halfway");
+    press(&mut rt, Key::Command(','));
+    rest(&mut rt);
+    assert!(!rt.state.ws.settings_page.open);
+    assert!(rt.find(PANEL).is_none());
 }
 
 #[test]
@@ -621,23 +602,18 @@ fn editor_menu() -> (tempfile::TempDir, Runtime<App>) {
 }
 
 #[test]
-fn the_editor_menu_opens_on_the_checked_item_and_escape_returns_to_the_trigger() {
+fn the_editor_menu_opens_on_the_checked_item_and_closes_on_its_trigger() {
     let (_dir, mut rt) = editor_menu();
-    assert_focused(&rt, &menu::item_key(0));
-    press(&mut rt, Key::Escape);
-    rest(&mut rt);
-    assert!(rt.state.ws.settings_page.menu.is_none());
-    assert!(rt.state.ws.settings_page.open);
-    assert_focused(&rt, Picker::Editor.key());
-}
-
-#[test]
-fn tab_closes_the_editor_menu_on_the_trigger() {
-    let (_dir, mut rt) = editor_menu();
-    press(&mut rt, Key::Tab);
-    rest(&mut rt);
-    assert!(rt.state.ws.settings_page.menu.is_none());
-    assert_focused(&rt, Picker::Editor.key());
+    for key in [Key::Escape, Key::Tab] {
+        assert_focused(&rt, &menu::item_key(0));
+        press(&mut rt, key.clone());
+        rest(&mut rt);
+        assert!(rt.state.ws.settings_page.menu.is_none(), "{key:?}");
+        assert!(rt.state.ws.settings_page.open, "{key:?}");
+        assert_focused(&rt, Picker::Editor.key());
+        press(&mut rt, Key::Enter);
+        rest(&mut rt);
+    }
 }
 
 #[test]

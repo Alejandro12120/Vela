@@ -690,10 +690,12 @@ threshold (128 KiB) saved 2 MiB more and slowed uploads.
 ## `drag_out` in the second pane (spike limitation 1)
 
 The spike saw some sideways drags that started on a remote row never start
-a drag-out. `crates/vela-app/tests/drag_out_repro.rs` rebuilds the spike's
-layout: two side-by-side panes, each a focusable vertical scroll viewport
-over `virtual_rows`. The rows carry the spike's `on_press` (which focuses
-the list), `drag_out`, `on_drag_start` and `on_drag_end`.
+a drag-out. A headless test rebuilt the spike's layout: two side-by-side
+panes, each a focusable vertical scroll viewport over `virtual_rows`. The
+rows carried the spike's `on_press` (which focuses the list), `drag_out`,
+`on_drag_start` and `on_drag_end`. It is gone; the pane test
+`a_staged_file_can_be_dragged_out_in_every_direction` now checks Vela's own
+remote rows on Linux.
 
 - Drags to the right, left, down, up and diagonally, from rows of both
   panes, always reach `drag_out` exactly once and start a host drag. None of

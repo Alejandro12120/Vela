@@ -26,7 +26,7 @@ use crate::{
     App,
     settings::nav,
     sidebar,
-    tests::{frames, rect, server},
+    tests::{click_at, focus, frames, rect, server},
     workspace::Dialog,
 };
 
@@ -109,12 +109,6 @@ fn press(rt: &mut Runtime<App>, key: Key) {
 
 fn space() -> Key {
     Key::Text(" ".into())
-}
-
-fn focus(rt: &mut Runtime<App>, key: &str) {
-    let key = key.to_owned();
-    rt.update(move |_, tx| tx.focus(key, true));
-    frames(rt, 2);
 }
 
 #[track_caller]
@@ -736,9 +730,7 @@ fn the_activity_popover_filters_and_revokes_and_disconnects() {
     rt.click(AGENTS);
     show(&mut rt);
     assert!(rt.find(ACTIVITY_DISMISS).is_some());
-    rt.pointer_move(20., 500.);
-    rt.pointer_down(20., 500.);
-    rt.pointer_up(20., 500.);
+    click_at(&mut rt, (20., 500.));
     show(&mut rt);
     assert!(rt.find(ACTIVITY).is_none());
 }

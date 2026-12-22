@@ -941,22 +941,19 @@ mod tests {
     }
 
     #[test]
-    fn layout_without_pinned_servers_has_no_header() {
-        let layout = layout(&[], &["a", "b"], None);
-        assert_eq!(layout.rows, [("a", 0.), ("b", ROW_H)]);
-        assert_eq!((layout.header, layout.divider), (None, None));
-        assert_eq!(layout.height, 2. * ROW_H + LIST_END);
-    }
+    fn only_pinned_servers_bring_a_header_and_a_divider() {
+        let without = layout(&[], &["a", "b"], None);
+        assert_eq!(without.rows, [("a", 0.), ("b", ROW_H)]);
+        assert_eq!((without.header, without.divider), (None, None));
+        assert_eq!(without.height, 2. * ROW_H + LIST_END);
 
-    #[test]
-    fn layout_with_pinned_servers_adds_header_and_divider() {
-        let layout = layout(&["p", "q"], &["a"], None);
-        assert_eq!(layout.header, Some(0.));
-        assert_eq!(layout.rows[0], ("p", HEADER_H));
-        assert_eq!(layout.rows[1], ("q", HEADER_H + ROW_H));
+        let with = layout(&["p", "q"], &["a"], None);
+        assert_eq!(with.header, Some(0.));
+        assert_eq!(with.rows[0], ("p", HEADER_H));
+        assert_eq!(with.rows[1], ("q", HEADER_H + ROW_H));
         let divider = HEADER_H + 2. * ROW_H;
-        assert_eq!(layout.divider, Some(divider + 6.));
-        assert_eq!(layout.rows[2], ("a", divider + DIVIDER_H));
+        assert_eq!(with.divider, Some(divider + 6.));
+        assert_eq!(with.rows[2], ("a", divider + DIVIDER_H));
     }
 
     #[test]
@@ -994,23 +991,32 @@ mod tests {
 
     #[test]
     fn target_follows_the_card_centre_within_a_group() {
-        // Pinned [a, b, c, d] without the dragged one, which was in this group.
-        let top = HEADER_H;
-        let at = |rows: f32| target_for(4, 2, true, target(true, 0), 0., top + rows * ROW_H);
-        assert_eq!(at(0.), target(true, 0));
-        assert_eq!(at(0.99), target(true, 0));
-        assert_eq!(at(1.), target(true, 0));
-        assert_eq!(at(1.1), target(true, 1));
-        assert_eq!(at(2.5), target(true, 2));
-        assert_eq!(at(3.9), target(true, 3));
-        // Past the last row it is the end of the group.
-        assert_eq!(at(4.2), target(true, 4));
-        assert_eq!(at(4.9), target(true, 4));
-        // Above the header it is the first slot.
-        assert_eq!(
-            target_for(4, 2, true, target(true, 0), 0., -30.),
-            target(true, 0)
-        );
+        // Four other pinned servers; the dragged card was in slot `from`. The
+        // centre is `rows` below the top of the group.
+        for (from, rows, slot) in [
+            (0, 0., 0),
+            (0, 0.99, 0),
+            (0, 1., 0),
+            (0, 1.1, 1),
+            (0, 2.5, 2),
+            (0, 3.9, 3),
+            // Past the last row it is the end of the group.
+            (0, 4.2, 4),
+            (0, 4.9, 4),
+            // Above the header it is the first slot.
+            (0, (-30. - HEADER_H) / ROW_H, 0),
+            // The second card moved by 0, 0.4, 0.6, 1.4 and 1.6 rows: the last
+            // one skips two slots.
+            (1, 1.5, 1),
+            (1, 1.9, 1),
+            (1, 2.1, 2),
+            (1, 2.9, 2),
+            (1, 3.1, 3),
+        ] {
+            let centre = HEADER_H + rows * ROW_H;
+            let got = target_for(4, 2, true, target(true, from), 0., centre);
+            assert_eq!(got, target(true, slot), "slot {from}, {rows} rows down");
+        }
     }
 
     #[test]
@@ -1025,18 +1031,6 @@ mod tests {
         }
         let past = |start, y| target_for(4, 2, true, target(true, start), 0., edge + y).index;
         assert_eq!((past(1, 5.), past(2, -5.)), (2, 1));
-    }
-
-    #[test]
-    fn a_card_moving_down_by_one_and_six_tenths_rows_skips_two_slots() {
-        // Pinned [a, b, c, d, e]; "b" (slot 1) is dragged, so four others remain.
-        let start = HEADER_H + 1.5 * ROW_H;
-        let at = |rows: f32| target_for(4, 2, true, target(true, 1), 0., start + rows * ROW_H);
-        assert_eq!(at(0.), target(true, 1));
-        assert_eq!(at(0.4), target(true, 1));
-        assert_eq!(at(0.6), target(true, 2));
-        assert_eq!(at(1.4), target(true, 2));
-        assert_eq!(at(1.6), target(true, 3));
     }
 
     #[test]

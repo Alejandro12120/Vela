@@ -15,9 +15,8 @@ use super::tabs::TEST_COMMAND;
 use crate::{
     App,
     components::session_switch::SessionView,
-    security::Security,
-    test_support::SftpServer,
-    tests::{frames, runtime, server, settle},
+    test_support::{SftpServer, connected},
+    tests::{frames, press, runtime, secondary, server, settle},
     workspace::Connection,
 };
 
@@ -47,18 +46,10 @@ fn ctrl_shift() -> Mods {
 /// The platform shortcut modifier: Cmd on macOS, Ctrl+Shift elsewhere.
 fn terminal_mods() -> Mods {
     if cfg!(target_os = "macos") {
-        Mods {
-            cmd: true,
-            ..Mods::NONE
-        }
+        secondary()
     } else {
         ctrl_shift()
     }
-}
-
-fn press(rt: &mut Runtime<App>, key: Key, mods: Mods) {
-    rt.key(KeyEvent { key, mods });
-    frames(rt, 2);
 }
 
 /// A connected server over the socket-pair SFTP session, showing one
@@ -80,16 +71,8 @@ fn fixture() -> Option<(Fixture, Sink)> {
     let tab_sink = sink.clone();
     rt.update(move |s: &mut App, tx| {
         let files = s.ws.new_files("a", "a", session.clone(), "/".into());
-        s.ws.connections.insert(
-            "a".into(),
-            Connection::Connected {
-                security: Security::of(&session),
-                session,
-                view: SessionView::Files,
-                terminals: Default::default(),
-                files,
-            },
-        );
+        let connection = connected(&session, SessionView::Files, files);
+        s.ws.connections.insert("a".into(), connection);
         let id = s.ws.add_terminal("a").unwrap();
         let pane = s.ws.terminal_mut("a", id).unwrap();
         let mut terminal = Terminal::new(&pane.settings, GridSize::INITIAL);
@@ -178,15 +161,7 @@ fn keyboard_routes_control_text_and_workspace_shortcuts() {
     press(rt, Key::Command('c'), ctrl());
     press(rt, Key::Command('c'), terminal_mods());
     assert_eq!(*sink.lock().unwrap(), b"a\t\x1b\r\x03");
-    let secondary = if cfg!(target_os = "macos") {
-        Mods {
-            cmd: true,
-            ..Mods::NONE
-        }
-    } else {
-        ctrl()
-    };
-    press(rt, Key::Command('1'), secondary);
+    press(rt, Key::Command('1'), secondary());
     assert_eq!(view(rt), Some(SessionView::Files));
     assert_eq!(*sink.lock().unwrap(), b"a\t\x1b\r\x03");
 }
@@ -194,10 +169,7 @@ fn keyboard_routes_control_text_and_workspace_shortcuts() {
 /// The font-size chords: Spanish and US grow, shrink and reset.
 fn font_keys() -> [(char, Mods); 4] {
     if cfg!(target_os = "macos") {
-        let cmd = Mods {
-            cmd: true,
-            ..Mods::NONE
-        };
+        let cmd = secondary();
         [('+', cmd), ('=', cmd), ('-', cmd), ('0', cmd)]
     } else {
         let m = ctrl_shift();
@@ -387,21 +359,15 @@ fn strip_and_header_lay_out_the_tabs() {
     assert_eq!(tabs(rt), (vec![2], Some(2)));
     assert!(rt.find(super::tabs::STRIP_KEY).is_none());
     // Files hides the terminal buttons and keeps the tabs.
-    press(
-        rt,
-        Key::Command('1'),
-        if cfg!(target_os = "macos") {
-            Mods {
-                cmd: true,
-                ..Mods::NONE
-            }
-        } else {
-            ctrl()
-        },
-    );
+    rt.click(SessionView::Files.key());
+    frames(rt, 2);
+    assert_eq!(view(rt), Some(SessionView::Files));
     assert!(rt.find("open-external-terminal").is_none());
     assert!(rt.find("new-terminal").is_none());
     assert_eq!(tabs(rt).0, vec![2]);
+    rt.click(SessionView::Terminal.key());
+    frames(rt, 2);
+    assert_eq!(view(rt), Some(SessionView::Terminal));
 }
 
 #[test]

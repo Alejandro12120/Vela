@@ -19,9 +19,8 @@ use crate::{
     App,
     components::session_switch::SessionView,
     files::{finder, next_pane_id, permissions::PermissionsDialog},
-    security::Security,
-    test_support::SftpServer,
-    tests::{frames, runtime, server, settle},
+    test_support::{SftpServer, connected},
+    tests::{click_at, frames, press, runtime, secondary, server, settle},
     workspace::Connection,
 };
 
@@ -39,21 +38,6 @@ struct Fixture {
     rt: Runtime<App>,
     _sftp: SftpServer,
     _config: tempfile::TempDir,
-}
-
-fn secondary() -> Mods {
-    if cfg!(target_os = "macos") {
-        Mods {
-            cmd: true,
-            ..Mods::NONE
-        }
-    } else {
-        Mods {
-            ctrl: true,
-            cmd: true,
-            ..Mods::NONE
-        }
-    }
 }
 
 /// Server "a" connected, its local pane at `local` and its remote pane at
@@ -77,16 +61,8 @@ fn open(local: &Path, remote: &Path) -> Option<Fixture> {
         );
         files.local.start(None);
         files.wire();
-        s.ws.connections.insert(
-            "a".into(),
-            Connection::Connected {
-                security: Security::of(&session),
-                session,
-                view: SessionView::Files,
-                terminals: Default::default(),
-                files,
-            },
-        );
+        let connection = connected(&session, SessionView::Files, files);
+        s.ws.connections.insert("a".into(), connection);
         s.ws.focus_session(tx);
     });
     settle(&mut rt, |app| {
@@ -149,11 +125,6 @@ fn update(rt: &mut Runtime<App>, left: bool, f: impl FnOnce(&mut Pane, &mut Tx) 
     frames(rt, 2);
 }
 
-fn press(rt: &mut Runtime<App>, key: Key, mods: Mods) {
-    rt.key(KeyEvent { key, mods });
-    frames(rt, 2);
-}
-
 fn type_text(rt: &mut Runtime<App>, text: &str) {
     press(rt, Key::Text(text.into()), Mods::NONE);
 }
@@ -199,8 +170,13 @@ fn names(dir: &Path) -> Vec<String> {
     names
 }
 
-fn wait(rt: &mut Runtime<App>, done: impl Fn(&App) -> bool) {
-    settle(rt, done);
+/// A folder for each pane.
+fn sides() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let [local, remote] = ["local", "remote"].map(|name| dir.path().join(name));
+    fs::create_dir(&local).unwrap();
+    fs::create_dir(&remote).unwrap();
+    (dir, local, remote)
 }
 
 fn files_in(count: usize) -> tempfile::TempDir {
@@ -236,40 +212,29 @@ fn scrolling_the_file_list_dismisses_its_menu() {
 }
 
 #[test]
-fn a_scroll_without_movement_keeps_the_file_menu_open() {
+fn a_press_on_a_trackpad_keeps_the_file_menu_open() {
     let dir = files_in(100);
     let Some((mut fixture, _remote)) = open_local(dir.path()) else {
         return;
     };
     let rt = &mut fixture.rt;
     update(rt, true, |pane, tx| pane.open_menu(Some(0), 200., 130., tx));
-    let list = left(rt).list_key();
-    let (x, y) = rt.find(&list).unwrap();
+    let (x, y) = rt.find(&left(rt).list_key()).unwrap();
     // A two-finger click lands and lifts with no travel.
     rt.wheel(x, y, 0.);
     rt.wheel(x, y, 0.);
     frames(rt, 2);
-    assert!(left(rt).menu.is_some());
-}
-
-#[test]
-fn trackpad_press_jitter_keeps_the_file_menu_open() {
-    let dir = files_in(100);
-    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
-        return;
-    };
-    let rt = &mut fixture.rt;
-    update(rt, true, |pane, tx| pane.open_menu(Some(0), 200., 130., tx));
+    assert!(left(rt).menu.is_some(), "without travel");
     // Fingers pressing down move the list a few points back and forth.
     update(rt, true, |pane, tx| {
         for y in [3., 1., 0., 0.] {
             pane.scrolled(y, tx);
         }
     });
-    assert!(left(rt).menu.is_some());
+    assert!(left(rt).menu.is_some(), "with a few points of jitter");
     // Scrolling on past half a row still dismisses it.
     update(rt, true, |pane, tx| pane.scrolled(7., tx));
-    assert!(left(rt).menu.is_none());
+    assert!(left(rt).menu.is_none(), "half a row further");
 }
 
 #[test]
@@ -286,7 +251,7 @@ fn enter_commits_inline_rename() {
     type_text(rt, "b");
     press(rt, Key::Enter, Mods::NONE);
     let path = dir.path().join("b.txt");
-    wait(rt, move |_| path.exists());
+    settle(rt, move |_| path.exists());
     assert!(!dir.path().join("a.txt").exists());
     assert_eq!(fs::read(dir.path().join("b.txt")).unwrap(), b"contenido");
 }
@@ -300,12 +265,12 @@ fn enter_commits_new_folder_name() {
     let rt = &mut fixture.rt;
     let root = dir.path().to_owned();
     update(rt, true, move |pane, _| pane.new_item(root, true));
-    wait(rt, |app| files_of(app).local.rename.is_some());
+    settle(rt, |app| files_of(app).local.rename.is_some());
     frames(rt, 2);
     type_text(rt, "nueva");
     press(rt, Key::Enter, Mods::NONE);
     let path = dir.path().join("nueva");
-    wait(rt, move |_| path.is_dir());
+    settle(rt, move |_| path.is_dir());
     assert_eq!(names(dir.path()), ["nueva"]);
 }
 
@@ -328,7 +293,7 @@ fn enter_commits_new_text_file_with_an_edited_extension() {
     };
     let rt = &mut fixture.rt;
     update(rt, true, |pane, tx| pane.menu_action(Action::NewFile, tx));
-    wait(rt, |app| files_of(app).local.rename.is_some());
+    settle(rt, |app| files_of(app).local.rename.is_some());
     frames(rt, 2);
     let file = dir.path().join("untitled.txt");
     assert!(file.is_file());
@@ -338,7 +303,7 @@ fn enter_commits_new_text_file_with_an_edited_extension() {
     type_text(rt, "x.py");
     press(rt, Key::Enter, Mods::NONE);
     let path = dir.path().join("x.py");
-    wait(rt, move |_| path.exists());
+    settle(rt, move |_| path.exists());
     assert_eq!(fs::read(dir.path().join("x.py")).unwrap(), b"");
     assert!(!file.exists());
 }
@@ -388,7 +353,7 @@ fn path_completion_keeps_editing_and_enter_navigates() {
     press(rt, Key::Down, Mods::NONE);
     press(rt, Key::Enter, Mods::NONE);
     let documents = dir.path().join("Documents");
-    wait(rt, move |app| files_of(app).local.tree.root == documents);
+    settle(rt, move |app| files_of(app).local.tree.root == documents);
     assert!(left(rt).completion_names.is_empty());
     assert!(left(rt).completion_cache.is_empty());
 }
@@ -534,13 +499,6 @@ fn row_point(rt: &Runtime<App>, name: &str, x: f32) -> (f32, f32) {
     (list_left + x, y)
 }
 
-fn click_at(rt: &mut Runtime<App>, (x, y): (f32, f32)) {
-    rt.pointer_move(x, y);
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    frames(rt, 2);
-}
-
 fn drag(rt: &mut Runtime<App>, (x, y): (f32, f32), (dx, dy): (f32, f32)) {
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);
@@ -596,22 +554,7 @@ fn row_clicks_and_marquee_release() {
 }
 
 #[test]
-fn clicking_a_name_selects_the_row() {
-    let dir = files_in(4);
-    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
-        return;
-    };
-    let rt = &mut fixture.rt;
-    let path = dir.path().join("001.txt");
-    let name = format!("{}/name", left(rt).row_key(&path));
-    rt.click(&name);
-    frames(rt, 2);
-    assert_eq!(selected(rt), ["001.txt"]);
-    assert!(left(rt).marquee.is_none());
-}
-
-#[test]
-fn double_clicking_a_folder_name_opens_it() {
+fn a_click_on_a_name_selects_the_row_and_a_second_one_opens_the_folder() {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("Documents");
     fs::create_dir(&folder).unwrap();
@@ -619,12 +562,14 @@ fn double_clicking_a_folder_name_opens_it() {
         return;
     };
     let rt = &mut fixture.rt;
+    update(rt, true, |pane, _| pane.tree.select(0, Selection::Toggle));
     let name = format!("{}/name", left(rt).row_key(&folder));
-    // The first press selects the row; the second lands on the same name.
     rt.click(&name);
+    frames(rt, 2);
+    assert_eq!(selected(rt), ["Documents"]);
+    assert!(left(rt).marquee.is_none());
     rt.click(&name);
-    let target = folder.clone();
-    wait(rt, move |app| files_of(app).local.tree.root == target);
+    settle(rt, move |app| files_of(app).local.tree.root == folder);
     assert!(left(rt).marquee.is_none());
 }
 
@@ -643,7 +588,7 @@ fn clicking_a_disclosure_arrow_does_not_arm_a_marquee() {
     let arrow = format!("{}/disclose", left(rt).row_key(&folder));
     rt.click(&arrow);
     let expanded = folder.clone();
-    wait(rt, move |app| {
+    settle(rt, move |app| {
         files_of(app)
             .local
             .tree
@@ -704,49 +649,6 @@ fn refresh_toolbar_shows_its_shortcut() {
 }
 
 // Cut and paste.
-
-#[test]
-fn paste_rules_follow_drag_moves() {
-    use finder::{CutPaste, cut_notice, cut_paste};
-    let paths = |list: &[&str]| list.iter().map(PathBuf::from).collect::<Vec<_>>();
-    let root = Path::new("/r");
-    assert_eq!(
-        cut_paste(false, true, &paths(&["/r/a"]), root),
-        CutPaste::OtherFilesystem { from_local: true }
-    );
-    assert_eq!(
-        cut_paste(true, false, &paths(&["/r/dir"]), Path::new("/r/dir")),
-        CutPaste::IntoItself
-    );
-    assert_eq!(
-        cut_paste(
-            true,
-            false,
-            &paths(&["/r/a", "/r/dir"]),
-            Path::new("/r/dir/sub")
-        ),
-        CutPaste::IntoItself
-    );
-    assert_eq!(
-        cut_paste(true, false, &paths(&["/r/a", "/r/b"]), root),
-        CutPaste::SameFolder
-    );
-    assert_eq!(
-        cut_paste(
-            true,
-            false,
-            &paths(&["/r/a", "/r/dir/b"]),
-            Path::new("/r/dir")
-        ),
-        CutPaste::Move
-    );
-    assert_eq!(cut_notice(&CutPaste::Move), None);
-    assert_eq!(cut_notice(&CutPaste::SameFolder), None);
-    assert_eq!(
-        cut_notice(&CutPaste::OtherFilesystem { from_local: false }),
-        Some("Cut files can only be moved within the same server. Use Copy to copy them here.")
-    );
-}
 
 #[test]
 fn cut_dims_the_selection_and_keeps_it_from_other_apps() {
@@ -818,24 +720,19 @@ fn a_listing_without_the_cut_items_clears_the_cut() {
     fs::remove_file(dir.path().join("a.txt")).unwrap();
     update(rt, true, |pane, _| pane.refresh());
     let b = dir.path().join("b.txt");
-    wait(rt, move |app| {
+    settle(rt, move |app| {
         app.ws.finder.borrow().cut_paths() == Some(vec![b.clone()])
     });
     fs::remove_file(dir.path().join("b.txt")).unwrap();
     update(rt, true, |pane, _| pane.refresh());
-    wait(rt, |app| app.ws.finder.borrow().cut_paths().is_none());
+    settle(rt, |app| app.ws.finder.borrow().cut_paths().is_none());
 }
 
 #[test]
 fn paste_moves_local_files_and_rejects_a_folder_into_itself() {
     let _clipboard = clipboard();
-    let fixture_dir = tempfile::tempdir().unwrap();
-    let (local, remote) = (
-        fixture_dir.path().join("local"),
-        fixture_dir.path().join("remote"),
-    );
+    let (_dir, local, remote) = sides();
     fs::create_dir_all(local.join("dir")).unwrap();
-    fs::create_dir_all(&remote).unwrap();
     fs::write(local.join("a.txt"), "a").unwrap();
     fs::write(local.join("b.txt"), "b").unwrap();
     fs::write(remote.join("r.txt"), "r").unwrap();
@@ -848,7 +745,7 @@ fn paste_moves_local_files_and_rejects_a_folder_into_itself() {
     select(rt, true, &["dir"]);
     press(rt, Key::Command('v'), secondary());
     let moved = local.join("dir/a.txt");
-    wait(rt, move |_| moved.exists());
+    settle(rt, move |_| moved.exists());
     assert!(!local.join("a.txt").exists());
     assert_eq!(cut_paths(rt), None);
 
@@ -874,13 +771,7 @@ fn paste_moves_local_files_and_rejects_a_folder_into_itself() {
 #[test]
 fn paste_on_another_filesystem_keeps_the_originals() {
     let _clipboard = clipboard();
-    let fixture_dir = tempfile::tempdir().unwrap();
-    let (local, remote) = (
-        fixture_dir.path().join("local"),
-        fixture_dir.path().join("remote"),
-    );
-    fs::create_dir_all(&local).unwrap();
-    fs::create_dir_all(&remote).unwrap();
+    let (_dir, local, remote) = sides();
     fs::write(local.join("a.txt"), "a").unwrap();
     fs::write(remote.join("r.txt"), "r").unwrap();
     let Some(mut fixture) = open(&local, &remote) else {
@@ -939,11 +830,11 @@ fn remote_cut_moves_into_another_pane_of_the_same_server() {
     });
     update(rt, false, |pane, tx| pane.finder_paste(tx));
     let (f, g) = (two.join("f.txt"), two.join("sub/g.txt"));
-    wait(rt, move |_| f.exists() && g.exists());
+    settle(rt, move |_| f.exists() && g.exists());
     assert!(!one.join("f.txt").exists() && !one.join("sub").exists());
     assert_eq!(cut_paths(rt), None);
     // The source pane lists the move through the shared session.
-    wait(rt, |app| files_of(app).left().tree.count == 0);
+    settle(rt, |app| files_of(app).left().tree.count == 0);
 }
 
 #[test]
@@ -980,20 +871,14 @@ fn a_later_copy_wins_over_the_cut() {
     assert_eq!(cut_paths(rt), None);
     update(rt, false, |pane, tx| pane.finder_paste(tx));
     let copied = two.join("f.txt");
-    wait(rt, move |_| copied.exists());
+    settle(rt, move |_| copied.exists());
     assert_eq!(fs::read(one.join("f.txt")).unwrap(), b"f");
 }
 
 #[test]
 fn disconnecting_forgets_a_remote_cut() {
     let _clipboard = clipboard();
-    let fixture_dir = tempfile::tempdir().unwrap();
-    let (local, remote) = (
-        fixture_dir.path().join("local"),
-        fixture_dir.path().join("remote"),
-    );
-    fs::create_dir_all(&local).unwrap();
-    fs::create_dir_all(&remote).unwrap();
+    let (_dir, local, remote) = sides();
     fs::write(local.join("a.txt"), "a").unwrap();
     fs::write(remote.join("r.txt"), "r").unwrap();
     let Some(mut fixture) = open(&local, &remote) else {
@@ -1047,18 +932,12 @@ fn change(rt: &mut Runtime<App>, f: impl FnOnce(&mut PermissionsDialog) + 'stati
 
 fn apply(rt: &mut Runtime<App>) {
     rt.update(|s: &mut App, tx| s.ws.apply_permissions("a", tx));
-    wait(rt, |app| files_of(app).transfers.permissions.is_none());
+    settle(rt, |app| files_of(app).transfers.permissions.is_none());
 }
 
 #[test]
 fn the_menu_item_is_remote_only_and_skips_symlink_selections() {
-    let fixture_dir = tempfile::tempdir().unwrap();
-    let (local, remote) = (
-        fixture_dir.path().join("local"),
-        fixture_dir.path().join("remote"),
-    );
-    fs::create_dir_all(&local).unwrap();
-    fs::create_dir_all(&remote).unwrap();
+    let (_dir, local, remote) = sides();
     fs::write(local.join("l.txt"), "l").unwrap();
     fs::write(remote.join("r.txt"), "r").unwrap();
     symlink(remote.join("r.txt"), remote.join("s-link")).unwrap();
@@ -1082,11 +961,7 @@ fn the_menu_item_is_remote_only_and_skips_symlink_selections() {
 
 #[test]
 fn applies_changed_bits_per_item_and_recursively() {
-    let fixture_dir = tempfile::tempdir().unwrap();
-    let (local, remote) = (
-        fixture_dir.path().join("local"),
-        fixture_dir.path().join("remote"),
-    );
+    let (fixture_dir, local, remote) = sides();
     let outside = fixture_dir.path().join("outside.txt");
     fs::create_dir_all(&local).unwrap();
     fs::write(local.join("l.txt"), "l").unwrap();
@@ -1126,7 +1001,7 @@ fn applies_changed_bits_per_item_and_recursively() {
     assert_eq!(mode(&outside), 0o646, "the link target is unchanged");
     assert_eq!(notice(rt).as_deref(), Some("Skipped 1 symbolic link"));
     // The listing refreshes, so the Permissions column shows the new mode.
-    wait(rt, |app| {
+    settle(rt, |app| {
         files_of(app).remote.tree.rows.iter().any(|row| {
             row.entry().is_some_and(|entry| {
                 entry.name == "a.txt" && entry.mode.map(|mode| mode & 0o7777) == Some(0o664)
@@ -1149,13 +1024,7 @@ fn applies_changed_bits_per_item_and_recursively() {
 
 #[test]
 fn the_octal_field_validates_and_makes_every_bit_explicit() {
-    let fixture_dir = tempfile::tempdir().unwrap();
-    let (local, remote) = (
-        fixture_dir.path().join("local"),
-        fixture_dir.path().join("remote"),
-    );
-    fs::create_dir_all(&local).unwrap();
-    fs::create_dir_all(&remote).unwrap();
+    let (_dir, local, remote) = sides();
     fs::write(local.join("l.txt"), "l").unwrap();
     for (name, value) in [("a.txt", 0o644), ("b.sh", 0o4755)] {
         fs::write(remote.join(name), name).unwrap();
@@ -1319,12 +1188,16 @@ impl StagedDrag {
 
     /// Presses the report and pulls it past the drag threshold.
     fn pull(&mut self) {
+        self.pull_by(10., 10.);
+    }
+
+    fn pull_by(&mut self, dx: f32, dy: f32) {
         let (x, y) = self.row("report.txt");
         let rt = &mut self.fixture.rt;
         rt.pointer_move(x, y);
         rt.pointer_down(x, y);
         frames(rt, 1);
-        rt.pointer_move(x + 10., y + 10.);
+        rt.pointer_move(x + dx, y + dy);
     }
 }
 
@@ -1367,6 +1240,26 @@ fn staged_remote_files_start_as_a_copy_only_file_drag() {
     assert_eq!(fs::read_to_string(copy).unwrap(), "report");
 }
 
+/// The list scrolls, but a drag along it is a drag as much as one across it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_staged_file_can_be_dragged_out_in_every_direction() {
+    let Some(mut t) = StagedDrag::open() else {
+        return;
+    };
+    t.stage();
+    for (dx, dy) in [(10., 0.), (-10., 0.), (0., 10.), (0., -10.), (9., 3.)] {
+        t.pull_by(dx, dy);
+        let start = t.fixture.rt.take_drag_out();
+        let start = start.unwrap_or_else(|| panic!("no drag by {dx}, {dy}"));
+        frames(&mut t.fixture.rt, 1);
+        let end = rune::DragOutcome::Cancelled;
+        t.fixture.rt.finish_drag_out(start.path, end);
+        frames(&mut t.fixture.rt, 2);
+        assert!(!right(&t.fixture.rt).dragging, "by {dx}, {dy}");
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_native_drag_dropped_inside_moves_or_copies_like_an_internal_one() {
@@ -1396,9 +1289,9 @@ fn a_native_drag_dropped_inside_moves_or_copies_like_an_internal_one() {
     frames(rt, 2);
     assert!(rt.find("native-drag-chip").is_none());
     let copied = t.local.path().join("report.txt");
-    wait(rt, |_| copied.exists());
+    settle(rt, |_| copied.exists());
     assert_eq!(fs::read_to_string(&copied).unwrap(), "report");
-    wait(rt, |app| files_of(app).remote.location.is_none());
+    settle(rt, |app| files_of(app).remote.location.is_none());
 
     // Out of the window and back, onto a folder of its own pane: a move of
     // the remote file, and the staged copy is not uploaded.
@@ -1422,7 +1315,7 @@ fn a_native_drag_dropped_inside_moves_or_copies_like_an_internal_one() {
     let moved = t.remote.path().join("sub/report.txt");
     let source = t.remote.path().join("report.txt");
     // Without an exclusive rename the move links, then unlinks.
-    wait(rt, |_| moved.exists() && !source.exists());
+    settle(rt, |_| moved.exists() && !source.exists());
     assert_eq!(names(t.remote.path()), ["sub"]);
     assert_eq!(names(&t.remote.path().join("sub")), ["report.txt"]);
 }

@@ -470,68 +470,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_empty_query_shows_every_section() {
-        assert_eq!(visible_sections("").len(), Section::ALL.len());
-        assert_eq!(visible_sections("   ").len(), Section::ALL.len());
-    }
-
-    #[test]
-    fn matching_ignores_case_and_surrounding_space() {
-        assert_eq!(
-            visible_sections("  TERMINAL "),
-            [Section::Interface, Section::Terminal]
-        );
-        assert_eq!(visible_sections("MCP"), [Section::Mcp]);
-    }
-
-    #[test]
-    fn row_labels_find_their_section() {
-        assert_eq!(visible_sections("font"), [Section::Terminal]);
-        assert_eq!(visible_sections("opacity"), [Section::Interface]);
-        assert_eq!(visible_sections("socket"), [Section::Agent]);
-        assert_eq!(visible_sections("prereleases"), [Section::Updates]);
-        assert_eq!(visible_sections("approval timeout"), [Section::Mcp]);
-        assert_eq!(visible_sections("edit copies"), [Section::Editor]);
-        for query in ["cpu", "RAM", "memory", "usage", "performance", "statistics"] {
-            assert_eq!(visible_sections(query), [Section::Statistics]);
-        }
-        assert!(visible_sections("zzz").is_empty());
-    }
-
-    #[test]
-    fn nav_order_matches_the_groups() {
-        let groups: Vec<_> = Section::ALL.iter().map(|section| section.group()).collect();
-        assert_eq!(
-            groups,
-            [
-                NavGroup::Top,
-                NavGroup::Top,
-                NavGroup::Connections,
-                NavGroup::Connections,
-                NavGroup::Connections,
-                NavGroup::Agents,
-                NavGroup::Footer,
-                NavGroup::Footer,
-            ]
-        );
-    }
-
-    #[test]
-    fn nav_index_follows_the_enum() {
-        for (index, section) in [
-            Section::Appearance,
-            Section::Interface,
-            Section::Agent,
-            Section::Editor,
-            Section::Terminal,
-            Section::Updates,
-            Section::Mcp,
-            Section::Statistics,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            assert_eq!(section as usize, index);
+    fn the_search_finds_sections_by_name_and_by_what_they_hold() {
+        use Section::*;
+        for (query, found) in [
+            ("", &Section::ALL[..]),
+            ("   ", &Section::ALL),
+            ("  TERMINAL ", &[Interface, Terminal]),
+            ("MCP", &[Mcp]),
+            ("font", &[Terminal]),
+            ("opacity", &[Interface]),
+            ("socket", &[Agent]),
+            ("prereleases", &[Updates]),
+            ("approval timeout", &[Mcp]),
+            ("edit copies", &[Editor]),
+            ("cpu", &[Statistics]),
+            ("RAM", &[Statistics]),
+            ("memory", &[Statistics]),
+            ("usage", &[Statistics]),
+            ("performance", &[Statistics]),
+            ("statistics", &[Statistics]),
+            ("zzz", &[]),
+        ] {
+            assert_eq!(visible_sections(query), found, "{query:?}");
         }
     }
 

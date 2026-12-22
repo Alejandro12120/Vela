@@ -12,10 +12,9 @@ use crate::{
     components::session_switch::SessionView,
     dialogs, form,
     mcp::tests::private_dir,
-    security::Security,
     sidebar::select_key,
-    test_support::SftpServer,
-    tests::{frames, runtime_sized, server},
+    test_support::{SftpServer, connected},
+    tests::{frames, press, runtime_sized, server},
     workspace::{Connection, Event},
 };
 
@@ -91,17 +90,15 @@ impl Pages {
                     status: crate::workspace::exit_status_one(),
                     stderr: "Permission denied".into(),
                 }),
-                view => Connection::Connected {
-                    security: Security::of(&session),
-                    view: if view == "files" {
+                view => {
+                    let view = if view == "files" {
                         SessionView::Files
                     } else {
                         SessionView::Terminal
-                    },
-                    terminals: Default::default(),
-                    files: ws.new_files(id, id, session.clone(), "/".into()),
-                    session,
-                },
+                    };
+                    let files = ws.new_files(id, id, session.clone(), "/".into());
+                    connected(&session, view, files)
+                }
             };
             ws.connections.insert(id.into(), connection);
         });
@@ -256,11 +253,7 @@ fn parts_of_the_details_page_come_and_go_at_once() {
 }
 
 fn type_text(rt: &mut Runtime<App>, text: &str) {
-    rt.key(rune::KeyEvent {
-        key: rune::Key::Text(text.into()),
-        mods: rune::Mods::NONE,
-    });
-    frames(rt, 2);
+    press(rt, rune::Key::Text(text.into()), rune::Mods::NONE);
 }
 
 fn prompt(rt: &mut Runtime<App>, kind: askpass::Kind) {

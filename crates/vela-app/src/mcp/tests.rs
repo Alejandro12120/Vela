@@ -16,7 +16,7 @@ use crate::{
     App,
     settings::nav::{self, Section},
     sidebar,
-    tests::{frames, rect, runtime, server, settle},
+    tests::{click_at, focus, frames, rect, runtime, server, settle},
 };
 
 /// A window that has read mcp.toml.
@@ -47,8 +47,6 @@ pub(crate) fn private_dir() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
 }
 
-/// Where the element was laid out: left, top, width and height.
-#[track_caller]
 fn press_with(rt: &mut Runtime<App>, key: Key, mods: Mods) {
     let event = KeyEvent { key, mods };
     rt.key(event.clone());
@@ -73,6 +71,17 @@ fn open_sheet(rt: &mut Runtime<App>) {
     rt.update(|s, tx| s.ws.open_mcp_server("fixture".into(), tx));
     settle(rt, |app| !app.ws.mcp.loading);
     frames(rt, 30);
+}
+
+/// The MCP page of Settings, once it has read everything.
+fn page(dir: &Path) -> Runtime<App> {
+    let mut rt = settled(dir, vec![server("fixture", "Fixture", false)]);
+    press(&mut rt, Key::Command(','));
+    frames(&mut rt, 40);
+    rt.click(&nav::item_key(Section::Mcp));
+    frames(&mut rt, 40);
+    settle(&mut rt, |app| !app.ws.mcp.scanning && !app.ws.mcp.loading);
+    rt
 }
 
 fn saved(rt: &mut Runtime<App>) {
@@ -197,10 +206,7 @@ fn the_sheet_menus_float_and_give_the_focus_back() {
 
     press(&mut rt, Key::Enter);
     assert_eq!(rt.state.ws.mcp.select, Some(Select::ServerProfile));
-    rt.pointer_move(5., 5.);
-    rt.pointer_down(5., 5.);
-    rt.pointer_up(5., 5.);
-    frames(&mut rt, 2);
+    click_at(&mut rt, (5., 5.));
     assert_eq!(rt.state.ws.mcp.select, None);
     assert!(rt.state.ws.mcp.is_open());
     assert_eq!(rt.focused_key().as_deref(), Some(trigger));
@@ -219,8 +225,7 @@ fn the_folder_scope_shows_the_editor_and_advanced_starts_closed() {
     frames(&mut rt, 2);
     assert!(rt.find(Select::Exec.key()).is_some());
     assert!(rt.find(&rule_add_key(Rule::CommandAllow)).is_some());
-    rt.update(|_, tx| tx.focus(permissions::ADVANCED, true));
-    frames(&mut rt, 2);
+    focus(&mut rt, permissions::ADVANCED);
     press(&mut rt, Key::Text(" ".into()));
     assert!(rt.find(Select::Exec.key()).is_none());
     assert!(!rt.state.ws.mcp_has_draft_changes());
@@ -311,12 +316,7 @@ fn the_profile_editor_uses_the_same_rows() {
 #[test]
 fn settings_disclosures_open_on_their_own() {
     let dir = tempfile::tempdir().unwrap();
-    let mut rt = settled(dir.path(), vec![server("fixture", "Fixture", false)]);
-    press(&mut rt, Key::Command(','));
-    frames(&mut rt, 40);
-    rt.click(&nav::item_key(Section::Mcp));
-    frames(&mut rt, 40);
-    settle(&mut rt, |app| !app.ws.mcp.scanning && !app.ws.mcp.loading);
+    let mut rt = page(dir.path());
     let open = |rt: &Runtime<App>| {
         (
             rt.find(settings::SIMULATOR).is_some(),
@@ -344,12 +344,7 @@ fn settings_disclosures_open_on_their_own() {
 #[test]
 fn the_page_saves_what_it_changes() {
     let dir = tempfile::tempdir().unwrap();
-    let mut rt = settled(dir.path(), vec![server("fixture", "Fixture", false)]);
-    press(&mut rt, Key::Command(','));
-    frames(&mut rt, 40);
-    rt.click(&nav::item_key(Section::Mcp));
-    frames(&mut rt, 40);
-    settle(&mut rt, |app| !app.ws.mcp.scanning && !app.ws.mcp.loading);
+    let mut rt = page(dir.path());
     let before = rt.state.ws.mcp.config().unwrap().share_ui_context;
     rt.click(settings::CONTEXT);
     saved(&mut rt);

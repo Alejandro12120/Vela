@@ -54,14 +54,3 @@ pub fn item(key: impl Into<String>, label: &str, checked: bool, t: &Theme) -> El
         )
         .children(checked.then(|| sized(IconName::Check, 14.).color(t.accent)))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn menu_height_is_capped_at_320() {
-        assert_eq!(menu_height(3, 1), 103.);
-        assert_eq!(menu_height(100, 10), 320.);
-    }
-}

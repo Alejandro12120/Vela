@@ -91,12 +91,43 @@ pub(crate) fn settle(rt: &mut Runtime<App>, done: impl Fn(&App) -> bool) {
     frames(rt, 2);
 }
 
-fn key(rt: &mut Runtime<App>, key: Key) {
-    rt.key(KeyEvent {
-        key,
-        mods: Mods::NONE,
-    });
+pub(crate) fn press(rt: &mut Runtime<App>, key: Key, mods: Mods) {
+    rt.key(KeyEvent { key, mods });
     frames(rt, 2);
+}
+
+/// The modifier of the workspace's shortcuts: Cmd on macOS, Ctrl elsewhere.
+pub(crate) fn secondary() -> Mods {
+    Mods {
+        ctrl: !cfg!(target_os = "macos"),
+        cmd: true,
+        ..Mods::NONE
+    }
+}
+
+pub(crate) fn focus(rt: &mut Runtime<App>, key: &str) {
+    let key = key.to_owned();
+    rt.update(move |_, tx| tx.focus(key, true));
+    frames(rt, 2);
+}
+
+pub(crate) fn click_at(rt: &mut Runtime<App>, (x, y): (f32, f32)) {
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    frames(rt, 2);
+}
+
+fn key(rt: &mut Runtime<App>, key: Key) {
+    press(rt, key, Mods::NONE);
+}
+
+/// Opens a server's menu as the mouse does.
+fn right_click(rt: &mut Runtime<App>, id: &str) {
+    let (x, y) = rt.find(&sidebar::select_key(id)).unwrap();
+    rt.window_secondary_down(x, y);
+    rt.window_secondary_up(x, y);
+    frames(rt, 3);
 }
 
 fn type_text(rt: &mut Runtime<App>, text: &str) {
@@ -199,10 +230,7 @@ fn the_pin_button_pins_and_saves() {
 fn right_click_opens_the_row_menu_and_escape_closes_it() {
     let dir = tempfile::tempdir().unwrap();
     let mut rt = three(dir.path());
-    let (x, y) = rt.find(&sidebar::select_key("c")).unwrap();
-    rt.window_secondary_down(x, y);
-    rt.window_secondary_up(x, y);
-    frames(&mut rt, 3);
+    right_click(&mut rt, "c");
     assert_eq!(
         rt.state.ws.row_menu.as_ref().map(|menu| menu.id.as_str()),
         Some("c")
@@ -220,10 +248,7 @@ fn right_click_opens_the_row_menu_and_escape_closes_it() {
 fn the_row_menu_opens_delete_and_removes_the_server() {
     let dir = tempfile::tempdir().unwrap();
     let mut rt = three(dir.path());
-    let (x, y) = rt.find(&sidebar::select_key("b")).unwrap();
-    rt.window_secondary_down(x, y);
-    rt.window_secondary_up(x, y);
-    frames(&mut rt, 3);
+    right_click(&mut rt, "b");
     rt.click_by_role("menuitem", "Delete…");
     frames(&mut rt, 2);
     assert!(matches!(rt.state.ws.dialog, Some(Dialog::Delete(ref id)) if id == "b"));
@@ -268,27 +293,22 @@ fn drag_rows(rt: &mut Runtime<App>, id: &str, rows: f32) -> (f32, f32) {
 }
 
 #[test]
-fn a_card_dragged_by_one_and_six_tenths_rows_targets_two_slots_further() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut rt = runtime(
-        dir.path(),
-        vec![
-            server("a", "Alpha", false),
-            server("b", "Bravo", false),
-            server("c", "Charlie", false),
-            server("d", "Delta", false),
-        ],
-    );
-    let (x, y) = drag_rows(&mut rt, "a", 1.6);
-    let reorder = rt.state.ws.reorder.as_ref().expect("dragging");
-    assert_eq!(reorder.target.index, 2);
-    rt.pointer_up(x, y);
-    settle(&mut rt, |app| !app.ws.saving && app.ws.reorder.is_none());
-    assert_eq!(ids(&rt.state.ws.servers), ["b", "c", "a", "d"]);
-    assert_eq!(
-        ids(&config::load(dir.path()).unwrap()),
-        ["b", "c", "a", "d"]
-    );
+fn a_dropped_card_takes_the_slot_under_its_centre_and_saves() {
+    for (id, rows, slot, order) in [
+        ("a", 1.6, 2, ["b", "c", "a", "d"]),
+        ("b", 0.3, 1, ["a", "b", "c", "d"]),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let servers = ["a", "b", "c", "d"].map(|id| server(id, id, false));
+        let mut rt = runtime(dir.path(), servers.to_vec());
+        let (x, y) = drag_rows(&mut rt, id, rows);
+        let reorder = rt.state.ws.reorder.as_ref().expect("dragging");
+        assert_eq!(reorder.target.index, slot, "{id} by {rows} rows");
+        rt.pointer_up(x, y);
+        settle(&mut rt, |app| !app.ws.saving && app.ws.reorder.is_none());
+        assert_eq!(ids(&rt.state.ws.servers), order, "{id} by {rows} rows");
+        assert_eq!(ids(&config::load(dir.path()).unwrap()), order);
+    }
 }
 
 /// How far a server's row is drawn from the top of the list.
@@ -599,10 +619,7 @@ fn editing_keeps_the_place_and_pin_and_duplicating_appends_a_copy() {
     let mut servers = vec![server("a", "Alpha", true), server("b", "Bravo", false)];
     servers[0].icon = Some("router".into());
     let mut rt = runtime(dir.path(), servers);
-    let (x, y) = rt.find(&sidebar::select_key("a")).unwrap();
-    rt.window_secondary_down(x, y);
-    rt.window_secondary_up(x, y);
-    frames(&mut rt, 3);
+    right_click(&mut rt, "a");
     rt.click_by_role("menuitem", "Duplicate…");
     frames(&mut rt, 3);
     let Some(Dialog::Form(form)) = &rt.state.ws.dialog else {
@@ -630,9 +647,7 @@ fn an_open_row_menu_keeps_its_items_while_mcp_loads() {
     let mut rt = three(dir.path());
     let snapshot = rt.state.ws.mcp.snapshot.take().unwrap();
     assert!(!snapshot.config.enabled);
-    let (x, y) = rt.find(&sidebar::select_key("a")).unwrap();
-    rt.window_secondary_down(x, y);
-    rt.window_secondary_up(x, y);
+    right_click(&mut rt, "a");
     frames(&mut rt, 30);
     let [x, y, w, h] = rt.find_by_role("menuitem", "Duplicate…").unwrap().rect;
     rt.pointer_down(x + w / 2., y + h / 2.);
@@ -784,24 +799,6 @@ fn an_empty_list_offers_add_server() {
     assert!(matches!(rt.state.ws.dialog, Some(Dialog::Form(_))));
 }
 
-fn command(rt: &mut Runtime<App>, letter: char) {
-    rt.key(KeyEvent {
-        key: Key::Command(letter),
-        mods: if cfg!(target_os = "macos") {
-            Mods {
-                cmd: true,
-                ..Mods::NONE
-            }
-        } else {
-            Mods {
-                ctrl: true,
-                cmd: true,
-                ..Mods::NONE
-            }
-        },
-    });
-}
-
 /// Frames until the cleanup thread has answered.
 fn settle_quit(rt: &mut Runtime<App>) {
     let start = Instant::now();
@@ -840,8 +837,7 @@ fn ctrl_q_quits_even_from_a_field_in_a_dialog() {
     rt.click("sidebar/add");
     frames(&mut rt, 3);
     assert!(matches!(rt.state.ws.dialog, Some(Dialog::Form(_))));
-    command(&mut rt, 'q');
-    frames(&mut rt, 1);
+    press(&mut rt, Key::Command('q'), secondary());
     assert_eq!(rt.shell_request, Some(rune::Shell::Quit));
 }
 
@@ -851,8 +847,7 @@ fn ctrl_q_quits_even_from_a_field_in_a_dialog() {
 fn command_w_outside_a_terminal_keeps_the_window() {
     let dir = tempfile::tempdir().unwrap();
     let mut rt = three(dir.path());
-    command(&mut rt, 'w');
-    frames(&mut rt, 2);
+    press(&mut rt, Key::Command('w'), secondary());
     assert!(rt.shell_request.is_none() && !rt.state.ws.quitting);
 }
 
@@ -957,10 +952,8 @@ fn scrolling_the_server_list_dismisses_its_row_menu() {
         .map(|n| server(&format!("s{n}"), &format!("Server {n}"), false))
         .collect();
     let mut rt = runtime(dir.path(), servers);
+    right_click(&mut rt, "s1");
     let (x, y) = rt.find(&sidebar::select_key("s1")).unwrap();
-    rt.window_secondary_down(x, y);
-    rt.window_secondary_up(x, y);
-    frames(&mut rt, 3);
     assert!(rt.state.ws.row_menu.is_some());
     rt.wheel(x, y, -60.);
     frames(&mut rt, 3);
@@ -1011,17 +1004,6 @@ fn cancelling_a_connection_clears_its_attempts_and_prompt() {
     let ws = &rt.state.ws;
     assert!(ws.connections.is_empty() && ws.password_attempts.is_empty());
     assert!(ws.prompts.is_empty() && ws.dialog.is_none());
-}
-
-#[test]
-fn a_card_dropped_on_its_own_slot_changes_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut rt = three(dir.path());
-    let (x, y) = drag_rows(&mut rt, "b", 0.3);
-    assert_eq!(rt.state.ws.reorder.as_ref().unwrap().target.index, 1);
-    rt.pointer_up(x, y);
-    settle(&mut rt, |app| !app.ws.saving && app.ws.reorder.is_none());
-    assert_eq!(ids(&rt.state.ws.servers), ["a", "b", "c"]);
 }
 
 #[test]

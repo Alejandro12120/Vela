@@ -7,10 +7,8 @@ use crate::{
     App,
     components::session_switch::SessionView,
     mcp::{HEADER as MCP, live::AGENTS, tests::private_dir},
-    security::Security,
-    test_support::SftpServer,
+    test_support::{SftpServer, connected},
     tests::{frames, runtime_sized, server, settle},
-    workspace::Connection,
 };
 
 struct Header {
@@ -45,16 +43,8 @@ profile_id = "readonly"
         let session = sftp.session.clone();
         rt.update(move |s: &mut App, _| {
             let files = s.ws.new_files(id, id, session.clone(), "/".into());
-            s.ws.connections.insert(
-                id.into(),
-                Connection::Connected {
-                    security: Security::of(&session),
-                    session,
-                    view: SessionView::Files,
-                    terminals: Default::default(),
-                    files,
-                },
-            );
+            let connection = connected(&session, SessionView::Files, files);
+            s.ws.connections.insert(id.into(), connection);
         });
     }
     frames(&mut rt, 60);

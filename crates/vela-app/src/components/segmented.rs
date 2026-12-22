@@ -107,18 +107,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn arrows_wrap_and_other_keys_do_not_move() {
-        assert_eq!(step_segment(&Key::Right, 0, &[true, true]), Some(1));
-        assert_eq!(step_segment(&Key::Left, 1, &[true, true]), Some(0));
-        assert_eq!(step_segment(&Key::Down, 1, &[true, true, true]), Some(2));
-        assert_eq!(step_segment(&Key::Up, 0, &[true, true, true]), Some(2));
-        assert_eq!(step_segment(&Key::Enter, 0, &[true, true]), None);
-        assert_eq!(step_segment(&Key::Right, 0, &[]), None);
-    }
-
-    #[test]
-    fn arrows_skip_disabled_segments() {
-        assert_eq!(step_segment(&Key::Right, 0, &[true, false]), None);
-        assert_eq!(step_segment(&Key::Right, 0, &[true, false, true]), Some(2));
+    fn arrows_wrap_and_skip_disabled_segments() {
+        for (name, key, from, enabled, to) in [
+            ("right", Key::Right, 0, &[true, true][..], Some(1)),
+            ("left", Key::Left, 1, &[true, true], Some(0)),
+            ("down", Key::Down, 1, &[true, true, true], Some(2)),
+            ("up wraps", Key::Up, 0, &[true, true, true], Some(2)),
+            ("another key", Key::Enter, 0, &[true, true], None),
+            ("no segments", Key::Right, 0, &[], None),
+            ("only one enabled", Key::Right, 0, &[true, false], None),
+            ("one disabled", Key::Right, 0, &[true, false, true], Some(2)),
+        ] {
+            assert_eq!(step_segment(&key, from, enabled), to, "{name}");
+        }
     }
 }

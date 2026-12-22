@@ -1283,6 +1283,25 @@ mod tests {
             }
         );
 
+        // Blank fields are left out; the list shows the host for the name.
+        let blank = validate(
+            ["  ", "host", "22", "ana", "   ", ""],
+            true,
+            &Identity::Agent(key("Server")),
+        )
+        .unwrap()
+        .server;
+        assert_eq!(blank.name, "", "a blank name");
+        assert_eq!(blank.display_name(), "host");
+        assert_eq!(
+            blank.auth,
+            Auth::Agent {
+                identity_pub: PathBuf::new(),
+                agent_socket: None,
+            },
+            "a blank socket"
+        );
+
         let stored = validate(
             ["Casa", "host", "22", "ana", "", ""],
             true,
@@ -1315,31 +1334,6 @@ mod tests {
                 "SHA256:Nv9k5CyzST5gm9sN9kt+A2d/j0Nw8kvUzIVrJ8cyTC0"
             ),
             "ed25519 · …yTC0"
-        );
-    }
-
-    #[test]
-    fn an_empty_name_is_saved_as_an_empty_string() {
-        let submission =
-            validate(["  ", "host", "22", "ana", "", ""], false, &Identity::None).unwrap();
-        assert_eq!(submission.server.name, "");
-        assert_eq!(submission.server.display_name(), "host");
-    }
-
-    #[test]
-    fn a_blank_agent_socket_is_saved_as_none() {
-        let submission = validate(
-            ["", "host", "22", "ana", "   ", ""],
-            true,
-            &Identity::Agent(key("Server")),
-        )
-        .unwrap();
-        assert_eq!(
-            submission.server.auth,
-            Auth::Agent {
-                identity_pub: PathBuf::new(),
-                agent_socket: None,
-            }
         );
     }
 

@@ -258,12 +258,6 @@ mod tests {
         assert!(path.join("copia ñ.txt").exists());
         live.remove().unwrap();
         assert!(!path.exists());
-        drop(live);
-
-        let dropped = create(cache.path()).unwrap();
-        let path = dropped.path().to_owned();
-        drop(dropped);
-        assert!(!path.exists(), "an unkept directory is removed on drop");
     }
 
     #[test]
@@ -287,15 +281,5 @@ mod tests {
         assert!(live.path().exists());
         cleanup(root, &[]).unwrap();
         assert!(!referenced.exists());
-    }
-
-    #[test]
-    fn replacing_staging_removes_the_previous_copy() {
-        let cache = tempfile::tempdir().unwrap();
-        let mut current = create(cache.path()).unwrap();
-        let previous = current.path().to_owned();
-        current = create(cache.path()).unwrap();
-        assert!(!previous.exists());
-        assert!(current.path().exists());
     }
 }

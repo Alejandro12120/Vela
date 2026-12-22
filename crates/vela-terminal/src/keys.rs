@@ -291,31 +291,17 @@ mod test {
 
     #[test]
     fn test_ctrl_codes() {
-        let letters_lower = 'a'..='z';
-        let letters_upper = 'A'..='Z';
         let mode = Modes::APP_CURSOR;
-
-        for (lower, upper) in letters_lower.zip(letters_upper) {
-            assert_eq!(
-                to_esc_str(
-                    &Keystroke::parse_with_os(
-                        &format!("ctrl-shift-{}", lower),
-                        OperatingSystem::Mac
-                    )
-                    .unwrap(),
-                    mode,
-                    false
-                ),
-                to_esc_str(
-                    &Keystroke::parse_with_os(&format!("ctrl-{}", upper), OperatingSystem::Mac)
-                        .unwrap(),
-                    mode,
-                    false
-                ),
-                "On letter: {}/{}",
-                lower,
-                upper
-            )
+        for (letter, code) in ('a'..='z').zip('\x01'..='\x1a') {
+            for stroke in [
+                format!("ctrl-{letter}"),
+                format!("ctrl-shift-{letter}"),
+                format!("ctrl-{}", letter.to_ascii_uppercase()),
+            ] {
+                let keystroke = Keystroke::parse_with_os(&stroke, OperatingSystem::Mac).unwrap();
+                let sent = to_esc_str(&keystroke, mode, false);
+                assert_eq!(sent.as_deref(), Some(&*code.to_string()), "{stroke}");
+            }
         }
     }
 

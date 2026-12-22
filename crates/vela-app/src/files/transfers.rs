@@ -1008,36 +1008,31 @@ pub fn dialog(queue: &Transfers, server: &str, t: &Theme) -> Option<El> {
             ("Skip", Choice::Skip),
             ("Rename", Choice::Rename),
         ];
-        let footer = col()
-            .gap(8.)
+        // Cancel stands apart from the three answers, first as in every dialog.
+        let footer = modal::footer()
             .child_exit(Transition::none())
-            .child(
-                row().flex_wrap().justify_end().gap(8.).children(
-                    choices
-                        .into_iter()
-                        .filter(|(_, choice)| {
-                            *choice != Choice::Overwrite || pending.allow_overwrite
-                        })
-                        .map(|(label, choice)| {
-                            let server = server.to_owned();
-                            dialog_button(label, label, t).on_press(move |s: &mut App| {
-                                if let Some(files) = files_mut(s, &server) {
-                                    files.transfers.answer(choice);
-                                }
-                            })
-                        }),
-                ),
-            )
-            .child(row().justify_end().child(
-                dialog_button("cancel-transfer", "Cancel Job", t).on_press({
-                    let server = server.to_owned();
-                    move |s: &mut App| {
-                        if let Some(files) = files_mut(s, &server) {
-                            files.transfers.answer(Choice::Cancel);
-                        }
+            .child(dialog_button("cancel-transfer", "Cancel Job", t).on_press({
+                let server = server.to_owned();
+                move |s: &mut App| {
+                    if let Some(files) = files_mut(s, &server) {
+                        files.transfers.answer(Choice::Cancel);
                     }
-                }),
-            ));
+                }
+            }))
+            .child(el().grow(1.))
+            .children(
+                choices
+                    .into_iter()
+                    .filter(|(_, choice)| *choice != Choice::Overwrite || pending.allow_overwrite)
+                    .map(|(label, choice)| {
+                        let server = server.to_owned();
+                        dialog_button(label, label, t).on_press(move |s: &mut App| {
+                            if let Some(files) = files_mut(s, &server) {
+                                files.transfers.answer(choice);
+                            }
+                        })
+                    }),
+            );
         let title = format!(
             "“{}” already exists at the destination",
             short_name(&conflict.existing.name)

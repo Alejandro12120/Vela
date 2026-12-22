@@ -383,7 +383,7 @@ fn the_live_preview_ignores_the_scheme_and_escape_restores_it() {
     let active = background(&rt);
     rt.click(pages::CREATE_THEME);
     rest(&mut rt);
-    rt.click(theme_editor::variant_key(Variant::Dark));
+    rt.click(&format!("{}/1", theme_editor::VARIANTS));
     frames(&mut rt, 2);
     assert_ne!(background(&rt), active);
     press(&mut rt, Key::Escape);

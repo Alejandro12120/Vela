@@ -19,7 +19,8 @@ use super::{
 use crate::{
     App,
     components::{
-        button::{Variant as Button, button, icon_button, icon_text_button, small_button},
+        button::{Variant as Button, button, ghost_icon_button, icon_text_button, small_button},
+        segmented::segmented,
         switch::switch,
         text_input::{self, Edits as _},
     },
@@ -31,6 +32,7 @@ use crate::{
 pub const EDITOR: &str = "settings/editor";
 pub const CLOSE: &str = "settings/editor/close";
 pub const NAME: &str = "settings/editor/name";
+pub const VARIANTS: &str = "settings/editor/variants";
 pub const FILTER: &str = "settings/editor/filter";
 pub const ADVANCED: &str = "settings/editor/advanced";
 pub const SCROLL: &str = "settings/editor/scroll";
@@ -51,13 +53,6 @@ pub fn swatch_key(token: Token) -> String {
 
 pub fn hex_key(token: Token) -> String {
     format!("{EDITOR}/{}/hex", token.key())
-}
-
-pub fn variant_key(variant: Variant) -> &'static str {
-    match variant {
-        Variant::Light => "settings/editor/light",
-        Variant::Dark => "settings/editor/dark",
-    }
 }
 
 pub struct ThemeEditor {
@@ -482,10 +477,8 @@ pub fn view(ws: &Workspace, panel_width: f32, t: &Theme) -> Option<El> {
                 ),
         )
         .child(
-            icon_button(CLOSE, "Close", IconName::Close, Button::Secondary, t)
+            ghost_icon_button(CLOSE, "Close", IconName::Close, t)
                 .help("Close")
-                .size(26., 26.)
-                .px(0.)
                 .on_press(|s: &mut App, tx: &mut Tx| {
                     s.ws.close_theme_editor(tx);
                 }),
@@ -608,23 +601,20 @@ fn body(ws: &Workspace, editor: &ThemeEditor, t: &Theme) -> El {
             .as_mut()
             .map(|editor| &mut editor.name)
     });
-    let variants =
-        row()
-            .gap(4.)
-            .children([(Variant::Light, "Light"), (Variant::Dark, "Dark")].map(
-                |(variant, label)| {
-                    let selected = editor.variant == variant;
-                    let style = if selected {
-                        Button::Selected
-                    } else {
-                        Button::Secondary
-                    };
-                    button(variant_key(variant), label, style, t)
-                        .h(24.)
-                        .checked(selected)
-                        .on_press(move |s: &mut App, _: &mut Tx| s.ws.set_editor_variant(variant))
-                },
-            ));
+    let variants = segmented(
+        VARIANTS,
+        "Appearance",
+        &[("Light", None), ("Dark", None)],
+        Some(usize::from(editor.variant == Variant::Dark)),
+        t,
+        |s: &mut App, index, _: &mut Tx| {
+            s.ws.set_editor_variant(if index == 0 {
+                Variant::Light
+            } else {
+                Variant::Dark
+            });
+        },
+    );
     let filter = focused_field(
         text_input::compact(text_input::field(
             FILTER,
@@ -637,9 +627,8 @@ fn body(ws: &Workspace, editor: &ThemeEditor, t: &Theme) -> El {
         )),
         FILTER,
     )
-    .grow(1.)
-    .shrink()
-    .min_w(0.)
+    .w_full()
+    .pl(26.)
     .edits(|s: &mut App| {
         s.ws.settings_page
             .editor
@@ -653,14 +642,11 @@ fn body(ws: &Workspace, editor: &ThemeEditor, t: &Theme) -> El {
         .justify_between()
         .gap(8.)
         .child(
-            row()
-                .grow(1.)
-                .shrink()
-                .min_w(0.)
-                .items_center()
-                .gap(8.)
-                .child(sized(IconName::Search, 14.).color(t.secondary_text))
-                .child(filter),
+            el().grow(1.).shrink().min_w(0.).child(filter).child(
+                el().absolute(8., 5.)
+                    .inert()
+                    .child(sized(IconName::Search, 13.).color(t.secondary_text)),
+            ),
         )
         .child(
             row()
@@ -827,7 +813,7 @@ fn color_row(
             if own.is_none() {
                 t.secondary_text
             } else {
-                t.border
+                t.control_border
             },
         )
         .focus_border(t.accent)

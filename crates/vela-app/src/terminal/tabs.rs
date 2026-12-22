@@ -207,6 +207,9 @@ impl Workspace {
             && *view == SessionView::Terminal
             && let Some(active) = terminals.active
         {
+            if terminals.tabs.len() > 1 {
+                tx.scroll_into_view_in(STRIP_KEY, tab_key(active));
+            }
             tx.focus(format!("terminal/{active}"), false);
         }
     }
@@ -236,7 +239,6 @@ impl Workspace {
             return;
         };
         self.start_terminal(&server, id, Self::start_command(&session, &directory));
-        tx.scroll_into_view_in(STRIP_KEY, tab_key(id));
         self.focus_terminal(tx);
     }
 
@@ -315,9 +317,6 @@ impl Workspace {
         }
         let ids: Vec<u64> = terminals.tabs.iter().map(|tab| tab.id).collect();
         cycle_tab(&ids, &mut terminals.active, next);
-        if let Some(active) = terminals.active {
-            tx.scroll_into_view_in(STRIP_KEY, tab_key(active));
-        }
         self.focus_terminal(tx);
     }
 
@@ -693,7 +692,9 @@ pub fn strip(server: &str, terminals: &Terminals, t: &Theme) -> Option<El> {
         .h(STRIP_HEIGHT)
         .min_w(0.)
         .items_center()
-        .scroll_x();
+        .scroll_x()
+        // Tabs past an edge show as a fade over it.
+        .scroll_fade(rune::ScrollFade::strength(24.));
     for tab in &terminals.tabs {
         let active = terminals.active == Some(tab.id);
         let (background, foreground) = tab.strip_colors();

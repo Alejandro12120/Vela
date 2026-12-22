@@ -51,6 +51,7 @@ pub(crate) fn runtime_sized(dir: &Path, servers: Vec<Server>, width: f32) -> Run
             scale: 1.,
         },
     );
+    rt.enable_key_warnings();
     rt.frame(0.);
     // The startup load lands the same servers.
     settle(&mut rt, |app| !app.ws.loading);
@@ -65,9 +66,14 @@ pub(crate) fn rect(rt: &Runtime<App>, key: &str) -> [f32; 4] {
         .rect
 }
 
+/// Runs frames. A child that comes or goes before others without a key makes
+/// Rune take these for new ones and leave copies of the old behind.
+#[track_caller]
 pub(crate) fn frames(rt: &mut Runtime<App>, n: usize) {
     for _ in 0..n {
         rt.frame(1. / 60.);
+        let warnings = rt.key_warnings().unwrap_or_default();
+        assert!(warnings.is_empty(), "{warnings:#?}");
     }
 }
 

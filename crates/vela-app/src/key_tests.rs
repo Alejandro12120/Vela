@@ -18,6 +18,7 @@ use crate::{
         theme_tokens::Token,
     },
     tests::{runtime, server, settle},
+    workspace::Dialog,
 };
 
 pub(crate) struct Watch {
@@ -234,13 +235,28 @@ fn the_server_form_brings_and_takes_fields_at_once() {
     let mut rt = runtime(dir.path(), vec![server("a", "Alpha", false)]);
     rt.set_viewport((1100., 1200.), 1.);
     rt.update(|s, tx| s.ws.open_form(None, tx));
-    settle(&mut rt, |app| app.ws.dialog.is_some());
+    settle(&mut rt, |app| {
+        matches!(&app.ws.dialog, Some(Dialog::Form(form))
+            if !matches!(form.keys, form::Keys::Loading(_)))
+    });
     let mut w = Watch::new(rt, "dialog/form");
     let (agent, password) = ("form-auth/0", "form-auth/1");
-    w.click(agent);
+    // The press asks a thread for the keys. A newer request drops its answer,
+    // which could come between two frames that are compared.
+    let press_agent = |w: &mut Watch| {
+        w.rt.click(agent);
+        w.update("after a press on SSH Key", |s| {
+            s.ws.editing().unwrap().begin_listing(999);
+        });
+        w.update("its list of keys", |s| {
+            let form = s.ws.editing().unwrap();
+            form.finish_listing(999, Err(AgentError::Unavailable));
+        });
+    };
+    press_agent(&mut w);
     w.click("form/advanced");
     w.click(password);
-    w.click(agent);
+    press_agent(&mut w);
     w.click("form/advanced");
     // Without a host or a key the form explains what is missing.
     w.click(dialogs::CONFIRM);
@@ -251,7 +267,7 @@ fn the_server_form_brings_and_takes_fields_at_once() {
     w.focus(&host);
     w.press(Key::Text("host.example".into()));
     w.click(dialogs::CONFIRM);
-    w.click(agent);
+    press_agent(&mut w);
 
     let key = AgentKey {
         key_type: "ssh-ed25519".into(),

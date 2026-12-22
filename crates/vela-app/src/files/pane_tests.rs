@@ -1538,37 +1538,52 @@ fn resizing_a_column_never_sorts_by_its_header() {
 
 // Drops.
 
-/// Fails when anything in a pane's list is leaving, or when a row's name is
-/// drawn anywhere but at its own place.
-fn assert_no_ghosts(rt: &Runtime<App>, left_pane: bool, when: &str) {
-    let pane = if left_pane { left(rt) } else { right(rt) };
-    let elements = rt.elements();
+/// Fails when anything in a pane's list is leaving. Returns the top left
+/// corner of the list and what is in it.
+fn assert_none_leaving(
+    rt: &Runtime<App>,
+    pane: &Pane,
+    when: &str,
+) -> ([f32; 2], Vec<rune::ElementInfo>) {
+    let mut elements = rt.elements();
     let list = elements
         .iter()
         .find(|e| e.key.as_deref() == Some(pane.list_key().as_str()))
         .unwrap();
-    let inside = |e: &rune::ElementInfo| e.path.starts_with(&list.path);
+    let (path, [x, y, ..]) = (list.path.clone(), list.rect);
+    elements.retain(|e| e.path.starts_with(&path));
     let ghosts: Vec<_> = elements
         .iter()
-        .filter(|e| inside(e) && e.exiting && e.opacity > 0.)
+        .filter(|e| e.exiting && e.opacity > 0.)
         .map(|e| (e.path.as_str(), e.text.as_deref(), e.rect))
         .collect();
     assert!(ghosts.is_empty(), "{when}: {ghosts:#?}");
+    ([x, y], elements)
+}
+
+/// The same, and every row's name is drawn once, at its own place.
+fn assert_no_ghosts(rt: &Runtime<App>, left_pane: bool, when: &str) {
+    let pane = if left_pane { left(rt) } else { right(rt) };
+    let (list, elements) = assert_none_leaving(rt, pane, when);
     for (index, row) in pane.tree.rows.iter().enumerate() {
+        // "Loading…" has the path of the folder above it.
+        if row.entry().is_none() {
+            continue;
+        }
         let name = row.path().file_name().unwrap().to_str().unwrap();
         let drawn: Vec<_> = elements
             .iter()
-            .filter(|e| inside(e) && e.text.as_deref() == Some(name))
+            .filter(|e| e.text.as_deref() == Some(name))
             .map(|e| e.rect)
             .collect();
         assert_eq!(drawn.len(), 1, "{when}: {name} at {drawn:?}");
-        let top = list.rect[1] + index as f32 * ROW_HEIGHT - pane.scroll_y;
+        let top = list[1] + index as f32 * ROW_HEIGHT - pane.scroll_y;
         let [x, y, ..] = drawn[0];
         assert!(
             y >= top - 0.5 && y < top + ROW_HEIGHT,
             "{when}: {name} at y {y}, row {top}"
         );
-        assert!(x < list.rect[0] + 120., "{when}: {name} at x {x}");
+        assert!(x < list[0] + 120., "{when}: {name} at x {x}");
     }
 }
 
@@ -1601,6 +1616,8 @@ fn a_fast_drag_over_folders_leaves_no_copies() {
     let sweep = |rt: &mut Runtime<App>, when: &str| {
         for (x, y) in [app, below, app, other, file, app, other, below, app, below] {
             rt.pointer_move(x, y);
+            // A slow machine can take longer than it takes a folder to open.
+            rt.state.ws.files_mut("a").unwrap().left_mut().spring = None;
             for _ in 0..3 {
                 rt.frame(1. / 60.);
                 assert_no_ghosts(rt, true, when);
@@ -1625,6 +1642,31 @@ fn a_fast_drag_over_folders_leaves_no_copies() {
     frames(rt, 2);
     assert_no_ghosts(rt, true, "cancelled");
     assert!(dir.path().join("zero.txt").exists());
+}
+
+/// The line that reads "Loading…" goes at once when the folder's items take
+/// its place, also in a frame that something else animates.
+#[test]
+fn an_opened_folder_leaves_no_copy_of_its_loading_line() {
+    let dir = drop_tree();
+    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    let app: Arc<Path> = dir.path().join("app").into();
+    rt.update(move |s: &mut App, tx| {
+        let files = s.ws.files_mut("a").unwrap();
+        files.left_mut().set_expanded(app, true, tx);
+    });
+    let loading = |rt: &Runtime<App>| left(rt).tree.rows.iter().any(|row| row.entry().is_none());
+    assert!(loading(rt));
+    let start = Instant::now();
+    while loading(rt) {
+        assert!(start.elapsed() < Duration::from_secs(5), "timed out");
+        rt.update(|_, tx| tx.animated());
+        rt.frame(1. / 60.);
+        assert_none_leaving(rt, left(rt), "listing");
+    }
 }
 
 /// The same for files dragged in from another app.

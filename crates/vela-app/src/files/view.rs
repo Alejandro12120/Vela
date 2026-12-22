@@ -883,16 +883,20 @@ fn row_view(pane: &Pane, index: usize, style: &RowStyle) -> El {
             RowState::Entry(_) => unreachable!(),
         };
         let inset = if columns.size { 18. } else { 4. };
-        return base.children(decoration).child(
-            text(label)
-                .key("message")
-                .font(type_::META)
-                .color(color)
-                .min_w(0.)
-                .shrink()
-                .pl(offset + inset)
-                .truncate(),
-        );
+        // It goes at once: the folder's items take its place.
+        return base
+            .transition(rune::Transition::none())
+            .children(decoration)
+            .child(
+                text(label)
+                    .key("message")
+                    .font(type_::META)
+                    .color(color)
+                    .min_w(0.)
+                    .shrink()
+                    .pl(offset + inset)
+                    .truncate(),
+            );
     };
     let entry = &child.entry;
     let expanded = row_data.expanded;

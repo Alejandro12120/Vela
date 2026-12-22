@@ -453,6 +453,16 @@ fn reduce_motion_switches_the_view_and_the_header_at_once() {
     };
     let rt = &mut f.rt;
     rt.set_system_reduced_motion(true);
+    // A pane that is still listing changes while the test compares its frames.
+    settle(rt, |app| {
+        let Some(Connection::Connected { files, .. }) = app.ws.connections.get("a") else {
+            return false;
+        };
+        let rows = |pane: &crate::files::pane::Pane| {
+            !pane.tree.rows.is_empty() && pane.tree.rows.iter().all(|row| row.entry().is_some())
+        };
+        rows(&files.local) && rows(&files.remote)
+    });
     frames(rt, 60);
     // The list also keeps a few rows below the window for a while.
     let drawn = |rt: &Runtime<App>| -> Vec<(String, [f32; 4], f32)> {

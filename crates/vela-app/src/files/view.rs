@@ -7,6 +7,7 @@ use rune::{Color, Cursor, El, Phase, Tx, col, el, row, text};
 use vela_core::{
     EntryKind,
     settings::{ColumnWidths, FileSort, SortColumn},
+    text::visible,
 };
 
 use super::{
@@ -300,7 +301,7 @@ fn suggestions(pane: &Pane, t: &Theme) -> Option<El> {
                 .map(|(index, name)| {
                     let mut item = dropdown::item(
                         format!("{}/suggestion/{index}", pane.key()),
-                        name,
+                        &visible(name),
                         false,
                         t,
                     )

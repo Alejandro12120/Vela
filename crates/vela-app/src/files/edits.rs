@@ -17,6 +17,7 @@ use vela_core::{
         self, DirectoryWatch, Edit, Index, IndexWriter, OpenRemote, Schedule, Snapshot, Stamp,
         State, Target, Upload,
     },
+    text::visible,
 };
 
 use crate::{
@@ -162,13 +163,11 @@ fn activity<'a>(ws: &'a mut Workspace, target: &Target) -> &'a mut Activity {
     ws.edits.activity.entry(target.clone()).or_default()
 }
 
+/// The file's name, for display.
 fn name(target: &Target) -> String {
-    target
-        .remote_path
-        .file_name()
-        .unwrap_or(target.remote_path.as_os_str())
-        .to_string_lossy()
-        .into_owned()
+    let path = &target.remote_path;
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    visible(&name.to_string_lossy()).into_owned()
 }
 
 fn remote(target: &Target) -> String {
@@ -898,7 +897,7 @@ pub fn dialog(dialog: &EditDialog, t: &Theme) -> El {
         ),
         EditDialog::Conflict(target, stamp) => (
             "The remote file changed since you opened it".to_owned(),
-            remote(target),
+            visible(&remote(target)).into_owned(),
             stamp.as_ref().map(|_| "Overwrite Remote File"),
             "Later",
         ),
@@ -1052,7 +1051,7 @@ fn edit_row(ws: &Workspace, edit: &Edit, i: usize, t: &Theme) -> El {
         .font(type_::META)
         .on_press(move |s: &mut App, tx: &mut Tx| run(&mut s.ws, target.clone(), tx))
     };
-    let path = remote(target);
+    let path = visible(&remote(target)).into_owned();
     let mut first = row_bar().child(action(
         "edit-open",
         IconName::ExternalLink,

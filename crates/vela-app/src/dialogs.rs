@@ -2,7 +2,7 @@
 //! (password, passphrase, other, unknown host key) and the update confirmation.
 
 use rune::{El, Key, Transition, Tx, col, text, text_input};
-use vela_core::askpass;
+use vela_core::{askpass, text::visible_lines};
 
 use crate::{
     App,
@@ -20,9 +20,10 @@ pub const CONFIRM: &str = "dialog/confirm";
 pub const CANCEL: &str = "dialog/cancel";
 pub const PROMPT_INPUT: &str = "dialog/prompt-input";
 
-/// A wrapped block of monospace text on the selection fill.
+/// A wrapped block of monospace text on the selection fill. It can quote the
+/// server, so everything but its line breaks is made visible.
 pub fn technical_text(value: &str, t: &Theme) -> El {
-    text(value)
+    text(visible_lines(value))
         .font(type_::MONO_META)
         .color(t.text)
         .wrap()
@@ -164,7 +165,7 @@ pub fn view(ws: &Workspace, t: &Theme) -> Option<El> {
                         .gap(8.)
                         .child_exit(Transition::none())
                         .child(
-                        text(label.to_owned())
+                        text(visible_lines(label))
                             .font(type_::BODY)
                             .color(t.text)
                             .wrap(),

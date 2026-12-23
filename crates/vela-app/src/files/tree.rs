@@ -11,6 +11,7 @@ use vela_core::{
     Entry,
     path::join_remote,
     settings::{FileSort, SortColumn},
+    text::visible,
 };
 
 use super::metadata::Modified;
@@ -577,7 +578,7 @@ fn prepare_for(path: &Path, entries: Vec<Entry>, remote: bool) -> Vec<Child> {
                 Some(entry.name.to_string_lossy().to_lowercase())
             },
             path: Arc::from(scratch.as_path()),
-            display_name: SharedString::from(entry.name.to_string_lossy()),
+            display_name: SharedString::from(visible(&entry.name.to_string_lossy())),
             size_text: super::metadata::size_shared(&entry),
             permissions_text: super::metadata::permissions_shared(&entry),
             owner_text: if remote {

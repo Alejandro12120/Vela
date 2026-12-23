@@ -30,6 +30,7 @@ pub mod settings;
 mod sftp;
 #[cfg(feature = "desktop")]
 mod ssh;
+pub mod text;
 
 pub use error::Error;
 pub use kex::KexInfo;

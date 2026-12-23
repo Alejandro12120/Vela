@@ -6,6 +6,7 @@ use std::{
 
 use vela_core::{
     Entry, Error, local,
+    text::visible,
     transfer::{Choice, Conflict, numbered_name},
 };
 
@@ -114,7 +115,7 @@ pub async fn run(
             Err(Error::Cancelled) => break,
             Err(error) => result
                 .errors
-                .push(format!("{} · {error}", source.path_text(path))),
+                .push(visible(&format!("{} · {error}", source.path_text(path))).into_owned()),
         }
     }
     result

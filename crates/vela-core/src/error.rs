@@ -2,6 +2,8 @@ use std::{io, process::ExitStatus};
 
 use openssh_sftp_client::error::SftpErrorKind;
 
+use crate::text::visible;
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("SSH authentication failed ({status})\n{stderr}")]
@@ -68,7 +70,7 @@ impl From<openssh_sftp_client::Error> for Error {
             SftpError::UnsupportedExtension(_) | SftpError::UnsupportedSftpProtocol { .. } => {
                 Self::Io(io::ErrorKind::Unsupported.into())
             }
-            _ => Self::Sftp(error.to_string()),
+            _ => Self::Sftp(visible(&error.to_string()).into_owned()),
         }
     }
 }
@@ -78,7 +80,7 @@ impl From<openssh_sftp_client::Error> for Error {
 fn server_message(message: &str) -> String {
     match message.trim() {
         "" | "Failure" => "The server reported a failure without a reason".into(),
-        message => message.into(),
+        message => visible(message).into_owned(),
     }
 }
 
@@ -112,6 +114,20 @@ mod tests {
             (SftpErrorKind::Unknown, None),
         ] {
             assert_eq!(status_kind(status), kind);
+        }
+    }
+
+    #[test]
+    fn a_servers_message_shows_its_hidden_characters() {
+        for (message, shown) in [
+            (
+                " Failure\n",
+                "The server reported a failure without a reason",
+            ),
+            ("No space left on device", "No space left on device"),
+            ("Quota\n\u{202e}exceeded", r"Quota\u{a}\u{202e}exceeded"),
+        ] {
+            assert_eq!(server_message(message), shown);
         }
     }
 }

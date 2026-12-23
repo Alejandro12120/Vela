@@ -1652,3 +1652,33 @@ fn a_fast_drag_from_outside_leaves_no_copies() {
     frames(rt, 2);
     assert_no_ghosts(rt, false, "left");
 }
+
+/// The row and the question name the file with its hidden characters written
+/// out, and what goes is that file, not the one really called so.
+#[cfg(unix)]
+#[test]
+fn a_name_with_hidden_characters_is_shown_whole_and_deleted_as_it_is() {
+    let (_dir, local, remote) = sides();
+    let (name, shown) = ("a\u{202e}gpj\n.sh", r"a\u{202e}gpj\u{a}.sh");
+    for name in [name, shown] {
+        fs::write(remote.join(name), "").unwrap();
+    }
+    let Some(mut f) = open(&local, &remote) else {
+        return;
+    };
+    let rt = &mut f.rt;
+    let drawn = |rt: &Runtime<App>, text: &str| {
+        let elements = rt.elements();
+        elements
+            .iter()
+            .filter(|e| e.text.as_deref() == Some(text))
+            .count()
+    };
+    assert_eq!((drawn(rt, shown), drawn(rt, name)), (2, 0));
+    select(rt, false, &[name]);
+    update(rt, false, |pane, _| pane.delete_selected());
+    assert_eq!(drawn(rt, &format!("Delete “{shown}” from a?")), 1);
+    rt.click("confirm-delete");
+    settle(rt, |app| files_of(app).remote.tree.rows.len() == 1);
+    assert_eq!(names(&remote), [shown]);
+}

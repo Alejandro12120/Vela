@@ -2,7 +2,7 @@
 
 use std::{borrow::Cow, collections::HashMap, io, path::Path};
 
-use vela_core::Auth;
+use vela_core::{Auth, text::visible};
 use vela_mcp::{
     ApprovalPreview, Decision, McpConfig, PermissionProfile, ServerAvailability, ServerMcpPolicy,
     config::{ExecMode, RollbackConfig},
@@ -205,27 +205,14 @@ pub fn scope_label(scope: &str) -> String {
     })
 }
 
+/// [`visible`], with backslashes doubled so that a value can't imitate an
+/// escaped character.
 fn escape_approval_value(value: &str) -> Cow<'_, str> {
-    let needs_escape = |ch: char| {
-        ch.is_control()
-            || matches!(ch,
-                '\\' | '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
-            )
-    };
-    if !value.chars().any(needs_escape) {
-        return Cow::Borrowed(value);
+    if value.contains('\\') {
+        Cow::Owned(visible(&value.replace('\\', "\\\\")).into_owned())
+    } else {
+        visible(value)
     }
-    let mut escaped = String::with_capacity(value.len());
-    for ch in value.chars() {
-        if ch == '\\' {
-            escaped.push_str("\\\\");
-        } else if needs_escape(ch) {
-            escaped.extend(ch.escape_unicode());
-        } else {
-            escaped.push(ch);
-        }
-    }
-    Cow::Owned(escaped)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

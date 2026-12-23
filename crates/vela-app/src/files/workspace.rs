@@ -5,7 +5,7 @@
 use std::{path::PathBuf, time::Duration};
 
 use rune::Tx;
-use vela_core::{Session, settings::SortColumn};
+use vela_core::{Session, settings::SortColumn, text::visible};
 
 use super::{
     Files, Pane, PaneOut, Source,
@@ -525,8 +525,8 @@ impl Workspace {
                     let name = path
                         .file_name()
                         .unwrap_or(path.as_os_str())
-                        .to_string_lossy()
-                        .into_owned();
+                        .to_string_lossy();
+                    let name = visible(&name);
                     format!("Close any edits for “{name}” before moving it.")
                 });
                 let Some(files) = self.files_mut(owner) else {

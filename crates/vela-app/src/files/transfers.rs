@@ -14,6 +14,7 @@ use std::{
 use rune::{El, Transition, Tx, col, el, row, text};
 use vela_core::{
     Session,
+    text::visible,
     transfer::{
         Answer, Cancel, Choice, Conflict, Direction, Event, ItemResult, JobId, Spec, Status, Totals,
     },
@@ -113,7 +114,8 @@ impl Row {
                 } else {
                     vela_core::path::remote_text(&source).into_owned()
                 };
-                self.details.push(format!("{source} · {reason}"));
+                self.details
+                    .push(visible(&format!("{source} · {reason}")).into_owned());
             }
             Event::Finished(summary) => {
                 self.status = summary.status;
@@ -513,7 +515,8 @@ impl Transfers {
                     }
                     match trash.trash(&path) {
                         Ok(_) => removed.push(path),
-                        Err(error) => errors.push(format!("{} · {error}", path.display())),
+                        Err(error) => errors
+                            .push(visible(&format!("{} · {error}", path.display())).into_owned()),
                     }
                 }
             } else {
@@ -523,8 +526,13 @@ impl Transfers {
                     }
                     match crate::worker::block_on(deletion.source.delete(path.clone())) {
                         Ok(()) => removed.push(path),
-                        Err(error) => errors
-                            .push(format!("{} · {error}", vela_core::path::remote_text(&path))),
+                        Err(error) => errors.push(
+                            visible(&format!(
+                                "{} · {error}",
+                                vela_core::path::remote_text(&path)
+                            ))
+                            .into_owned(),
+                        ),
                     }
                 }
             }
@@ -603,10 +611,9 @@ fn caption(queue: &Transfers, active: Option<&Row>, progress: f32) -> String {
                             row.relay.as_deref().unwrap_or_default()
                         )),
                     };
-                    let name = file
-                        .file_name()
-                        .unwrap_or(file.as_os_str())
-                        .to_string_lossy();
+                    let name = file.file_name().unwrap_or(file.as_os_str());
+                    let name = name.to_string_lossy();
+                    let name = visible(&name);
                     let speed = format!("{:.1}", row.speed);
                     format!(
                         "{verb} {index} of {} · {name} · {speed} MB/s · {:.0} %",
@@ -929,6 +936,7 @@ fn history_heading(item: &Row, has_bottom_pad: bool, t: &Theme) -> El {
 /// gives way, so the title keeps the extension and what follows the name.
 fn short_name(name: &OsStr) -> String {
     let name = name.to_string_lossy();
+    let name = visible(&name);
     let length = name.chars().count();
     if length <= 28 {
         return name.into_owned();

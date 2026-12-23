@@ -11,7 +11,7 @@ bash probes/file-handoff/run.sh
 ```
 
 1. Focus the window and press **Copy file**, **Ctrl+C** on Linux, or **Cmd+C** on macOS.
-2. Paste into an empty folder in Dolphin or Finder. Check that `Prueba vSCP #1.txt` appears and contains `Prueba de transferencia de archivos vSCP`.
+2. Paste into an empty folder in Dolphin or Finder. Check that `vSCP test #1.txt` appears and contains `vSCP file transfer test`.
 3. Drag the text from the window into another empty folder. Check the copied file name and contents.
 4. Keep the probe open until you finish. Closing it deletes the binary and the sample file.
 

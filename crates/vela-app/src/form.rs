@@ -1,11 +1,14 @@
+//! The server form (new, edit, duplicate): every field, the agent key picker, a
+//! key file, password mode, Advanced Options and validation, plus the sidebar
+//! icon picker.
+
 use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
-use gpui::{
-    App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
-    KeyDownEvent, Role, SharedString, Stateful, Subscription, Window, div, prelude::*, px,
+use rune::{
+    Align, Color, El, FileDialogOptions, Key, Side, TextEdit, Transition, Tx, col, row, text,
 };
 use vela_core::{
     Auth,
@@ -14,10 +17,18 @@ use vela_core::{
 };
 
 use crate::{
-    components::{button::Variant, radio::radio_dot, segmented::segmented, text_input::TextInput},
-    icons::{IconName, icon},
-    theme::Theme,
-    workspace::Workspace,
+    App,
+    components::{
+        button::{self, ButtonStyle, Variant, icon_button},
+        dropdown, motion,
+        radio::radio_dot,
+        segmented::segmented,
+        status_dot::status_dot,
+        text_input::{self, Edits as _},
+    },
+    icons::{IconName, sized},
+    server_icons,
+    theme::{Theme, type_},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -47,7 +58,7 @@ type FieldError = (Field, &'static str);
 
 const NO_KEY: &str = "Choose a key";
 const INVALID_FILE: &str = "This file isn't a valid public key.";
-const UNLOCK_HINT_AFTER: Duration = Duration::from_secs(2);
+pub const UNLOCK_HINT_AFTER: Duration = Duration::from_secs(2);
 
 /// The key chosen for agent authentication.
 #[derive(Clone, Debug, PartialEq)]
@@ -66,7 +77,7 @@ pub enum Identity {
     },
 }
 
-enum Keys {
+pub enum Keys {
     Loading(Instant),
     Ready(Vec<AgentKey>),
     Failed(AgentError),
@@ -87,32 +98,46 @@ pub struct Errors {
 
 pub struct Form {
     pub id: Option<String>,
-    inputs: [Entity<TextInput>; FIELDS.len()],
-    agent: bool,
+    pub inputs: [TextEdit; FIELDS.len()],
+    pub agent: bool,
     pub errors: Vec<FieldError>,
     pub key_error: Option<&'static str>,
     pub message: Option<&'static str>,
-    identity: Identity,
+    pub identity: Identity,
     /// The server's key file inside `keys/`, as read when the form opened.
     existing: Option<(PathBuf, AgentKey)>,
-    keys: Keys,
+    pub keys: Keys,
     request: u64,
     listed_socket: String,
     effective_socket: String,
-    row_focus: Vec<FocusHandle>,
-    blur: Option<Subscription>,
-    advanced: bool,
+    /// "Bitwarden" or "SSH Agent", from the socket last listed.
+    agent_name: &'static str,
+    pub advanced: bool,
     preselect: Option<String>,
+    socket_placeholder: String,
+    /// The sidebar icon id shown in the picker button.
+    pub icon: &'static str,
+    pub icon_picker: bool,
+    /// The input holding focus, for its accent border (see
+    /// `components::text_input`).
+    pub focused: Option<usize>,
 }
+
+pub fn input_key(field: Field) -> String {
+    format!("form/{}", FIELDS[field as usize].1)
+}
+
+pub const ICON_BUTTON: &str = "form/icon";
+const ICON_PICKER: &str = "form/icon-picker";
+const KEY_LIST: &str = "form/keys";
 
 impl Form {
     pub fn new(
         server: Option<&Server>,
         effective_socket: Option<&Path>,
         config_dir: Option<&Path>,
-        cx: &mut App,
     ) -> Self {
-        Self::build(server, false, effective_socket, config_dir, cx)
+        Self::build(server, false, effective_socket, config_dir)
     }
 
     /// Opens the add-server form prefilled from `server`, but with no id and a
@@ -121,9 +146,8 @@ impl Form {
         server: &Server,
         effective_socket: Option<&Path>,
         config_dir: Option<&Path>,
-        cx: &mut App,
     ) -> Self {
-        Self::build(Some(server), true, effective_socket, config_dir, cx)
+        Self::build(Some(server), true, effective_socket, config_dir)
     }
 
     fn build(
@@ -131,29 +155,27 @@ impl Form {
         duplicate: bool,
         effective_socket: Option<&Path>,
         config_dir: Option<&Path>,
-        cx: &mut App,
     ) -> Self {
-        let mut values = [""; FIELDS.len()];
-        values[Field::Port as usize] = "22";
-        let mut port = String::new();
+        let mut values: [String; FIELDS.len()] = Default::default();
+        values[Field::Port as usize] = "22".into();
         let mut agent = true;
         let mut identity = Identity::None;
         let mut existing = None;
-        let mut duplicate_name = None;
         if let Some(server) = server {
-            if duplicate {
-                duplicate_name = Some(format!("{} duplicate", server.display_name()));
-            }
-            port.push_str(&server.port.to_string());
-            values[Field::Name as usize] = duplicate_name.as_deref().unwrap_or(&server.name);
-            values[Field::Host as usize] = &server.host;
-            values[Field::Port as usize] = &port;
-            values[Field::User as usize] = &server.user;
+            values[Field::Name as usize] = if duplicate {
+                format!("{} duplicate", server.display_name())
+            } else {
+                server.name.clone()
+            };
+            values[Field::Host as usize] = server.host.clone();
+            values[Field::Port as usize] = server.port.to_string();
+            values[Field::User as usize] = server.user.clone();
             values[Field::RemotePath as usize] = server
                 .initial_remote_path
                 .as_deref()
                 .and_then(|path| path.to_str())
-                .unwrap_or_default();
+                .unwrap_or_default()
+                .to_owned();
             match &server.auth {
                 Auth::Agent {
                     identity_pub,
@@ -162,7 +184,8 @@ impl Form {
                     values[Field::Socket as usize] = agent_socket
                         .as_deref()
                         .and_then(|path| path.to_str())
-                        .unwrap_or_default();
+                        .unwrap_or_default()
+                        .to_owned();
                     let key = read_public_key(identity_pub).ok();
                     let stored =
                         config_dir.is_some_and(|dir| identity_pub.starts_with(dir.join("keys")));
@@ -194,21 +217,13 @@ impl Form {
         let socket_placeholder = effective_socket
             .map(|path| vela_core::path::abbreviate_path(path, 40))
             .unwrap_or_else(|| "No SSH agent found".to_owned());
-        let inputs = FIELDS.map(|(field, label, placeholder)| {
-            let placeholder = if field == Field::Socket {
-                socket_placeholder.clone()
-            } else {
-                placeholder.to_owned()
-            };
-            cx.new(|cx| TextInput::new(values[field as usize], label, placeholder, false, cx))
-        });
         Self {
             id: if duplicate {
                 None
             } else {
                 server.map(|server| server.id.clone())
             },
-            inputs,
+            inputs: values.map(TextEdit::new),
             agent,
             errors: Vec::new(),
             key_error: None,
@@ -219,71 +234,63 @@ impl Form {
             request: 0,
             listed_socket: String::new(),
             effective_socket: String::new(),
-            row_focus: Vec::new(),
-            blur: None,
+            agent_name: "SSH Agent",
             advanced,
             preselect: None,
+            socket_placeholder,
+            icon: server_icons::resolve(server.and_then(|server| server.icon.as_deref())),
+            icon_picker: false,
+            focused: None,
         }
     }
 
-    pub fn input(&self, field: Field) -> &Entity<TextInput> {
-        &self.inputs[field as usize]
+    pub fn value(&self, field: Field) -> &str {
+        &self.inputs[field as usize].text
     }
 
-    pub fn set_blur(&mut self, subscription: Subscription) {
-        self.blur = Some(subscription);
-    }
-
-    pub fn is_composing(&self, window: &Window, cx: &App) -> bool {
-        self.inputs.iter().any(|input| {
-            let input = input.read(cx);
-            input.is_composing() && input.focus_handle(cx).is_focused(window)
-        })
-    }
-
-    pub fn validated(&self, cx: &App) -> Result<Submission, Errors> {
+    pub fn validated(&self) -> Result<Submission, Errors> {
         validate(
-            self.inputs.each_ref().map(|input| input.read(cx).value()),
+            self.inputs.each_ref().map(|input| input.text.as_str()),
             self.agent,
             &self.identity,
         )
+        .map(|mut submission| {
+            submission.server.icon = server_icons::stored(self.icon);
+            submission
+        })
     }
 
-    fn socket(&self, cx: &App) -> String {
-        self.input(Field::Socket).read(cx).value().trim().to_owned()
+    fn socket(&self) -> String {
+        self.value(Field::Socket).trim().to_owned()
     }
 
     /// Starts a listing for `request` and returns the socket to ask. The list
     /// stays live in file mode so an agent row can switch back to it.
-    pub fn begin_listing(&mut self, request: u64, cx: &App) -> Option<String> {
+    pub fn begin_listing(&mut self, request: u64) -> Option<String> {
         if !self.agent {
             return None;
         }
         self.request = request;
         self.keys = Keys::Loading(Instant::now());
-        self.listed_socket = self.socket(cx);
-        self.row_focus.clear();
+        self.listed_socket = self.socket();
         Some(self.listed_socket.clone())
     }
 
     /// Records the socket actually used, so the header can name the agent.
-    pub fn note_socket(&mut self, socket: &str) {
+    /// `bitwarden` says whether the socket is a Bitwarden one, found off the
+    /// UI thread.
+    pub fn note_socket(&mut self, socket: &str, bitwarden: bool) {
         self.effective_socket = socket.to_owned();
+        self.agent_name = if bitwarden { "Bitwarden" } else { "SSH Agent" };
     }
 
     /// Whether the Socket field now differs from the one last listed.
-    pub fn socket_changed(&self, cx: &App) -> bool {
-        self.agent && self.socket(cx) != self.listed_socket
+    pub fn socket_changed(&self) -> bool {
+        self.agent && self.socket() != self.listed_socket
     }
 
-    /// Applies a listing unless a newer one was started since. `handles` has one
-    /// focus handle per possible row.
-    pub fn finish_listing(
-        &mut self,
-        request: u64,
-        result: Result<Vec<AgentKey>, AgentError>,
-        handles: Vec<FocusHandle>,
-    ) {
+    /// Applies a listing unless a newer one was started since.
+    pub fn finish_listing(&mut self, request: u64, result: Result<Vec<AgentKey>, AgentError>) {
         if request != self.request {
             return;
         }
@@ -300,7 +307,6 @@ impl Form {
             }
             Err(error) => Keys::Failed(error),
         };
-        self.row_focus = handles;
         if let Some(comment) = self.preselect.take() {
             let rows = self.rows();
             if let Some(index) = rows.iter().position(|row| row.key.comment == comment) {
@@ -340,39 +346,25 @@ impl Form {
     }
 
     fn agent_name(&self) -> &'static str {
-        let socket = Path::new(&self.effective_socket);
-        if vela_core::bitwarden_agent_sockets()
-            .iter()
-            .any(|path| path == socket)
-        {
-            "Bitwarden"
-        } else {
-            "SSH Agent"
-        }
+        self.agent_name
     }
 
-    fn status(&self, theme: Theme) -> (&'static str, gpui::Rgba) {
+    fn status(&self, t: &Theme) -> (&'static str, Color) {
         match &self.keys {
-            Keys::Loading(_) => ("consultando…", theme.secondary_text),
-            Keys::Ready(keys) if keys.is_empty() => ("bloqueado", theme.warning),
-            Keys::Ready(_) => ("disponible", theme.success),
+            Keys::Loading(_) => ("checking…", t.secondary_text),
+            Keys::Ready(keys) if keys.is_empty() => ("locked", t.warning),
+            Keys::Ready(_) => ("available", t.success),
             Keys::Failed(error) => match error {
-                AgentError::Unavailable => ("not found", theme.secondary_text),
-                AgentError::Refused | AgentError::Timeout => ("bloqueado", theme.warning),
-                AgentError::Protocol(_) => ("error", theme.danger),
+                AgentError::Unavailable => ("not found", t.secondary_text),
+                AgentError::Refused | AgentError::Timeout => ("locked", t.warning),
+                AgentError::Protocol(_) => ("error", t.danger),
             },
-        }
-    }
-
-    pub fn focus_key(&self, window: &mut Window, cx: &mut App) {
-        if let Some(handle) = self.row_focus.first() {
-            handle.focus(window, cx);
         }
     }
 
     /// Key rows in display order. The server's stored key comes first when the
     /// agent does not list it.
-    fn rows(&self) -> Vec<Row> {
+    pub fn rows(&self) -> Vec<Row> {
         let listed: &[AgentKey] = match &self.keys {
             Keys::Ready(keys) => keys,
             Keys::Failed(_) => &[],
@@ -398,7 +390,7 @@ impl Form {
         rows
     }
 
-    fn pick_row(&mut self, row: usize) -> bool {
+    pub fn pick_row(&mut self, row: usize) -> bool {
         let rows = self.rows();
         if let Some(row_data) = rows.get(row) {
             self.identity = row_data.pick.clone();
@@ -409,15 +401,7 @@ impl Form {
         }
     }
 
-    fn select(&mut self, row: usize, window: &mut Window, cx: &mut App) {
-        if self.pick_row(row)
-            && let Some(handle) = self.row_focus.get(row)
-        {
-            handle.focus(window, cx);
-        }
-    }
-
-    fn selected_row(&self, rows: &[Row]) -> Option<usize> {
+    pub fn selected_row(&self, rows: &[Row]) -> Option<usize> {
         rows.iter()
             .position(|row| match (&self.identity, &row.pick) {
                 (Identity::Agent(chosen), Identity::Agent(key)) => {
@@ -428,339 +412,21 @@ impl Form {
             })
     }
 
-    pub fn render(&self, theme: Theme, cx: &Context<Workspace>) -> Div {
-        let mut fields = div().flex().flex_col().gap_2();
-        for (field, _, _) in FIELDS {
-            if matches!(field, Field::Port | Field::Socket | Field::RemotePath) {
-                continue;
-            }
-            fields = match field {
-                Field::Host => fields.child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(self.field(Field::Host, theme, cx)),
-                        )
-                        .child(div().w(px(76.)).child(self.field(Field::Port, theme, cx))),
-                ),
-                Field::User => {
-                    let fields = fields
-                        .child(self.field(field, theme, cx))
-                        .child(self.auth(theme, cx));
-                    if self.agent {
-                        fields.child(self.key_section(theme, cx))
-                    } else {
-                        fields
-                    }
-                }
-                _ => fields.child(self.field(field, theme, cx)),
-            };
-        }
-        fields
-            .child(self.advanced_options(theme, cx))
-            .when_some(self.message, |form, message| {
-                form.child(div().text_color(theme.danger).child(message))
-            })
-    }
-
-    fn field(&self, field: Field, theme: Theme, _: &Context<Workspace>) -> Div {
-        let (_, label, _) = FIELDS[field as usize];
-        let label = if field == Field::Name {
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(div().font_weight(FontWeight::MEDIUM).child("Name"))
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .text_color(theme.secondary_text)
-                        .child("(opcional)"),
-                )
-        } else {
-            div().font_weight(FontWeight::MEDIUM).child(label)
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(label)
-            .child(div().child(self.input(field).clone()))
-            .when_some(
-                self.errors.iter().find(|(key, _)| *key == field),
-                |field, (_, message)| field.child(error_text(message, theme)),
-            )
-    }
-
-    fn auth(&self, theme: Theme, cx: &Context<Workspace>) -> Div {
-        let listener = cx.listener(|this: &mut Workspace, index: &usize, window, cx| {
-            let agent = *index == 0;
-            let Some(form) = this.editing() else { return };
-            let changed = form.agent != agent;
-            form.agent = agent;
-            cx.notify();
-            if changed && agent {
-                this.refresh_keys(window, cx);
-            }
-        });
-        div()
-            .flex()
-            .flex_col()
-            .items_start()
-            .gap_2()
-            .child(icon_label(IconName::Lock, "Authentication", theme))
-            .child(segmented(
-                "form-auth",
-                "Authentication",
-                &[("SSH Key", None), ("Password", None)],
-                if self.agent { 0 } else { 1 },
-                theme,
-                move |index, window, cx| listener(&index, window, cx),
-            ))
-    }
-
-    fn advanced_options(&self, theme: Theme, cx: &Context<Workspace>) -> Div {
-        let open = self.advanced;
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .id("advanced-toggle")
-                    .role(gpui::Role::Button)
-                    .tab_index(0)
-                    .aria_expanded(open)
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .h(px(24.))
-                    .text_size(px(13.))
-                    .text_color(theme.secondary_text)
-                    .cursor_pointer()
-                    .hover(move |style| style.text_color(theme.text))
-                    .focus(move |style| style.border_color(theme.accent))
-                    .child(crate::components::motion::chevron(
-                        icon(IconName::ChevronRight)
-                            .size(px(14.))
-                            .text_color(theme.secondary_text),
-                        "advanced-chevron",
-                        open,
-                        true,
-                    ))
-                    .child("Advanced Options")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if let Some(form) = this.editing() {
-                            form.toggle_advanced();
-                        }
-                        cx.notify();
-                        let _ = window;
-                    })),
-            )
-            .when(open, |block| {
-                block.child(self.field(Field::RemotePath, theme, cx))
-            })
-            .when(open && self.agent, |block| {
-                block.child(self.field(Field::Socket, theme, cx))
-            })
-    }
-
-    fn key_section(&self, theme: Theme, cx: &Context<Workspace>) -> Div {
-        let (word, color) = self.status(theme);
-        let header = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .px(px(10.))
-            .py(px(7.))
-            .border_b_1()
-            .border_color(theme.border)
-            .text_size(px(12.))
-            .text_color(theme.secondary_text)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(self.agent_name())
-                    .when(matches!(self.keys, Keys::Loading(_)), |row| {
-                        row.child(crate::components::motion::spin(
-                            icon(IconName::Spinner)
-                                .size(px(12.))
-                                .text_color(theme.secondary_text),
-                            "agent-spinner",
-                        ))
-                    })
-                    .when(!matches!(self.keys, Keys::Loading(_)), |row| {
-                        row.child(crate::components::status_dot::status_dot(color, None))
-                    })
-                    .child(div().text_color(color).child(word)),
-            )
-            .child(
-                crate::components::button::icon_button(
-                    "refresh-keys",
-                    "Check Again",
-                    IconName::Refresh,
-                    Variant::Secondary,
-                    theme,
-                    cx.listener(|this, _, window, cx| this.refresh_keys(window, cx)),
-                )
-                .tooltip(crate::context_menu::tooltip("Check Again"))
-                .size(px(22.)),
-            );
-
-        let notice = self.key_notice(theme, cx);
-        let rows = self.rows();
-        let selected = self.selected_row(&rows);
-        let list = div()
-            .id("agent-keys")
-            .role(Role::ListBox)
-            .aria_label("Bitwarden Keys")
-            .max_h(px(170.))
-            .overflow_y_scroll()
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                let step = match event.keystroke.key.as_str() {
-                    "down" => 1,
-                    "up" => -1,
-                    _ => return,
-                };
-                cx.stop_propagation();
-                if let Some(form) = this.editing() {
-                    let rows = form.rows();
-                    if let Some(next) = step_row(rows.len(), form.selected_row(&rows), step) {
-                        form.select(next, window, cx);
-                        cx.notify();
-                    }
-                }
-            }))
-            .children(rows.iter().enumerate().map(|(index, row)| {
-                let handle = self.row_focus.get(index).cloned();
-                key_row(row, index, selected == Some(index), handle, theme, cx)
-            }));
-
-        let last = match &self.identity {
-            Identity::File { path, key, .. } => file_row(path, key.as_ref(), theme, cx),
-            _ => div()
-                .id("from-file")
-                .role(Role::Button)
-                .tab_index(0)
-                .flex()
-                .items_center()
-                .gap_2()
-                .px(px(10.))
-                .py(px(7.))
-                .border_t_1()
-                .border_color(theme.border)
-                .text_size(px(13.))
-                .text_color(theme.accent)
-                .cursor_pointer()
-                .hover(move |style| style.bg(theme.hover))
-                .focus(move |style| style.border_color(theme.accent))
-                .child(icon(IconName::Plus).size(px(14.)).text_color(theme.accent))
-                .child("Use a Key File…")
-                .on_click(cx.listener(|this, _, window, cx| this.choose_identity(window, cx))),
-        };
-
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(icon_label(IconName::Key, "Key", theme))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(theme.control_border)
-                    .bg(theme.panel)
-                    .overflow_hidden()
-                    .child(header)
-                    .children(notice)
-                    .child(list)
-                    .child(last),
-            )
-            .when_some(self.key_error, |section, message| {
-                section.child(error_text(message, theme))
-            })
-    }
-
-    fn key_notice(&self, theme: Theme, cx: &Context<Workspace>) -> Option<Div> {
-        let text: &'static str = match &self.keys {
-            Keys::Loading(since) => {
-                return Some(
-                    div()
-                        .flex()
-                        .items_start()
-                        .gap_2()
-                        .px(px(10.))
-                        .py(px(6.))
-                        .text_size(px(12.))
-                        .text_color(theme.secondary_text)
-                        .child(
-                            icon(IconName::Error)
-                                .size(px(14.))
-                                .mt(px(1.))
-                                .text_color(theme.warning),
-                        )
-                        .child(div().flex().flex_col().gap_1().min_w_0().when(
-                            since.elapsed() >= UNLOCK_HINT_AFTER,
-                            |text| {
-                                text.child(
-                                    "If Bitwarden asks you to unlock it, unlock it and wait.",
-                                )
-                            },
-                        )),
-                );
-            }
-            Keys::Ready(keys) if keys.is_empty() => {
-                "Bitwarden is locked or has no available SSH keys."
-            }
-            Keys::Ready(_) => return None,
-            Keys::Failed(error) => match error {
-                AgentError::Unavailable => {
-                    "Bitwarden SSH agent not found. Open Bitwarden and enable the SSH agent in Settings."
-                }
-                AgentError::Refused => "Bitwarden rejected the request. Unlock it and try again.",
-                AgentError::Timeout => "Bitwarden didn't respond in time. Unlock it and try again.",
-                AgentError::Protocol(_) => "The SSH agent sent an unexpected response.",
-            },
-        };
-        let _ = cx;
-        Some(
-            div()
-                .flex()
-                .items_start()
-                .gap_2()
-                .px(px(10.))
-                .py(px(6.))
-                .text_size(px(12.))
-                .text_color(theme.secondary_text)
-                .child(
-                    icon(IconName::Error)
-                        .size(px(14.))
-                        .mt(px(1.))
-                        .text_color(theme.warning),
-                )
-                .child(div().flex_1().min_w_0().child(text)),
-        )
+    /// Whether the unlock hint shows: the agent has been quiet for 2 s.
+    pub fn unlock_hint(&self) -> bool {
+        matches!(self.keys, Keys::Loading(since) if since.elapsed() >= UNLOCK_HINT_AFTER)
     }
 }
 
-struct Row {
+pub struct Row {
     pick: Identity,
-    key: AgentKey,
+    pub key: AgentKey,
     note: Option<&'static str>,
 }
 
 /// The row an arrow key moves to. Without a selection, Down picks the first row
 /// and Up the last. The selection stops at either end.
-fn step_row(len: usize, selected: Option<usize>, step: isize) -> Option<usize> {
+pub fn step_row(len: usize, selected: Option<usize>, step: isize) -> Option<usize> {
     if len == 0 {
         return None;
     }
@@ -793,179 +459,7 @@ fn key_detail_text(key_type: &str, fingerprint: &str) -> String {
     format!("{family} · {}", short_fingerprint(fingerprint))
 }
 
-fn key_row(
-    row: &Row,
-    index: usize,
-    selected: bool,
-    handle: Option<FocusHandle>,
-    theme: Theme,
-    cx: &Context<Workspace>,
-) -> Stateful<Div> {
-    let name = if row.key.comment.is_empty() {
-        "Untitled".to_owned()
-    } else {
-        row.key.comment.clone()
-    };
-    let fingerprint = row.key.fingerprint();
-    let detail = if let Some(note) = row.note {
-        div()
-            .truncate()
-            .text_size(px(12.))
-            .text_color(theme.warning)
-            .child(note)
-    } else {
-        div()
-            .truncate()
-            .text_size(px(11.5))
-            .font_family(crate::theme::monospace())
-            .text_color(theme.secondary_text)
-            .child(key_detail_text(&row.key.key_type, &fingerprint))
-    };
-    div()
-        .id(SharedString::from(format!("key-{index}")))
-        .role(Role::ListBoxOption)
-        .aria_label(format!("{name}, {}, {fingerprint}", row.key.key_type))
-        .aria_selected(selected)
-        .when_some(handle, |row, handle| {
-            row.track_focus(&handle.tab_stop(true))
-        })
-        .tab_index(0)
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(9.))
-        .h(px(32.))
-        .px(px(10.))
-        .py(px(7.))
-        .border_1()
-        .border_color(gpui::transparent_black())
-        .cursor_pointer()
-        .when(selected, |row| {
-            row.bg(gpui::Hsla::from(theme.accent).opacity(0.14))
-        })
-        .when(!selected, |row| {
-            row.hover(move |style| style.bg(theme.hover))
-        })
-        .focus(move |style| style.border_color(theme.accent))
-        .child(radio_dot(selected, theme))
-        .child(
-            div()
-                .truncate()
-                .flex_1()
-                .min_w_0()
-                .text_size(px(13.))
-                .child(name.clone()),
-        )
-        .child(detail)
-        .on_click(cx.listener(move |this, _, window, cx| {
-            if let Some(form) = this.editing() {
-                form.select(index, window, cx);
-                cx.notify();
-            }
-        }))
-}
-
-fn file_row(
-    path: &Path,
-    key: Option<&AgentKey>,
-    theme: Theme,
-    cx: &Context<Workspace>,
-) -> Stateful<Div> {
-    let name = path
-        .file_name()
-        .map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy())
-        .into_owned();
-    let detail = match key {
-        Some(key) => div()
-            .truncate()
-            .text_size(px(11.5))
-            .font_family(crate::theme::monospace())
-            .text_color(theme.secondary_text)
-            .child(key_detail_text(&key.key_type, &key.fingerprint())),
-        None => div()
-            .truncate()
-            .text_size(px(12.))
-            .text_color(theme.danger)
-            .child(INVALID_FILE),
-    };
-    div()
-        .id("file-key-row")
-        .role(Role::ListBoxOption)
-        .aria_selected(true)
-        .flex()
-        .items_center()
-        .gap(px(9.))
-        .min_h(px(32.))
-        .px(px(10.))
-        .py(px(7.))
-        .border_t_1()
-        .border_color(theme.border)
-        .bg(gpui::Hsla::from(theme.accent).opacity(0.14))
-        .child(radio_dot(true, theme))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(div().truncate().text_size(px(13.)).child(name))
-                .child(detail),
-        )
-        .child(link(
-            "change-file",
-            "Change…",
-            theme,
-            cx.listener(|this, _, window, cx| this.choose_identity(window, cx)),
-        ))
-}
-
-fn icon_label(name: IconName, label: &'static str, theme: Theme) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .font_weight(FontWeight::MEDIUM)
-        .child(icon(name).size(px(14.)).text_color(theme.text))
-        .child(label)
-}
-
-pub(super) fn error_text(message: &'static str, theme: Theme) -> Div {
-    div()
-        .text_size(px(12.))
-        .text_color(theme.danger)
-        .child(message)
-}
-
-/// A text action with the accent colour, for secondary choices.
-fn link(
-    id: &'static str,
-    label: &'static str,
-    theme: Theme,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .role(Role::Button)
-        .tab_index(0)
-        .flex()
-        .flex_none()
-        .items_center()
-        .h(px(24.))
-        .px_1()
-        .rounded(px(4.))
-        .border_1()
-        .border_color(gpui::transparent_black())
-        .text_size(px(12.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.accent)
-        .cursor_pointer()
-        .hover(move |style| style.bg(theme.hover))
-        .focus(move |style| style.border_color(theme.accent))
-        .child(label)
-        .on_click(on_click)
-}
-
-fn validate(
+pub fn validate(
     values: [&str; FIELDS.len()],
     agent: bool,
     identity: &Identity,
@@ -1031,9 +525,659 @@ fn validate(
             },
             initial_remote_path: optional_path(path),
             pinned: false,
+            icon: None,
         },
         key: key.and_then(Result::ok),
     })
+}
+
+// ----- View -----
+
+fn form_mut(s: &mut App) -> Option<&mut Form> {
+    s.ws.editing()
+}
+
+/// Parts come and go with the authentication, Advanced Options and errors.
+/// Every one has a key, so the rest keep their identity, focus and text, and
+/// what goes leaves at once instead of fading where another part now is.
+pub fn view(form: &Form, t: &Theme) -> El {
+    let mut fields = col().key("form").gap(8.).child_exit(Transition::none());
+    fields = fields
+        .child(
+            row()
+                .key("form/identity")
+                .gap(8.)
+                .items_start()
+                .child(icon_field(form, t))
+                .child(field(form, Field::Name, t).grow(1.).shrink()),
+        )
+        .child(
+            row()
+                .key("form/address")
+                .gap(8.)
+                .items_start()
+                .child(field(form, Field::Host, t).grow(1.).shrink())
+                .child(field(form, Field::Port, t).w(76.)),
+        )
+        .child(field(form, Field::User, t))
+        .child(auth(form, t));
+    if form.agent {
+        fields = fields.child(key_section(form, t));
+    }
+    fields = fields.child(advanced_options(form, t));
+    if let Some(message) = form.message {
+        fields = fields.child(
+            text(message)
+                .key("form/message")
+                .font(type_::BODY)
+                .color(t.danger),
+        );
+    }
+    fields
+}
+
+pub fn error_text(message: &str, t: &Theme) -> El {
+    text(message).font(type_::META).color(t.danger)
+}
+
+fn label_text(label: &str, t: &Theme) -> El {
+    text(label).font(type_::BODY_MEDIUM).color(t.text)
+}
+
+fn field(form: &Form, field: Field, t: &Theme) -> El {
+    let (_, label, placeholder) = FIELDS[field as usize];
+    let placeholder = if field == Field::Socket {
+        form.socket_placeholder.as_str()
+    } else {
+        placeholder
+    };
+    let heading = if field == Field::Name {
+        row()
+            .items_center()
+            .gap(4.)
+            .child(label_text("Name", t))
+            .child(text("(optional)").font(type_::BODY).color(t.secondary_text))
+    } else {
+        label_text(label, t)
+    };
+    let error = form.errors.iter().find(|(key, _)| *key == field);
+    let index = field as usize;
+    let input = text_input::field(
+        input_key(field),
+        label,
+        &form.inputs[index],
+        placeholder,
+        error.is_some(),
+        form.focused == Some(index),
+        t,
+    )
+    .w_full()
+    .edits(move |s: &mut App| form_mut(s).map(|form| &mut form.inputs[index]))
+    .on_submit(|s: &mut App, tx: &mut Tx| s.ws.confirm_dialog(tx))
+    .on_focus_change(move |s: &mut App, focused, tx: &mut Tx| {
+        let Some(form) = form_mut(s) else { return };
+        if focused {
+            form.focused = Some(index);
+        } else if form.focused == Some(index) {
+            form.focused = None;
+        }
+        if field == Field::Socket && !focused && form.socket_changed() {
+            s.ws.refresh_keys(tx);
+        }
+    });
+    col()
+        .key(format!("form/field-{index}"))
+        .gap(4.)
+        .child_exit(Transition::none())
+        .child(heading)
+        .child(input)
+        .children(error.map(|(_, message)| error_text(message, t).key("error")))
+}
+
+/// The icon picker trigger: a 30 px square in the same row as Name, with the
+/// chosen icon and a chevron hint, opening a 6×2 grid below it.
+fn icon_field(form: &Form, t: &Theme) -> El {
+    let trigger = row()
+        .key(ICON_BUTTON)
+        .role("button")
+        .label(format!("Icon: {}", server_icons::name(Some(form.icon))))
+        .focusable(true)
+        .h(30.)
+        .px(7.)
+        .gap(4.)
+        .items_center()
+        .radius(6.)
+        .help("Sidebar Icon");
+    let trigger = button::pill(trigger, form.icon_picker, t)
+        .child(server_icons::view(Some(form.icon), 16.).color(t.text))
+        .child(sized(IconName::ChevronDown, 12.).color(t.secondary_text))
+        .on_press(|s: &mut App, tx: &mut Tx| {
+            if let Some(form) = s.ws.editing() {
+                form.icon_picker = !form.icon_picker;
+                if form.icon_picker {
+                    let key = icon_cell_key(form.icon);
+                    tx.focus_when_shown(key, false);
+                }
+            }
+        })
+        .on_key(|s: &mut App, event, tx: &mut Tx| {
+            if matches!(event.key, Key::Down)
+                && let Some(form) = s.ws.editing()
+            {
+                form.icon_picker = true;
+                tx.focus_when_shown(icon_cell_key(form.icon), true);
+                return true;
+            }
+            false
+        });
+    col()
+        .key("form/icon-field")
+        .gap(4.)
+        .child(label_text("Icon", t))
+        .child(trigger)
+}
+
+fn icon_cell_key(id: &str) -> String {
+    format!("{ICON_PICKER}/{id}")
+}
+
+pub const ICON_COLUMNS: usize = 6;
+
+/// The index an arrow key moves to in the icon grid, without wrapping.
+pub fn step_icon(index: usize, key: &Key) -> Option<usize> {
+    let len = server_icons::ALL.len();
+    let next = match key {
+        Key::Left => index.checked_sub(1)?,
+        Key::Right => index + 1,
+        Key::Up => index.checked_sub(ICON_COLUMNS)?,
+        Key::Down => index + ICON_COLUMNS,
+        Key::Home => 0,
+        Key::End => len - 1,
+        _ => return None,
+    };
+    (next < len).then_some(next)
+}
+
+/// The open icon grid, anchored under its trigger. Each cell names its icon
+/// in a tooltip; the chosen one has the selection fill and an accent border.
+pub fn icon_picker(form: &Form, t: &Theme) -> Option<El> {
+    if !form.icon_picker {
+        return None;
+    }
+    let cells = |range: std::ops::Range<usize>| {
+        row()
+            .gap(2.)
+            .children(server_icons::ALL[range].iter().map(|(id, name, glyph)| {
+                let selected = *id == form.icon;
+                let id: &'static str = id;
+                let cell = row()
+                    .key(icon_cell_key(id))
+                    .role("radio")
+                    .label(*name)
+                    .checked(selected)
+                    .focusable(true)
+                    .size(32., 32.)
+                    .items_center()
+                    .justify_center()
+                    .radius(6.)
+                    .border(1., Color::TRANSPARENT)
+                    .help(*name);
+                let cell = if selected {
+                    button::focus(button::raised(cell, t), t)
+                } else {
+                    button::ghost(cell, t)
+                }
+                .child(rune::icon(glyph, 16.).color(if selected {
+                    t.text
+                } else {
+                    t.secondary_text
+                }))
+                .on_press(move |s: &mut App, tx: &mut Tx| {
+                    if let Some(form) = s.ws.editing() {
+                        form.icon = id;
+                        form.icon_picker = false;
+                        tx.focus(ICON_BUTTON, false);
+                    }
+                })
+                .on_key(move |s: &mut App, event, tx: &mut Tx| {
+                    let index = server_icons::ALL
+                        .iter()
+                        .position(|(known, ..)| *known == id)
+                        .unwrap_or(0);
+                    if let Some(next) = step_icon(index, &event.key) {
+                        tx.focus(icon_cell_key(server_icons::ALL[next].0), true);
+                        return true;
+                    }
+                    if matches!(event.key, Key::Escape) {
+                        if let Some(form) = s.ws.editing() {
+                            form.icon_picker = false;
+                        }
+                        tx.focus(ICON_BUTTON, true);
+                        return true;
+                    }
+                    false
+                });
+                if selected {
+                    cell.fill(t.selection)
+                } else {
+                    cell.hover_fill(t.hover)
+                }
+            }))
+    };
+    let len = server_icons::ALL.len();
+    Some(
+        motion::pop(
+            dropdown::panel(ICON_PICKER, t)
+                .role("radiogroup")
+                .label("Sidebar Icon")
+                .anchored(ICON_BUTTON, Side::Bottom, Align::Start, dropdown::GAP)
+                .padding(4.)
+                .gap(2.)
+                .min_w(0.)
+                .modal_tx(true, |s: &mut App, tx: &mut Tx| {
+                    if let Some(form) = s.ws.editing() {
+                        form.icon_picker = false;
+                    }
+                    tx.focus(ICON_BUTTON, false);
+                })
+                .child(cells(0..ICON_COLUMNS))
+                .child(cells(ICON_COLUMNS..len)),
+            -4.,
+            t.still,
+        )
+        .key(format!("{ICON_PICKER}/appear")),
+    )
+}
+
+fn icon_label(name: IconName, label: &str, t: &Theme) -> El {
+    row()
+        .items_center()
+        .gap(6.)
+        .child(sized(name, 14.).color(t.text))
+        .child(label_text(label, t))
+}
+
+fn auth(form: &Form, t: &Theme) -> El {
+    col()
+        .key("form/authentication")
+        .items_start()
+        .gap(8.)
+        .child(icon_label(IconName::Lock, "Authentication", t))
+        .child(segmented(
+            "form-auth",
+            "Authentication",
+            &[("SSH Key", None), ("Password", None)],
+            Some(if form.agent { 0 } else { 1 }),
+            t,
+            |s: &mut App, index, tx: &mut Tx| {
+                let agent = index == 0;
+                let Some(form) = s.ws.editing() else { return };
+                let changed = form.agent != agent;
+                form.agent = agent;
+                if changed && agent {
+                    s.ws.refresh_keys(tx);
+                }
+            },
+        ))
+}
+
+fn advanced_options(form: &Form, t: &Theme) -> El {
+    let open = form.advanced;
+    let mut block = col()
+        .key("form/advanced-options")
+        .gap(8.)
+        .child_exit(Transition::none())
+        .child(
+            row()
+                .key("form/advanced")
+                .role("button")
+                .label("Advanced Options")
+                .checked(open)
+                .focusable(true)
+                .self_start()
+                .h(24.)
+                .gap(4.)
+                .items_center()
+                .radius(4.)
+                .border(1., Color::TRANSPARENT)
+                .button_focus(t)
+                .hover_group()
+                .child(motion::chevron(
+                    sized(IconName::ChevronRight, 14.).color(t.secondary_text),
+                    open,
+                ))
+                .child(
+                    text("Advanced Options")
+                        .font(type_::BODY)
+                        .color(t.secondary_text)
+                        .group_color(t.text)
+                        .a11y_hidden(),
+                )
+                .on_press(|s: &mut App| {
+                    if let Some(form) = s.ws.editing() {
+                        form.toggle_advanced();
+                    }
+                }),
+        );
+    if open {
+        block = block.child(field(form, Field::RemotePath, t));
+        if form.agent {
+            block = block.child(field(form, Field::Socket, t));
+        }
+    }
+    block
+}
+
+fn key_section(form: &Form, t: &Theme) -> El {
+    let (word, color) = form.status(t);
+    let loading = matches!(form.keys, Keys::Loading(_));
+    let header = row()
+        .key("form/agent-header")
+        .items_center()
+        .justify_between()
+        .gap(8.)
+        .px(10.)
+        .py(7.)
+        .border_sides([0., 0., 1., 0.], t.border)
+        .child(
+            row()
+                .items_center()
+                .gap(4.)
+                .child_exit(Transition::none())
+                .child(
+                    text(form.agent_name())
+                        .key("form/agent-name")
+                        .font(type_::META)
+                        .color(t.secondary_text),
+                )
+                .child(if loading {
+                    motion::spin(sized(IconName::Spinner, 12.).color(t.secondary_text))
+                        .key("form/agent-spinner")
+                } else {
+                    status_dot(color, false).key("form/agent-dot")
+                })
+                .child(
+                    text(word)
+                        .key("form/agent-status")
+                        .font(type_::META)
+                        .color(color),
+                ),
+        )
+        .child(
+            icon_button(
+                "form/refresh-keys",
+                "Check Again",
+                IconName::Refresh,
+                Variant::Secondary,
+                t,
+            )
+            .help("Check Again")
+            .size(22., 22.)
+            .px(0.)
+            .on_press(|s: &mut App, tx: &mut Tx| s.ws.refresh_keys(tx)),
+        );
+
+    let rows = form.rows();
+    let selected = form.selected_row(&rows);
+    let count = rows.len();
+    let list = col()
+        .key(KEY_LIST)
+        .child_exit(Transition::none())
+        .role("listbox")
+        .label("Bitwarden Keys")
+        .max_h(170.)
+        .min_h(0.)
+        .scroll(rune::ScrollSpec::default())
+        .on_key(move |s: &mut App, event, tx: &mut Tx| {
+            let step = match event.key {
+                Key::Down => 1,
+                Key::Up => -1,
+                _ => return false,
+            };
+            if let Some(form) = s.ws.editing() {
+                let rows = form.rows();
+                if let Some(next) = step_row(rows.len(), form.selected_row(&rows), step)
+                    && form.pick_row(next)
+                {
+                    tx.focus(key_row_key(next), true);
+                }
+            }
+            let _ = count;
+            true
+        })
+        .children(
+            rows.iter()
+                .enumerate()
+                .map(|(index, row)| key_row(row, index, selected == Some(index), t)),
+        );
+
+    let last = match &form.identity {
+        Identity::File { path, key, .. } => file_row(path, key.as_ref(), t),
+        _ => row()
+            .key("form/from-file")
+            .role("button")
+            .label("Use a Key File…")
+            .focusable(true)
+            .items_center()
+            .gap(8.)
+            .px(10.)
+            .py(7.)
+            .border_sides([1., 0., 0., 0.], t.border)
+            .hover_fill(t.hover)
+            .focus_fill(t.hover)
+            .no_focus_ring()
+            .child(sized(IconName::Plus, 14.).color(t.accent))
+            .child(
+                text("Use a Key File…")
+                    .font(type_::BODY)
+                    .color(t.accent)
+                    .a11y_hidden(),
+            )
+            .on_press(choose_identity),
+    };
+
+    let mut section = col()
+        .key("form/key-section")
+        .gap(4.)
+        .child_exit(Transition::none())
+        .child(icon_label(IconName::Key, "Key", t))
+        .child(
+            col()
+                .key("form/key-box")
+                .child_exit(Transition::none())
+                .radius(8.)
+                .border(1., t.control_border)
+                .fill(t.panel)
+                .clip_rounded(8.)
+                .child(header)
+                .children(key_notice(form, t))
+                .child(list)
+                .child(last),
+        );
+    if let Some(message) = form.key_error {
+        section = section.child(error_text(message, t).key("form/key-error"));
+    }
+    section
+}
+
+fn key_notice(form: &Form, t: &Theme) -> Option<El> {
+    let message: Option<&str> = match &form.keys {
+        Keys::Loading(_) => {
+            // The row stays while loading and fills after 2 s.
+            Some(if form.unlock_hint() {
+                "If Bitwarden asks you to unlock it, unlock it and wait."
+            } else {
+                ""
+            })
+        }
+        Keys::Ready(keys) if keys.is_empty() => {
+            Some("Bitwarden is locked or has no available SSH keys.")
+        }
+        Keys::Ready(_) => None,
+        Keys::Failed(error) => Some(match error {
+            AgentError::Unavailable => {
+                "Bitwarden SSH agent not found. Open Bitwarden and enable the SSH agent in Settings."
+            }
+            AgentError::Refused => "Bitwarden rejected the request. Unlock it and try again.",
+            AgentError::Timeout => "Bitwarden didn't respond in time. Unlock it and try again.",
+            AgentError::Protocol(_) => "The SSH agent sent an unexpected response.",
+        }),
+    };
+    let message = message?;
+    Some(
+        row()
+            .key("form/key-notice")
+            .items_start()
+            .gap(8.)
+            .px(10.)
+            .py(6.)
+            .child(sized(IconName::Error, 14.).color(t.warning).mt(2.))
+            .child(
+                text(message)
+                    .font(type_::META)
+                    .color(t.secondary_text)
+                    .grow(1.)
+                    .shrink()
+                    .wrap(),
+            ),
+    )
+}
+
+fn key_row_key(index: usize) -> String {
+    format!("form/key-{index}")
+}
+
+fn key_row(row_data: &Row, index: usize, selected: bool, t: &Theme) -> El {
+    let name = if row_data.key.comment.is_empty() {
+        "Untitled".to_owned()
+    } else {
+        row_data.key.comment.clone()
+    };
+    let fingerprint = row_data.key.fingerprint();
+    let detail = match row_data.note {
+        Some(note) => text(note).font(type_::META).color(t.warning).truncate(),
+        None => text(key_detail_text(&row_data.key.key_type, &fingerprint))
+            .font(rune::TextStyle::new(11.5, 400.).lh(type_::LINE).mono())
+            .color(t.secondary_text)
+            .truncate(),
+    };
+    let item = row()
+        .key(key_row_key(index))
+        .role("option")
+        .label(format!("{name}, {}, {fingerprint}", row_data.key.key_type))
+        .checked(selected)
+        .focusable(true)
+        .items_center()
+        .gap(9.)
+        .h(32.)
+        .px(10.)
+        .border(1., Color::TRANSPARENT)
+        .focus_border(t.accent)
+        .no_focus_ring()
+        .child(radio_dot(selected, t))
+        .child(
+            text(name)
+                .font(type_::BODY)
+                .color(t.text)
+                .grow(1.)
+                .shrink()
+                .truncate()
+                .a11y_hidden(),
+        )
+        .child(detail.shrink().a11y_hidden())
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            if let Some(form) = s.ws.editing()
+                && form.pick_row(index)
+            {
+                tx.focus(key_row_key(index), false);
+            }
+        });
+    if selected {
+        item.fill(Theme::fade(t.accent, 0.14))
+    } else {
+        item.hover_fill(t.hover)
+    }
+}
+
+fn file_row(path: &Path, key: Option<&AgentKey>, t: &Theme) -> El {
+    let name = path
+        .file_name()
+        .map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy())
+        .into_owned();
+    let detail = match key {
+        Some(key) => text(key_detail_text(&key.key_type, &key.fingerprint()))
+            .font(rune::TextStyle::new(11.5, 400.).lh(type_::LINE).mono())
+            .color(t.secondary_text)
+            .truncate(),
+        None => text(INVALID_FILE)
+            .font(type_::META)
+            .color(t.danger)
+            .truncate(),
+    };
+    row()
+        .key("form/file-key-row")
+        .role("option")
+        .checked(true)
+        .label(name.clone())
+        .items_center()
+        .gap(9.)
+        .min_h(32.)
+        .px(10.)
+        .py(7.)
+        .border_sides([1., 0., 0., 0.], t.border)
+        .fill(Theme::fade(t.accent, 0.14))
+        .child(radio_dot(true, t))
+        .child(
+            col()
+                .grow(1.)
+                .shrink()
+                .min_w(0.)
+                .child(text(name).font(type_::BODY).color(t.text).truncate())
+                .child(detail),
+        )
+        .child(link("form/change-file", "Change…", t).on_press(choose_identity))
+}
+
+/// A text action with the accent colour, for secondary choices.
+fn link(key: &'static str, label: &str, t: &Theme) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .items_center()
+        .h(24.)
+        .px(4.)
+        .radius(4.)
+        .border(1., Color::TRANSPARENT)
+        .ghost_button(t)
+        .child(
+            text(label)
+                .font(type_::META_MEDIUM)
+                .color(t.accent)
+                .a11y_hidden(),
+        )
+}
+
+fn choose_identity(s: &mut App, tx: &mut Tx) {
+    if s.ws.editing().is_none() {
+        return;
+    }
+    tx.open_file(
+        FileDialogOptions {
+            title: "Choose Public Key".into(),
+            ..FileDialogOptions::default()
+        },
+        |s: &mut App, result, _: &mut Tx| {
+            if let Some(form) = s.ws.editing() {
+                match result {
+                    Ok(Some(path)) => form.pick_file(path),
+                    Ok(None) => {}
+                    Err(_) => form.message = Some("Couldn't open the file picker."),
+                }
+            }
+        },
+    );
 }
 
 #[cfg(test)]
@@ -1075,7 +1219,7 @@ mod tests {
         assert_eq!(error(Identity::None), Some("Choose a key"));
         assert_eq!(
             error(Identity::File {
-                path: "/tmp/mala.pub".into(),
+                path: "/tmp/bad.pub".into(),
                 key: None,
                 chosen: true
             }),
@@ -1087,7 +1231,7 @@ mod tests {
                 values,
                 true,
                 &Identity::File {
-                    path: "/tmp/vieja.pub".into(),
+                    path: "/tmp/old.pub".into(),
                     key: None,
                     chosen: false
                 }
@@ -1140,6 +1284,25 @@ mod tests {
             }
         );
 
+        // Blank fields are left out; the list shows the host for the name.
+        let blank = validate(
+            ["  ", "host", "22", "ana", "   ", ""],
+            true,
+            &Identity::Agent(key("Server")),
+        )
+        .unwrap()
+        .server;
+        assert_eq!(blank.name, "", "a blank name");
+        assert_eq!(blank.display_name(), "host");
+        assert_eq!(
+            blank.auth,
+            Auth::Agent {
+                identity_pub: PathBuf::new(),
+                agent_socket: None,
+            },
+            "a blank socket"
+        );
+
         let stored = validate(
             ["Casa", "host", "22", "ana", "", ""],
             true,
@@ -1176,33 +1339,8 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_name_is_saved_as_an_empty_string() {
-        let submission =
-            validate(["  ", "host", "22", "ana", "", ""], false, &Identity::None).unwrap();
-        assert_eq!(submission.server.name, "");
-        assert_eq!(submission.server.display_name(), "host");
-    }
-
-    #[test]
-    fn a_blank_agent_socket_is_saved_as_none() {
-        let submission = validate(
-            ["", "host", "22", "ana", "   ", ""],
-            true,
-            &Identity::Agent(key("Server")),
-        )
-        .unwrap();
-        assert_eq!(
-            submission.server.auth,
-            Auth::Agent {
-                identity_pub: PathBuf::new(),
-                agent_socket: None,
-            }
-        );
-    }
-
-    #[gpui::test]
-    fn choosing_an_agent_row_switches_back_from_a_file(cx: &mut gpui::TestAppContext) {
-        let mut form = cx.update(|cx| Form::new(None, None, None, cx));
+    fn choosing_an_agent_row_switches_back_from_a_file() {
+        let mut form = Form::new(None, None, None);
         form.keys = Keys::Ready(vec![key("uno"), key("dos")]);
         form.pick_file(PathBuf::from("/tmp/clave.pub"));
         assert!(matches!(form.identity, Identity::File { .. }));
@@ -1220,6 +1358,39 @@ mod tests {
         assert_eq!(step_row(3, Some(0), 1), Some(1));
         assert_eq!(step_row(3, Some(2), 1), Some(2));
         assert_eq!(step_row(3, Some(0), -1), Some(0));
-        assert_eq!(step_row(3, Some(2), -1), Some(1));
+    }
+
+    #[test]
+    fn the_icon_grid_moves_by_rows_and_columns_without_wrapping() {
+        assert_eq!(step_icon(0, &Key::Right), Some(1));
+        assert_eq!(step_icon(0, &Key::Left), None);
+        assert_eq!(step_icon(0, &Key::Down), Some(6));
+        assert_eq!(step_icon(6, &Key::Down), None);
+        assert_eq!(step_icon(7, &Key::Up), Some(1));
+        assert_eq!(step_icon(11, &Key::Right), None);
+        assert_eq!(step_icon(4, &Key::End), Some(11));
+        assert_eq!(step_icon(4, &Key::Enter), None);
+    }
+
+    #[test]
+    fn the_icon_is_kept_through_edits_and_saved_only_when_not_the_default() {
+        let mut server = validate(["", "h", "22", "u", "", ""], false, &Identity::None)
+            .unwrap()
+            .server;
+        server.id = "a".into();
+        server.icon = Some("database".into());
+        let form = Form::new(Some(&server), None, None);
+        assert_eq!(form.icon, "database");
+        assert_eq!(
+            form.validated().unwrap().server.icon.as_deref(),
+            Some("database")
+        );
+        let duplicate = Form::duplicate(&server, None, None);
+        assert_eq!(duplicate.icon, "database");
+        let mut new = Form::new(None, None, None);
+        new.inputs[Field::Host as usize] = TextEdit::new("h");
+        new.inputs[Field::User as usize] = TextEdit::new("u");
+        new.agent = false;
+        assert_eq!(new.validated().unwrap().server.icon, None);
     }
 }

@@ -52,7 +52,7 @@ impl Fixture {
 
     fn state(&self, id: HarnessId) -> EntryState {
         let HarnessStatus::Detected { entry, .. } = detect(id, &self.env, &self.cmd) else {
-            panic!("{id:?} debería estar detectado");
+            panic!("{id:?} should be detected");
         };
         entry
     }
@@ -85,13 +85,13 @@ fn backup(path: &Path) -> PathBuf {
 fn original(id: HarnessId) -> &'static str {
     match id {
         HarnessId::Codex => {
-            "# General\nmodel = 'm'  # first\n\n# Keep\n[mcp_servers.otro] # server\ncommand   = 'other'\n\n[profiles.x]\nmodel = \"y\"\n# EOF\n"
+            "# General\nmodel = 'm'  # first\n\n# Keep\n[mcp_servers.other] # server\ncommand   = 'other'\n\n[profiles.x]\nmodel = \"y\"\n# EOF\n"
         }
         HarnessId::OpenCode => {
-            "{\r\n\t\"before\":7,\r\n\t\"mcp\": {\r\n\t\t\"servers\": {\r\n\t\t\t\"otro\": {\"type\":\"remote\", \"url\":\"https://example.com//server\"}\r\n\t\t},\r\n\t\t\"timeout\": 8\r\n\t},\r\n\t\"after\":true\r\n}"
+            "{\r\n\t\"before\":7,\r\n\t\"mcp\": {\r\n\t\t\"servers\": {\r\n\t\t\t\"other\": {\"type\":\"remote\", \"url\":\"https://example.com//server\"}\r\n\t\t},\r\n\t\t\"timeout\": 8\r\n\t},\r\n\t\"after\":true\r\n}"
         }
         _ => {
-            "{\n    \"before\":8.10e-5,\n    \"mcpServers\" : {\n        \"otro\": {\"command\":\"other\"}\n    },\n    \"after\":true\n}\n"
+            "{\n    \"before\":8.10e-5,\n    \"mcpServers\" : {\n        \"other\": {\"command\":\"other\"}\n    },\n    \"after\":true\n}\n"
         }
     }
 }
@@ -208,7 +208,7 @@ fn preserves_other_servers_order_bytes_permissions_and_mtime() {
         assert_eq!(second.action, Action::AlreadyUpToDate, "{id:?}");
         assert_eq!(second.backup, None);
         assert_eq!(fs::metadata(&f.path).unwrap().modified().unwrap(), mtime);
-        assert!(bytes.contains("otro") && f.state(id) == EntryState::Installed);
+        assert!(bytes.contains("other") && f.state(id) == EntryState::Installed);
         if id == HarnessId::OpenCode {
             assert!(bytes.contains("\r\n\t\t\t\"vela\":"));
             assert!(!bytes.ends_with('\n'));
@@ -395,7 +395,7 @@ fn conflict_descriptions_only_show_the_program_or_remote_host() {
     let program = format!("other\n{}", "é".repeat(250));
     f.put(&serde_json::json!({"mcpServers":{"vela":{"command":program}}}).to_string());
     let EntryState::Conflict { found } = f.state(id) else {
-        panic!("se esperaba un conflicto");
+        panic!("expected a conflict");
     };
     assert!(found.starts_with("other�") && found.ends_with('…'));
     assert_eq!(found.chars().count(), 201);
@@ -488,7 +488,7 @@ fn concurrent_change_retries_once_then_leaves_the_other_writer_intact() {
                 calls += 1;
                 if calls <= writes {
                     // Preserve length and mtime so the retry also exercises the content hash.
-                    let name = if calls == 1 { "otro" } else { "ext1" };
+                    let name = if calls == 1 { "other" } else { "ext1" };
                     external = external.replacen(name, if calls == 1 { "ext1" } else { "ext2" }, 1);
                     fs::write(&f.path, &external).unwrap();
                     fs::OpenOptions::new()
@@ -521,7 +521,7 @@ fn concurrent_change_retries_once_then_leaves_the_other_writer_intact() {
 fn opencode_legacy_and_jsonc_preserve_the_active_shape() {
     let id = HarnessId::OpenCode;
     let mut f = Fixture::new(id);
-    let legacy = r#"{"mcp":{"otro":{"type":"remote"}},"a":4}"#;
+    let legacy = r#"{"mcp":{"other":{"type":"remote"}},"a":4}"#;
     f.put(legacy);
     f.install(id, &DEFAULT).unwrap();
     let data: serde_json::Value = serde_json::from_slice(&fs::read(&f.path).unwrap()).unwrap();
@@ -533,7 +533,7 @@ fn opencode_legacy_and_jsonc_preserve_the_active_shape() {
     fs::remove_file(backup(&f.path)).unwrap();
     for extension in ["json", "jsonc"] {
         f.path.set_extension(extension);
-        let jsonc = r#"{"mcp": {/* A note */ "otro": {"type": "remote"},}, "literal": "https://example.org/*text*/,}"}"#;
+        let jsonc = r#"{"mcp": {/* A note */ "other": {"type": "remote"},}, "literal": "https://example.org/*text*/,}"}"#;
         f.put(jsonc);
         assert_eq!(f.install(id, &DEFAULT).unwrap().action, Action::Created);
         assert_eq!(f.state(id), EntryState::Installed);
@@ -550,7 +550,7 @@ fn opencode_legacy_and_jsonc_preserve_the_active_shape() {
     let json = f.path.with_extension("json");
     fs::write(&json, "{}").unwrap();
     let HarnessStatus::ManualRequired { snippet, .. } = detect(id, &f.env, &f.cmd) else {
-        panic!("se esperaba edición manual por coexistencia de archivos");
+        panic!("expected a manual edit, as both files exist");
     };
     let snippet: serde_json::Value = serde_json::from_str(&snippet).unwrap();
     assert_eq!(snippet["mcp"]["vela"]["enabled"], true);
@@ -575,8 +575,8 @@ fn opencode_jsonc_v2_round_trip_preserves_comments_trailing_commas_and_crlf() {
     f.path.set_extension("jsonc");
     for last_member in [
         "",
-        "\t\t\t\"otro\": {\"type\":\"remote\"} /* ñ, */, // last member\n",
-        "\t\t\t\"otro\": {\"type\":\"remote\"} // last member\n",
+        "\t\t\t\"other\": {\"type\":\"remote\"} /* ñ, */, // last member\n",
+        "\t\t\t\"other\": {\"type\":\"remote\"} // last member\n",
     ] {
         let initial = format!(
             "// root\n{{\n\t\"mcp\": {{\n\t\t\"servers\": {{ // before members\n{last_member}\t\t\t/* end of servers */\n\t\t}},\n\t}},\n}} // EOF"
@@ -689,7 +689,7 @@ fn opencode_jsonc_rejects_unclosed_comments_and_invalid_json() {
 fn codex_removes_subtables_and_defers_inline_tables() {
     let id = HarnessId::Codex;
     let f = Fixture::new(id);
-    let first = "[mcp_servers.otro] # other\ncommand = 'otro'\n";
+    let first = "[mcp_servers.other] # other\ncommand = 'other'\n";
     let last = "\n# Keep\n[profiles.x]\nmodel = 'm'\n";
     let configured = expected(id, &f.cmd) + "[mcp_servers.vela.env]\nVAR = 'v'\n";
     f.put(&format!("{first}{configured}{last}"));
@@ -906,11 +906,11 @@ fn cursor_detects_the_official_agent_alias_without_accepting_an_unrelated_agent(
 fn unified_diff_has_valid_zero_line_ranges_and_retains_line_endings() {
     assert_eq!(
         unified_diff("", "new\n"),
-        "--- original\n+++ propuesta\n@@ -0,0 +1,1 @@\n+new\n"
+        "--- original\n+++ proposed\n@@ -0,0 +1,1 @@\n+new\n"
     );
     assert_eq!(
         unified_diff("same\r\nold", "same\r\nnew\r\n"),
-        "--- original\n+++ propuesta\n@@ -2,1 +2,1 @@\n-old\n\\ No newline at end of file\n+new\r\n"
+        "--- original\n+++ proposed\n@@ -2,1 +2,1 @@\n-old\n\\ No newline at end of file\n+new\r\n"
     );
 }
 
@@ -920,7 +920,7 @@ fn codex_preserves_other_records_with_crlf_and_no_final_newline() {
     let f = Fixture::new(id);
     for newline in ["\n", "\r\n"] {
         let original =
-            "model = 'm'\n\n[mcp_servers.otro] # keep\ncommand = 'other'".replace('\n', newline);
+            "model = 'm'\n\n[mcp_servers.other] # keep\ncommand = 'other'".replace('\n', newline);
         f.put(&original);
         f.install(id, &DEFAULT).unwrap();
         let updated = fs::read_to_string(&f.path).unwrap();

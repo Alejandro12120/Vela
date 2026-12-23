@@ -1,18 +1,19 @@
-//! Núcleo del sistema MCP de Vela (Fases M1 a M4).
+//! The core of Vela's MCP system.
 //!
-//! Este crate no depende de GPUI ni de la interfaz: contiene el esquema de
-//! `mcp.toml`, los perfiles de permisos, el ámbito de rutas locales y remotas,
-//! el validador estructurado de comandos, las autorizaciones temporales por operación, el
-//! [`PolicyEngine`] que decide con explicación en español, el almacén de
-//! copias de seguridad, el parcheador de texto y el ejecutor de las 15
-//! herramientas v1 sobre `vela_core::Session`. El transporte stdio puede
-//! usar sesiones SSH propias o reenviar las llamadas a Vela por IPC local.
+//! This crate doesn't depend on the interface: it holds the `mcp.toml` schema,
+//! the permission profiles, the scopes of local and remote paths, the
+//! structured command validator, the temporary permissions per operation, the
+//! [`PolicyEngine`] that decides and explains itself, the backup storage, the
+//! text patcher and the executor of the 15 v1 tools over `vela_core::Session`.
+//! The stdio transport can use SSH sessions of its own or forward calls to Vela
+//! over local IPC.
 //!
-//! El motor de políticas es puro. El ejecutor hace E/S únicamente después de
-//! que la política permita la acción o de que la persona haya aprobado una
-//! llamada `Ask`, y vuelve a evaluar la política en ese segundo caso.
+//! The policy engine is pure. The executor does I/O only after the policy
+//! allows the action or the person has approved an `Ask` call, and in that
+//! second case it evaluates the policy again.
 //!
-//! IPC local autenticado: sockets Unix o named pipes de Windows del mismo usuario.
+//! Local IPC is authenticated: Unix sockets or Windows named pipes of the same
+//! user.
 
 pub mod checks;
 pub mod cli;
@@ -35,7 +36,7 @@ pub mod tools;
 pub use command::{CommandCheck, CommandError, CommandWarning, OperatorKind, Token};
 pub use config::{
     Decision, ExecMode, HeadlessAskBehavior, McpConfig, RollbackConfig, ServerAvailability,
-    ServerMcpPolicy, to_json,
+    ServerMcpPolicy,
 };
 pub use executor::{
     ApprovalMode, ApprovalPreview, ChmodOutput, DeleteOutput, DescribePermissionsInput,

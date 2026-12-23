@@ -174,22 +174,13 @@ jobs:
           python="$(command -v python3 || command -v python)"
           "$python" scripts/release-version.py --stamp "$VERSION"
 
+      # The build links only libc: Rune opens Wayland, xkbcommon and Vulkan at
+      # run time. The tests need fonts, fontconfig and OpenSSH.
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config \
-            libwayland-dev \
-            libxkbcommon-dev \
-            libxkbcommon-x11-dev \
-            libvulkan-dev \
-            libfontconfig1-dev \
-            libfreetype-dev \
-            libx11-dev \
-            libxcb1-dev \
-            libxcb-shape0-dev \
-            libxcb-xfixes0-dev \
             fontconfig \
             fonts-dejavu-core \
             openssh-client \
@@ -200,8 +191,18 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
-          toolchain: '1.98.1'
+          toolchain: '1.99.1'
           components: rustfmt, clippy
+
+      # vela-app builds against Rune's pinned commit with docs/upstream/*.patch
+      # applied. It lives outside the workspace so that rust-cache keeps its
+      # artifacts, and comes first because the cache key reads .cargo/config.toml.
+      - name: Prepare the patched Rune source
+        shell: bash
+        run: |
+          # windows-latest provides python but not python3.
+          python="$(command -v python3 || command -v python)"
+          "$python" scripts/rune-source.py --dir "$RUNNER_TEMP/rune-source"
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -234,9 +235,13 @@ jobs:
           ASSET: ${{ matrix.asset }}
         run: |
           stage="dist/vela-${VERSION}-linux-x86_64"
-          mkdir -p "$stage/icons"
+          mkdir -p "$stage/icons" "$stage/licenses"
           cp target/release/vela "$stage/vela"
           cp LICENSE "$stage/LICENSE"
+          # The fonts and icons built into the binary.
+          cp crates/vela-app/assets/fonts/LICENSE "$stage/licenses/IBM-Plex.txt"
+          cp packaging/licenses/Inter.txt "$stage/licenses/Inter.txt"
+          cp crates/vela-app/assets/icons/LICENSE "$stage/licenses/Lucide.txt"
           cp -R dist-icons/linux/hicolor "$stage/icons/hicolor"
           cat > "$stage/vela.desktop" <<'EOF'
           [Desktop Entry]
@@ -260,9 +265,12 @@ jobs:
           ASSET: ${{ matrix.asset }}
         run: |
           app="dist/Vela.app"
-          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/licenses"
           cp target/release/vela "$app/Contents/MacOS/vela"
           cp LICENSE "$app/Contents/Resources/LICENSE"
+          # The font and icons built into the binary.
+          cp packaging/licenses/Inter.txt "$app/Contents/Resources/licenses/Inter.txt"
+          cp crates/vela-app/assets/icons/LICENSE "$app/Contents/Resources/licenses/Lucide.txt"
           iconutil -c icns dist-icons/macos/Vela.iconset -o "$app/Contents/Resources/Vela.icns"
           chmod 0755 "$app/Contents/MacOS/vela"
           cat > "$app/Contents/Info.plist" <<EOF
@@ -310,9 +318,12 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $stage = "dist/vela-$env:VERSION-windows-x86_64"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          New-Item -ItemType Directory -Force -Path "$stage/licenses" | Out-Null
           Copy-Item -LiteralPath target/release/vela.exe -Destination "$stage/vela.exe"
           Copy-Item -LiteralPath LICENSE -Destination "$stage/LICENSE"
+          # The font and icons built into the binary.
+          Copy-Item -LiteralPath packaging/licenses/Inter.txt -Destination "$stage/licenses/Inter.txt"
+          Copy-Item -LiteralPath crates/vela-app/assets/icons/LICENSE -Destination "$stage/licenses/Lucide.txt"
           Compress-Archive -Path $stage -DestinationPath "dist/$env:ASSET" -CompressionLevel Optimal
           Remove-Item -LiteralPath $stage -Recurse -Force
 

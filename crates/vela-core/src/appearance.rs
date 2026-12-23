@@ -496,7 +496,7 @@ fn slug(name: &str) -> String {
 
 pub fn new_theme_id<'a>(name: &str, existing: impl IntoIterator<Item = &'a str>) -> String {
     let slug = slug(name);
-    let base = if slug.is_empty() { "tema" } else { &slug };
+    let base = if slug.is_empty() { "theme" } else { &slug };
     let existing: std::collections::HashSet<String> =
         existing.into_iter().map(str::to_ascii_lowercase).collect();
     let mut id = base.to_owned();
@@ -599,10 +599,10 @@ pub const VELA_LIGHT: Colors = Colors {
     text: 0x292929ff,
     secondary_text: 0x5d5d5dff,
     border: 0xf2f2f2ff,
-    selection: 0xf5f5f5ff,
+    selection: 0xebebebff,
     accent: 0x2563ebff,
     control_border: 0x8a8a8aff,
-    hover: 0xf8f8f8ff,
+    hover: 0xf4f4f4ff,
     primary: 0x292929ff,
     primary_text: 0xffffffff,
     primary_hover: 0x414141ff,
@@ -623,11 +623,11 @@ pub const VELA_DARK: Colors = Colors {
     panel: 0x1c1c1cff,
     text: 0xe5e5e5ff,
     secondary_text: 0xa1a1a1ff,
-    border: 0x282828ff,
-    selection: 0x2c2c2cff,
+    border: 0x303030ff,
+    selection: 0x343434ff,
     accent: 0x60a5faff,
     control_border: 0x747474ff,
-    hover: 0x282828ff,
+    hover: 0x2b2b2bff,
     primary: 0xe5e5e5ff,
     primary_text: 0x1c1c1cff,
     primary_hover: 0xc9c9c9ff,
@@ -641,6 +641,62 @@ pub const VELA_DARK: Colors = Colors {
     danger_bg: 0x3c2020ff,
     terminal: TerminalColors::EMPTY,
 };
+
+/// The 16 ANSI colours for a light background: black to white, then bright.
+/// Whites are greys here, so that text in any of them reads on the background.
+pub const ANSI_LIGHT: [u32; 16] = [
+    0x1f1f1fff, 0xb91c1cff, 0x166534ff, 0x8a4b08ff, 0x1d4ed8ff, 0x9d2a93ff, 0x0b6470ff, 0x5d5d5dff,
+    0x6b6b6bff, 0xd01f1fff, 0x1a7a3cff, 0x9a5b00ff, 0x2563ebff, 0xb832adff, 0x0e7480ff, 0x707070ff,
+];
+
+/// The same for a dark background. Black stays a surface: as text it needs
+/// `Palette::legible` in vela-terminal.
+pub const ANSI_DARK: [u32; 16] = [
+    0x4d4d4dff, 0xf0776eff, 0x5cc46fff, 0xd9b13bff, 0x6aa5f7ff, 0xd88be0ff, 0x4cc3cfff, 0xd4d4d4ff,
+    0x8f8f8fff, 0xfca5a5ff, 0x86efacff, 0xfcd34dff, 0x93c5fdff, 0xf0abfcff, 0x7ee6eeff, 0xffffffff,
+];
+
+impl Colors {
+    /// Every terminal colour: the theme's own, and for each one it leaves out,
+    /// one that goes with its interface colours. So a terminal without colours
+    /// of its own has the background and text of the rest of the window.
+    pub fn terminal_colors(&self) -> TerminalColors {
+        let own = &self.terminal;
+        let background = own.background.unwrap_or(self.background) | 255;
+        let best = |a: u32, b: u32| {
+            if contrast(a, background) >= contrast(b, background) {
+                a
+            } else {
+                b
+            }
+        };
+        // The theme's text, unless it gave the terminal another background.
+        let text = if contrast(self.text, background) >= 4.5 {
+            self.text
+        } else {
+            best(VELA_LIGHT.text, VELA_DARK.text)
+        };
+        let foreground = own.foreground.unwrap_or(text);
+        let ansi = if best(VELA_LIGHT.text, VELA_DARK.text) == VELA_LIGHT.text {
+            ANSI_LIGHT
+        } else {
+            ANSI_DARK
+        };
+        TerminalColors {
+            foreground: Some(foreground),
+            background: Some(background),
+            cursor: own.cursor.or(Some(foreground)),
+            cursor_text: own.cursor_text.or(Some(background)),
+            selection_foreground: own.selection_foreground.or(Some(foreground)),
+            selection_background: own.selection_background.or(Some(mix(
+                background,
+                self.accent | 255,
+                0.24,
+            ))),
+            ansi: std::array::from_fn(|index| own.ansi[index].or(Some(ansi[index]))),
+        }
+    }
+}
 
 pub fn builtin_themes() -> Vec<ThemeDef> {
     [
@@ -796,7 +852,7 @@ mod tests {
             (next.id.as_str(), next.name.as_str()),
             ("vela-3", "Vela (3)")
         );
-        assert_eq!(new_theme_id("✨", ["tema"]), "tema-2");
+        assert_eq!(new_theme_id("✨", ["theme"]), "theme-2");
     }
 
     #[test]
@@ -850,5 +906,25 @@ mod tests {
                 assert!(control_min >= 3., "{} {variant}: {control_min}", theme.name);
             }
         }
+    }
+
+    #[test]
+    fn terminal_colors_come_from_the_theme_and_keep_its_own() {
+        for (colors, ansi) in [(VELA_LIGHT, ANSI_LIGHT), (VELA_DARK, ANSI_DARK)] {
+            let terminal = colors.terminal_colors();
+            assert_eq!(terminal.background, Some(colors.background));
+            assert_eq!(terminal.foreground, Some(colors.text));
+            assert_eq!(terminal.ansi, ansi.map(Some));
+        }
+        // A dark terminal in a light theme gets light text and the dark set,
+        // around what the theme sets itself.
+        let mut colors = VELA_LIGHT;
+        colors.terminal.background = Some(0x101820ff);
+        colors.terminal.ansi[1] = Some(0x112233ff);
+        let terminal = colors.terminal_colors();
+        assert_eq!(terminal.background, Some(0x101820ff));
+        assert_eq!(terminal.foreground, Some(VELA_DARK.text));
+        assert_eq!(terminal.ansi[1], Some(0x112233ff));
+        assert_eq!(terminal.ansi[2], Some(ANSI_DARK[2]));
     }
 }

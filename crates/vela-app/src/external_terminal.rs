@@ -1,3 +1,6 @@
+//! External terminals for "Open in …" and "Run in …": the presets, their
+//! detection order and their launch arguments.
+
 use std::{
     env,
     ffi::OsString,
@@ -100,17 +103,16 @@ pub struct Installed {
     path: PathBuf,
 }
 
+#[derive(Clone, Default)]
 pub struct ExternalTerminals {
     pub installed: Vec<Installed>,
     pub preferred: Option<String>,
 }
 
-impl gpui::Global for ExternalTerminals {}
-
 impl ExternalTerminals {
-    pub fn selected(cx: &gpui::App) -> Option<&Installed> {
-        let terminals = cx.try_global::<Self>()?;
-        select(&terminals.installed, terminals.preferred.as_deref())
+    /// The preferred installed terminal, or the first one (Kitty first).
+    pub fn selected(&self) -> Option<&Installed> {
+        select(&self.installed, self.preferred.as_deref())
     }
 }
 

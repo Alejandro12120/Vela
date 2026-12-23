@@ -1,4 +1,4 @@
-//! Sesiones SSH reales y tráfico NDJSON a través de pipes anónimos del SO.
+//! Real SSH sessions and NDJSON traffic through anonymous OS pipes.
 #![cfg(unix)]
 
 mod common;
@@ -158,6 +158,7 @@ impl Environment {
             },
             initial_remote_path: None,
             pinned: false,
+            icon: None,
         };
         let password = Server {
             id: "pw".into(),
@@ -239,7 +240,7 @@ struct NeverLaunch;
 
 impl VelaLauncher for NeverLaunch {
     fn launch(&self, _: &RuntimeOptions) -> io::Result<()> {
-        panic!("esta prueba no debe abrir Vela")
+        panic!("this test must not open Vela")
     }
 }
 
@@ -308,18 +309,18 @@ fn approved_gui(
             if let Some(path) = &*old_control_dir.lock().unwrap() {
                 assert!(
                     !path.exists(),
-                    "headless aún conserva su ControlPath antes de reenviar"
+                    "headless still keeps its ControlPath before forwarding"
                 );
             }
             calls.fetch_add(1, Ordering::Relaxed);
             let pending = tool.clone().execute(&executor, ApprovalMode::Normal).await;
             if let Ok(ToolOutcome::NeedsApproval { preview, .. }) = &pending {
                 assert_eq!(preview.operation, "fs_patch");
-                assert_eq!(preview.agent_reason.as_deref(), Some("corregir notas"));
+                assert_eq!(preview.agent_reason.as_deref(), Some("fix the notes"));
                 context.progress.report(Progress {
                     progress: 4,
                     total: None,
-                    message: "Esperando aprobación humana".into(),
+                    message: "Waiting for a person's approval".into(),
                 });
                 sleep(Duration::from_millis(40)).await;
                 return Ok(ToolResponse::from_outcome(
@@ -336,8 +337,8 @@ async fn patch(stdio: &mut Stdio, path: &Path) -> Value {
         4,
         "fs_patch",
         json!({
-            "server_id": "srv", "path": path, "reason": "corregir notas",
-            "edits": [{"old_text": "original", "new_text": "corregido"}],
+            "server_id": "srv", "path": path, "reason": "fix the notes",
+            "edits": [{"old_text": "original", "new_text": "fixed"}],
         }),
     );
     request["params"]["_meta"] = json!({"progressToken": "review"});
@@ -347,7 +348,7 @@ async fn patch(stdio: &mut Stdio, path: &Path) -> Value {
         let reply = stdio.receive().await;
         if reply["method"] == "notifications/progress" {
             assert_eq!(reply["params"]["progressToken"], "review");
-            awaiting_human |= reply["params"]["message"] == "Esperando aprobación humana";
+            awaiting_human |= reply["params"]["message"] == "Waiting for a person's approval";
         } else {
             assert_eq!(reply["id"], 4);
             assert!(awaiting_human, "{reply}");
@@ -391,7 +392,7 @@ async fn bridge_forwards_real_ssh_patch_with_approval_rollback_and_exec() {
     assert_eq!(content(&result)["content"], "original");
     assert!(env.ssh_control_socket().is_none());
     let patched = patch(&mut stdio, &notes).await;
-    assert_eq!(fs::read_to_string(&notes).unwrap(), "corregido\n");
+    assert_eq!(fs::read_to_string(&notes).unwrap(), "fixed\n");
     let (_, saved) = executor
         .rollback
         .get_snapshot(patched["backup_id"].as_str().unwrap(), SystemTime::now())
@@ -526,7 +527,7 @@ async fn headless_uses_isolated_ssh_fails_closed_and_cleans_up_at_eof() {
         result["content"][0]["text"]
             .as_str()
             .unwrap()
-            .contains("contraseña")
+            .contains("password")
     );
 
     let empty = env.file("empty");
@@ -599,7 +600,7 @@ impl VelaLauncher for LaunchFixture {
             .lock()
             .unwrap()
             .take()
-            .expect("Vela se abre una sola vez");
+            .expect("Vela opens only once");
         let task = tokio::spawn(async move {
             sleep(Duration::from_millis(50)).await;
             IpcServer::bind(path)
@@ -652,7 +653,7 @@ async fn open_vela_handoff_releases_headless_ssh_and_forwards_later_calls() {
     let result = stdio
         .call(5, "fs_read", json!({"server_id": "srv", "path": notes}))
         .await;
-    assert_eq!(content(&result)["content"], "corregido");
+    assert_eq!(content(&result)["content"], "fixed");
     assert_eq!(calls.load(Ordering::Relaxed), 2);
 
     stdio.close().await;
@@ -746,6 +747,7 @@ async fn next_stdio_call_uses_updated_policy_and_disabled_switch() {
             auth: Auth::Password,
             initial_remote_path: None,
             pinned: false,
+            icon: None,
         }],
     )
     .unwrap();

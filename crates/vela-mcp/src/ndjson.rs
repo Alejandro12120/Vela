@@ -1,4 +1,4 @@
-//! Framing acotado y seguro frente a la cancelación de una lectura en select.
+//! Bounded framing, safe when a read inside `select` is cancelled.
 
 use std::io;
 
@@ -21,7 +21,7 @@ pub(crate) async fn read<R: AsyncBufRead + Unpin>(
         if frame.len() + length > MAX_FRAME {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Mensaje demasiado grande",
+                "The message is too large.",
             ));
         }
         frame.extend_from_slice(&received[..length]);
@@ -40,7 +40,7 @@ pub(crate) async fn write<W: AsyncWrite + Unpin>(
     if frame.len() > MAX_FRAME {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Respuesta demasiado grande",
+            "The response is too large.",
         ));
     }
     frame.push(b'\n');

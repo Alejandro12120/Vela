@@ -28,7 +28,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
-          toolchain: '1.98.1'
+          toolchain: '1.99.1'
           components: rustfmt, clippy
 
       - name: Check formatting
@@ -44,7 +44,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
-          toolchain: '1.98.1'
+          toolchain: '1.99.1'
           targets: aarch64-linux-android
           components: clippy
 
@@ -78,22 +78,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      # The build links only libc: Rune opens Wayland, xkbcommon and Vulkan at
+      # run time. The tests need fonts, fontconfig and OpenSSH.
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config \
-            libwayland-dev \
-            libxkbcommon-dev \
-            libxkbcommon-x11-dev \
-            libvulkan-dev \
-            libfontconfig1-dev \
-            libfreetype-dev \
-            libx11-dev \
-            libxcb1-dev \
-            libxcb-shape0-dev \
-            libxcb-xfixes0-dev \
             fontconfig \
             fonts-dejavu-core \
             openssh-client \
@@ -104,8 +95,18 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
-          toolchain: '1.98.1'
+          toolchain: '1.99.1'
           components: rustfmt, clippy
+
+      # vela-app builds against Rune's pinned commit with docs/upstream/*.patch
+      # applied. It lives outside the workspace so that rust-cache keeps its
+      # artifacts, and comes first because the cache key reads .cargo/config.toml.
+      - name: Prepare the patched Rune source
+        shell: bash
+        run: |
+          # windows-latest provides python but not python3.
+          python="$(command -v python3 || command -v python)"
+          "$python" scripts/rune-source.py --dir "$RUNNER_TEMP/rune-source"
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2

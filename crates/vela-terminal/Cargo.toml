@@ -1,0 +1,16 @@
+[package]
+name = "vela-terminal"
+version = "0.2.1"
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Vela's integrated terminal engine: the alacritty_terminal grid, PTY, imported configuration and key/mouse encoding, independent of any UI toolkit"
+
+[dependencies]
+alacritty_terminal = { version = "=0.26.0", default-features = false }
+libc = "=0.2.191"
+toml = "=1.2.1"
+vela-core = { path = "../vela-core" }
+
+[dev-dependencies]
+tempfile = "=3.27.0"

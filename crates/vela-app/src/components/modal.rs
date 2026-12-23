@@ -1,237 +1,228 @@
-use gpui::{
-    Animation, AnimationExt, AnyElement, Bounds, Context, Div, FocusHandle, FontWeight,
-    MouseButton, Rgba, ScrollHandle, SharedString, actions, canvas, div, ease_out_quint, fill,
-    linear_color_stop, linear_gradient, point, prelude::*, px, size,
-};
+//! The dialog: a 448 px panel with 16 px padding and 12 px gaps on the raised
+//! surface, a medium 16 px title with an optional 18 px lead icon, over a faded
+//! overlay. The panel rises 6 px. A dialog that takes another's place in the same
+//! overlay replaces it at once.
+
+use rune::{Color, El, Transition, Tx, col, el, row, text};
 
 use super::motion;
 use crate::{
-    icons::{IconName, icon},
-    theme::Theme,
+    icons::{IconName, sized},
+    theme::{Theme, type_},
 };
 
-actions!(dialog, [Confirm, Cancel, Next, Previous]);
+pub const WIDTH: f32 = 448.;
 
-/// An 18 px icon before the title. The tone matches the dialog: danger for
-/// deletions, warning for conflicts, accent or neutral for prompts.
-pub type Lead = Option<(IconName, Rgba)>;
+pub type Lead = Option<(IconName, Color)>;
 
-/// The backdrop intercepts pointer input. Tab wraps within the active dialog.
 #[allow(clippy::too_many_arguments)]
-pub fn overlay<T: 'static>(
-    title: impl Into<SharedString>,
+pub fn overlay<S: 'static>(
+    key: &'static str,
+    title: &str,
     lead: Lead,
-    body: AnyElement,
-    footer: AnyElement,
-    focus: &FocusHandle,
-    last: &FocusHandle,
-    theme: Theme,
+    body: El,
+    footer: El,
+    t: &Theme,
     dismiss_on_backdrop: bool,
-    cx: &Context<T>,
-) -> Div {
-    overlay_with_width(
+    dismiss: impl Fn(&mut S, &mut Tx) + 'static,
+) -> El {
+    let panel = panel(
+        key,
         title,
         lead,
         body,
         footer,
-        focus,
-        last,
-        theme,
+        WIDTH,
+        t,
         dismiss_on_backdrop,
-        px(448.),
-        "Dialog",
-        None,
-        cx,
-    )
+        dismiss,
+    );
+    backdrop(key, panel, t)
 }
 
+/// The dialog's panel, at most `width` wide.
 #[allow(clippy::too_many_arguments)]
-pub fn overlay_with_width<T: 'static>(
-    title: impl Into<SharedString>,
+pub fn panel<S: 'static>(
+    key: &'static str,
+    title: &str,
     lead: Lead,
-    body: AnyElement,
-    footer: AnyElement,
-    focus: &FocusHandle,
-    last: &FocusHandle,
-    theme: Theme,
+    body: El,
+    footer: El,
+    width: f32,
+    t: &Theme,
     dismiss_on_backdrop: bool,
-    width: gpui::Pixels,
-    key_context: &'static str,
-    scroll: Option<&gpui::ScrollHandle>,
-    cx: &Context<T>,
-) -> Div {
-    let title = title.into();
-    let overlay = theme.overlay;
-    let reduce_motion = cx.reduce_motion();
-    let backdrop = div()
-        .absolute()
-        .inset_0()
-        .when(dismiss_on_backdrop, |backdrop| {
-            backdrop.on_mouse_down(MouseButton::Left, |_, window, cx| {
-                cx.stop_propagation();
-                window.dispatch_action(Box::new(Cancel), cx);
-            })
-        });
-    let backdrop = if reduce_motion {
-        backdrop.bg(overlay).into_any_element()
-    } else {
-        backdrop
-            .with_animation(
-                "modal-backdrop",
-                Animation::new(motion::FAST).with_easing(ease_out_quint()),
-                move |backdrop, t| backdrop.bg(overlay.opacity(t)),
-            )
-            .into_any_element()
-    };
-    let scroller = div().id("dialog-body").min_h_0().overflow_y_scroll();
-    let body = if let Some(scroll) = scroll {
-        div()
-            .relative()
-            .flex()
-            .flex_col()
-            .min_h_0()
-            .child(
-                scroller
-                    .track_scroll(scroll)
-                    .pr_3()
-                    .child(div().pb_4().child(body)),
-            )
-            .child(scroll_indicator(scroll, theme, true))
-            .into_any_element()
-    } else {
-        scroller.child(body).into_any_element()
-    };
-    let panel = div()
-        .id("modal")
-        .when(dismiss_on_backdrop, |panel| panel.occlude())
-        .role(gpui::Role::Dialog)
-        .aria_label(title.clone())
-        .tab_index(-1)
-        .tab_group()
-        .tab_stop(false)
-        .track_focus(focus)
-        .key_context(key_context)
-        .on_action({
-            let scope = focus.clone();
-            cx.listener(move |_, _: &Next, window, cx| {
-                window.focus_next(cx);
-                if !scope.contains_focused(window, cx) {
-                    scope.focus(window, cx);
-                    window.focus_next(cx);
-                }
-            })
-        })
-        .on_action({
-            let scope = focus.clone();
-            let last = last.clone();
-            cx.listener(move |_, _: &Previous, window, cx| {
-                window.focus_prev(cx);
-                if !scope.contains_focused(window, cx) {
-                    last.focus(window, cx);
-                }
-            })
-        })
+    dismiss: impl Fn(&mut S, &mut Tx) + 'static,
+) -> El {
+    col()
+        .key(key)
+        .child_exit(Transition::none())
+        .role("dialog")
+        .label(title)
+        .modal_tx(dismiss_on_backdrop, dismiss)
         .w_full()
         .max_w(width)
         .max_h_full()
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .p_4()
-        .rounded(px(8.))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.raised)
-        .shadow(vec![gpui::BoxShadow {
-            color: theme.overlay,
-            inset: false,
-            offset: point(px(0.), px(4.)),
-            blur_radius: px(16.),
-            spread_radius: px(0.),
-        }])
+        .min_h(0.)
+        .gap(12.)
+        .padding(16.)
+        .radius(8.)
+        .border(1., t.border)
+        .fill(t.raised)
+        .shadow(4., 16., t.overlay)
         .child(
-            div()
-                .flex_none()
-                .flex()
+            row()
+                .key(format!("{key}/title"))
+                .child_exit(Transition::none())
+                .gap(8.)
                 .items_center()
-                .gap_2()
-                .font_weight(FontWeight::MEDIUM)
-                .text_size(px(16.))
-                .when_some(lead, |row, (name, color)| {
-                    row.child(icon(name).size(px(18.)).text_color(color))
-                })
-                .child(div().min_w_0().child(title)),
+                .children(lead.map(|(name, color)| sized(name, 18.).key("lead").color(color)))
+                .child(
+                    text(title)
+                        .key("text")
+                        .font(type_::TITLE)
+                        .color(t.text)
+                        .shrink()
+                        .truncate(),
+                ),
         )
-        .child(body)
-        .child(footer);
-    let panel = if reduce_motion {
-        panel.into_any_element()
-    } else {
-        motion::appear(panel, "modal-dialog", 6., motion::BASE).into_any_element()
-    };
-    div()
-        .absolute()
-        .inset_0()
-        .p_4()
-        .flex()
-        .items_center()
-        .justify_center()
-        .occlude()
-        .child(backdrop)
-        .child(panel)
+        // The body gives way first when the window is short, so a scrolling
+        // body keeps the title and footer in view.
+        .child(
+            col()
+                .key(format!("{key}/body"))
+                .child_exit(Transition::none())
+                .shrink()
+                .min_h(0.)
+                .child(body),
+        )
+        .child(footer.key(format!("{key}/footer")))
 }
 
-pub fn scroll_indicator(scroll: &ScrollHandle, theme: Theme, fade_edges: bool) -> impl IntoElement {
-    let scroll = scroll.clone();
-    canvas(
-        |_, _, _| (),
-        move |bounds, (), window, _| {
-            let overflow = scroll.max_offset().y;
-            let height = bounds.size.height;
-            if overflow <= px(0.) || height <= px(0.) {
-                return;
-            }
-            let bar_width = px(4.);
-            let bar_left = bounds.right() - bar_width;
-            let thumb =
-                (height * (height / (height + overflow))).clamp(px(20.).min(height), height);
-            let offset = (-scroll.offset().y).clamp(px(0.), overflow);
-            let progress = offset / overflow;
-            let top = bounds.top() + (height - thumb) * progress;
-            window.paint_quad(fill(
-                Bounds::new(point(bar_left, bounds.top()), size(bar_width, height)),
-                theme.selection,
-            ));
-            window.paint_quad(fill(
-                Bounds::new(point(bar_left, top), size(bar_width, thumb)),
-                theme.secondary_text,
-            ));
-            if fade_edges {
-                let fade_height = px(12.).min(height / 2.);
-                let fade_size = size(bounds.size.width - bar_width, fade_height);
-                for (visible, y, angle) in [
-                    (offset > px(0.), bounds.top(), 180.),
-                    (offset < overflow, bounds.bottom() - fade_height, 0.),
-                ] {
-                    if visible {
-                        window.paint_quad(fill(
-                            Bounds::new(point(bounds.left(), y), fade_size),
-                            linear_gradient(
-                                angle,
-                                linear_color_stop(theme.raised, 0.),
-                                linear_color_stop(theme.raised.opacity(0.), 1.),
-                            ),
-                        ));
-                    }
-                }
-            }
-        },
+/// Carries the fill that dims the window, `parent`, up over the title bar.
+/// Overlays start below it, so that nothing else is under the traffic lights.
+pub fn over_titlebar(parent: El, t: &Theme) -> El {
+    parent.children((t.titlebar > 0.).then(|| {
+        el().key("over-titlebar")
+            .absolute(0., -t.titlebar)
+            .w_full()
+            .h(t.titlebar)
+            .fill(t.overlay)
+            .inert()
+            .a11y_hidden()
+    }))
+}
+
+/// The faded overlay over the window, with `panel` centred on it. Dialogs that
+/// share the part of `key` before its slash share the overlay, so it stays while
+/// one follows another.
+pub fn backdrop(key: &str, panel: El, t: &Theme) -> El {
+    let family = key.split('/').next().unwrap_or(key);
+    let overlay = el()
+        .key(format!("{family}/backdrop"))
+        .absolute(0., 0.)
+        .w_full()
+        .h_full()
+        .padding(16.)
+        .center()
+        .fill(t.overlay);
+    let overlay = over_titlebar(overlay, t).child(motion::lift(panel, 6., motion::BASE));
+    motion::dim(overlay, t.still)
+}
+
+/// The scrolling dialog body: a 12 px gutter on the right for a 4 px indicator,
+/// which shows while the body overflows, with 12 px fades over the edges that
+/// hide content, and 16 px under the last section. `scroll` is what `on_scroll`
+/// last reported: the offset, the overflow and the viewport height.
+pub fn scroll_body<S: 'static>(
+    key: &'static str,
+    body: El,
+    scroll: [f32; 3],
+    t: &Theme,
+    on_scroll: impl Fn(&mut S, [f32; 3]) + 'static,
+) -> El {
+    let scroller = col()
+        .key(key)
+        .shrink()
+        .min_h(0.)
+        .pr(12.)
+        .scroll(rune::ScrollSpec::default())
+        .on_scroll_offset_state(move |s: &mut S, pos: rune::ScrollPos, _: &mut Tx| {
+            on_scroll(s, [pos.offset[1], pos.max[1], pos.viewport[1]]);
+        })
+        .child(
+            col()
+                .key(format!("{key}/content"))
+                .child_exit(Transition::none())
+                .w_full()
+                .pb(16.)
+                .child(body),
+        );
+    let mut region = col().w_full().shrink().min_h(0.).child(scroller);
+    let [offset, overflow, height] = scroll;
+    if overflow > 0. && height > 0. {
+        let offset = offset.clamp(0., overflow);
+        let clear = Theme::fade(t.raised, 0.);
+        let fade = 12f32.min(height / 2.);
+        // The fades go first so the bar draws over them.
+        let mut indicator = el()
+            .key(format!("{key}/indicator"))
+            .absolute(0., 0.)
+            .w_full()
+            .h_full()
+            .inert()
+            .a11y_hidden();
+        if offset > 0. {
+            indicator = indicator.child(
+                el().key("top")
+                    .absolute(0., 0.)
+                    .w_full()
+                    .h(fade)
+                    .gradient(t.raised, clear),
+            );
+        }
+        if offset < overflow {
+            indicator = indicator.child(
+                el().key("bottom")
+                    .absolute(0., height - fade)
+                    .w_full()
+                    .h(fade)
+                    .gradient(clear, t.raised),
+            );
+        }
+        indicator = indicator.children(scroll_bar(scroll, t));
+        region = region.child(indicator);
+    }
+    region
+}
+
+/// The footer row: actions packed at the end, 8 px apart.
+pub fn footer() -> El {
+    row().gap(8.).justify_end().items_center()
+}
+
+/// The scroll indicator: a 4 px bar at the right edge while the content
+/// overflows. `scroll` is the offset, the overflow and the viewport height.
+pub fn scroll_bar(scroll: [f32; 3], t: &Theme) -> Option<El> {
+    let [offset, overflow, height] = scroll;
+    if overflow <= 0. || height <= 0. {
+        return None;
+    }
+    let thumb = (height * (height / (height + overflow))).clamp(20f32.min(height), height);
+    let top = (height - thumb) * (offset.clamp(0., overflow) / overflow);
+    Some(
+        el().key("bar")
+            .pin(None, Some(0.), Some(0.), Some(0.))
+            .w(4.)
+            .inert()
+            .a11y_hidden()
+            .radius(2.)
+            .fill(t.selection)
+            .child(
+                el().absolute(0., top)
+                    .w(4.)
+                    .h(thumb)
+                    .radius(2.)
+                    .fill(t.secondary_text),
+            ),
     )
-    .absolute()
-    .top_0()
-    .bottom_0()
-    .right_0()
-    .when(fade_edges, |canvas| canvas.left_0())
-    .when(!fade_edges, |canvas| canvas.w(px(4.)))
 }

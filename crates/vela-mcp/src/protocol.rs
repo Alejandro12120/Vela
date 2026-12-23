@@ -1,4 +1,4 @@
-//! Servidor MCP JSON-RPC 2.0 sobre stdio.
+//! The MCP server: JSON-RPC 2.0 over stdio.
 
 use std::{collections::HashMap, future::Future, io, sync::Arc, time::Duration};
 
@@ -21,15 +21,15 @@ pub(crate) const MAX_CALLS: usize = 32;
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(2);
 const SUPPORTED_VERSIONS: [&str; 2] = ["2025-03-26", "2024-11-05"];
 
-/// Identidad declarada por el cliente durante la inicialización de MCP.
-/// Se conserva para auditoría y aprobaciones; la autenticación IPC usa el UID.
+/// The identity the client declares while initializing MCP. Kept for auditing
+/// and approvals; IPC authentication uses the UID.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ClientInfo {
     pub name: String,
     pub version: String,
 }
 
-/// Progreso de una llamada, por ejemplo mientras se muestra una aprobación.
+/// Progress of a call, for example while an approval is shown.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Progress {
     pub progress: u64,
@@ -40,8 +40,8 @@ pub struct Progress {
 
 pub(crate) type ProgressTx = mpsc::Sender<(Id, Progress)>;
 
-/// Emisor acotado de progreso. Descarta actualizaciones si ya hay demasiadas
-/// en cola o si el cliente no solicitó progreso.
+/// A bounded progress sender. Drops updates when too many are queued or the
+/// client didn't ask for progress.
 #[derive(Clone, Default)]
 pub struct ProgressReporter(Option<(Id, ProgressTx)>);
 
@@ -82,15 +82,15 @@ impl RpcError {
     }
 
     pub fn invalid_params() -> Self {
-        Self::new(-32602, "Parámetros no válidos.")
+        Self::new(-32602, "Invalid parameters.")
     }
 
     pub(crate) fn busy() -> Self {
-        Self::new(-32000, "Hay demasiadas llamadas pendientes.")
+        Self::new(-32000, "Too many calls are pending.")
     }
 
     pub(crate) fn internal() -> Self {
-        Self::new(-32603, "No se pudo completar la llamada.")
+        Self::new(-32603, "The call couldn’t be completed.")
     }
 }
 
@@ -184,8 +184,8 @@ fn file_operation_error(kind: Option<io::ErrorKind>) -> &'static str {
     }
 }
 
-/// Punto de integración de stdio e IPC. Cancelar una llamada descarta su
-/// futuro; una aprobación debe mantener su inscripción ligada a ese futuro.
+/// Where stdio and IPC plug in. Cancelling a call drops its future; an approval
+/// must keep its registration tied to that future.
 pub trait ToolHandler: Send + Sync + 'static {
     /// The transport holds this guard until the client and its calls are closed.
     fn client_connected(&self, _client: &ClientInfo) -> Box<dyn Send> {
@@ -329,7 +329,7 @@ impl StdioState {
             Err(_) => {
                 return Some(error_response(
                     Value::Null,
-                    RpcError::new(-32700, "JSON no válido."),
+                    RpcError::new(-32700, "Invalid JSON."),
                 ));
             }
         };
@@ -337,7 +337,7 @@ impl StdioState {
             Value::Array(items) if items.is_empty() || items.len() > MAX_CALLS => {
                 Some(error_response(
                     Value::Null,
-                    RpcError::new(-32600, "Lote vacío o demasiado grande."),
+                    RpcError::new(-32600, "Empty or oversized batch."),
                 ))
             }
             Value::Array(items) => {
@@ -375,7 +375,7 @@ impl StdioState {
         let Some(method) = method.filter(|_| version == "2.0" && id.is_none_or(valid_id)) else {
             return Some(error_response(
                 Value::Null,
-                RpcError::new(-32600, "Solicitud no válida."),
+                RpcError::new(-32600, "Invalid request."),
             ));
         };
         let Some(id) = id.cloned() else {
@@ -392,7 +392,7 @@ impl StdioState {
         if self.pending.values().any(|call| call.id == id) {
             return Some(error_response(
                 Value::Null,
-                RpcError::new(-32600, "ID ya en uso."),
+                RpcError::new(-32600, "That ID is already in use."),
             ));
         }
         let params = params.cloned().unwrap_or_else(empty_arguments);
@@ -401,7 +401,7 @@ impl StdioState {
         }
         let result = match method {
             "initialize" if batch.is_some() => {
-                Err(RpcError::new(-32600, "Inicialización dentro de un lote."))
+                Err(RpcError::new(-32600, "Initialization inside a batch."))
             }
             "initialize" => self.initialize(params),
             "ping" => Ok(json!({})),
@@ -410,7 +410,7 @@ impl StdioState {
                 Ok(()) => return None,
                 Err(error) => Err(error),
             },
-            _ => Err(RpcError::new(-32601, "Método desconocido.")),
+            _ => Err(RpcError::new(-32601, "Unknown method.")),
         };
         Some(response(id, result))
     }
@@ -419,7 +419,7 @@ impl StdioState {
         let input: Initialize =
             serde_json::from_value(params).map_err(|_| RpcError::invalid_params())?;
         if self.client.is_some() {
-            return Err(RpcError::new(-32600, "MCP ya se ha inicializado."));
+            return Err(RpcError::new(-32600, "MCP is already initialized."));
         }
         self.client = Some(input.client_info);
         let version = if SUPPORTED_VERSIONS.contains(&input.protocol_version.as_str()) {
@@ -455,9 +455,10 @@ impl StdioState {
             serde_json::from_value(params).map_err(|_| RpcError::invalid_params())?;
         let token = input.meta.progress_token;
         let tool = ToolCall::parse(&input.name, input.arguments)?;
-        let client = self.client.clone().ok_or_else(|| {
-            RpcError::new(-32002, "Inicializa MCP antes de llamar a una herramienta.")
-        })?;
+        let client = self
+            .client
+            .clone()
+            .ok_or_else(|| RpcError::new(-32002, "Initialize MCP before calling a tool."))?;
         if self.tasks.len() >= MAX_CALLS {
             return Err(RpcError::busy());
         }
@@ -502,7 +503,7 @@ impl StdioState {
     }
 }
 
-/// Sirve MCP hasta EOF. Las llamadas activas se cancelan antes de regresar.
+/// Serves MCP until EOF. Active calls are cancelled before returning.
 pub async fn serve_stdio<R, W, H>(mut reader: R, mut writer: W, handler: H) -> io::Result<()>
 where
     R: AsyncBufRead + Unpin,
@@ -533,7 +534,7 @@ where
                         match ndjson::write(&mut writer, &reply).await {
                             Err(error) if error.kind() == io::ErrorKind::InvalidData => {
                                 fn truncated(reply: &Value) -> Value {
-                                    let fallback = ToolResponse::error("La respuesta supera el límite de tamaño.");
+                                    let fallback = ToolResponse::error("The response is over the size limit.");
                                     response(reply["id"].clone(), Ok(json!(fallback)))
                                 }
                                 let fallback = reply.as_array().map_or_else(
@@ -550,7 +551,7 @@ where
                     let now = Instant::now();
                     for call in state.pending.values_mut().filter(|call| call.next_progress <= now) {
                         if let Some(event) = call.progress(Progress {
-                            progress: 1, total: None, message: "Esperando a Vela.".into(),
+                            progress: 1, total: None, message: "Waiting for Vela.".into(),
                         }) {
                             ndjson::write(&mut writer, &event).await?;
                         }
@@ -779,7 +780,7 @@ mod tests {
                 context.progress.report(Progress {
                     progress: 3,
                     total: Some(10),
-                    message: "Aprobación".into(),
+                    message: "Approval".into(),
                 });
                 pending::<()>().await;
                 drop(dropped);
@@ -806,7 +807,7 @@ mod tests {
         assert_eq!(first["method"], "notifications/progress");
         assert_eq!(
             first["params"],
-            json!({"progress": 3, "total": 10, "message": "Aprobación", "progressToken": "t"})
+            json!({"progress": 3, "total": 10, "message": "Approval", "progressToken": "t"})
         );
         // Leave a partial request buffered across the automatic heartbeat.
         input
@@ -876,16 +877,7 @@ mod tests {
     }
 
     #[test]
-    fn execution_errors_hide_internal_paths_and_diagnostics() {
-        let result = ToolResponse::from_outcome(Err(ExecutorError::Io(io::Error::other(
-            "/tmp/vm-secret/socket credentials",
-        ))));
-        assert!(result.is_error);
-        assert_eq!(result.content[0].text, "The file or SSH operation failed.");
-    }
-
-    #[test]
-    fn execution_errors_report_safe_file_operation_messages() {
+    fn execution_errors_report_safe_messages_without_paths_or_diagnostics() {
         for (kind, expected) in [
             (io::ErrorKind::NotFound, "The requested item was not found."),
             (
@@ -903,15 +895,16 @@ mod tests {
                 io::ErrorKind::Unsupported,
                 "Operation not supported by the server.",
             ),
+            (io::ErrorKind::Other, "The file or SSH operation failed."),
         ] {
-            let source = || io::Error::new(kind, "private server diagnostics");
+            let source = || io::Error::new(kind, "/tmp/vm-secret/socket credentials");
             for error in [
                 ExecutorError::Io(source()),
                 ExecutorError::Core(source().into()),
             ] {
                 let result = ToolResponse::from_outcome(Err(error));
-                assert!(result.is_error);
-                assert_eq!(result.content[0].text, expected);
+                assert!(result.is_error, "{kind:?}");
+                assert_eq!(result.content[0].text, expected, "{kind:?}");
             }
         }
     }

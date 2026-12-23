@@ -1,4 +1,5 @@
-//! Runtime de Vela sin interfaz gráfica y conmutación a un servidor IPC.
+//! Vela's runtime without a graphical interface, and the switch to an IPC
+//! server.
 
 use std::{
     collections::HashMap,
@@ -27,11 +28,11 @@ use crate::{
 
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Opciones efectivas de un proceso MCP.
+/// Effective options of an MCP process.
 pub struct RuntimeOptions {
     pub force_headless: bool,
     pub socket_path: PathBuf,
-    /// Una ruta explícita aísla también el fichero `known_hosts`.
+    /// An explicit path also isolates the `known_hosts` file.
     pub config_dir: Option<PathBuf>,
 }
 
@@ -51,7 +52,7 @@ pub trait VelaLauncher: Send + Sync + 'static {
     fn launch(&self, options: &RuntimeOptions) -> io::Result<()>;
 }
 
-/// Lanza la interfaz en una sesión de proceso aparte y sin heredar el stdio MCP.
+/// Launches the interface in its own process session, without the MCP stdio.
 pub struct ProcessLauncher;
 
 impl VelaLauncher for ProcessLauncher {
@@ -261,13 +262,12 @@ impl HeadlessRuntime {
 
     fn reload(&mut self) -> Result<(), ToolResponse> {
         let dir = &self.executor.backend.config_dir;
-        let config = config::load(dir).map_err(|_| {
-            ToolResponse::error("No se pudo cargar la configuración local de Vela.")
-        })?;
+        let config = config::load(dir)
+            .map_err(|_| ToolResponse::error("Vela’s local configuration couldn’t be loaded."))?;
         if self.executor.rollback.config() != &config.rollback {
             self.executor.rollback = Arc::new(
                 RollbackStore::new(dir.join(ROLLBACK_DIR_NAME), config.rollback.clone())
-                    .map_err(|_| ToolResponse::error("No se pudo abrir el almacén de rollback."))?,
+                    .map_err(|_| ToolResponse::error("The rollback storage couldn’t be opened."))?,
             );
         }
         *self.executor.policy.config_mut() = config;
@@ -309,12 +309,12 @@ impl HeadlessRuntime {
         if availability != ServerAvailability::Headless {
             return Err(closed_for_approval());
         }
-        let server = server
-            .ok_or_else(|| HeadlessResult::Done(ToolResponse::error("Servidor desconocido.")))?;
+        let server =
+            server.ok_or_else(|| HeadlessResult::Done(ToolResponse::error("Unknown server.")))?;
         let mut spec = server.connection_spec();
         let Auth::Agent { agent_socket, .. } = &mut spec.auth else {
             return Err(HeadlessResult::Done(ToolResponse::error(
-                "El modo headless requiere un agente SSH y no admite autenticación por contraseña.",
+                "Without Vela open, an SSH agent is required and password sign-in isn’t available.",
             )));
         };
         if backend
@@ -335,7 +335,7 @@ impl HeadlessRuntime {
         if self.ssh.is_none() {
             self.ssh = Some(SshRuntime::start(app.to_path_buf()).map_err(|_| {
                 HeadlessResult::Done(ToolResponse::error(
-                    "No se pudo iniciar el cliente SSH aislado.",
+                    "The isolated SSH client couldn’t be started.",
                 ))
             })?);
         }
@@ -344,10 +344,10 @@ impl HeadlessRuntime {
             let message = match error {
                 vela_core::Error::HostKeyRejected { .. }
                 | vela_core::Error::HostKeyChanged { .. } => {
-                    "La identidad SSH del servidor no es de confianza."
+                    "The server’s SSH identity isn’t trusted."
                 }
-                vela_core::Error::AuthFailed { .. } => "Falló la autenticación con el agente SSH.",
-                _ => "No se pudo establecer la sesión SSH.",
+                vela_core::Error::AuthFailed { .. } => "Signing in with the SSH agent failed.",
+                _ => "The SSH session couldn’t be established.",
             };
             HeadlessResult::Done(ToolResponse::error(message))
         })?;
@@ -367,7 +367,7 @@ impl HeadlessRuntime {
 fn closed_for_approval() -> HeadlessResult {
     HeadlessResult::Done(ToolResponse::denied(&PolicyDecision {
         outcome: Decision::Deny,
-        reason: "Se requiere aprobación pero no hay interfaz disponible.".into(),
+        reason: "Approval is required but Vela’s interface isn’t available.".into(),
         matched_rule: "headless_fail_closed".into(),
         warnings: Vec::new(),
         requires_launch_vela: false,
@@ -389,8 +389,8 @@ struct Runtime {
     mode: Mutex<Mode>,
 }
 
-/// Selecciona el transporte en la primera llamada y conserva el modo puente
-/// tras un handoff. Sus clones comparten conexiones y configuración.
+/// Picks the transport on the first call and stays in bridge mode after a
+/// handoff. Its clones share connections and configuration.
 #[derive(Clone)]
 pub struct McpRuntime(Arc<Runtime>);
 
@@ -438,15 +438,22 @@ impl Runtime {
                             context.progress.report(Progress {
                                 progress: 1,
                                 total: None,
-                                message: "Abriendo Vela para solicitar aprobación.".into(),
+                                message: "Opening Vela to ask for approval.".into(),
                             });
-                            let client = match self.open_vela(&context.client, &mut headless.launch_deadline).await {
-                                Ok(client) => client,
-                                Err(()) => return Ok(ToolResponse::error(serde_json::json!({
-                                    "reason": "No se pudo conectar con Vela para solicitar aprobación.",
-                                    "matched_rule": decision.matched_rule,
-                                }).to_string())),
-                            };
+                            let client =
+                                match self
+                                    .open_vela(&context.client, &mut headless.launch_deadline)
+                                    .await
+                                {
+                                    Ok(client) => client,
+                                    Err(()) => return Ok(ToolResponse::error(
+                                        serde_json::json!({
+                                            "reason": "Couldn’t reach Vela to ask for approval.",
+                                            "matched_rule": decision.matched_rule,
+                                        })
+                                        .to_string(),
+                                    )),
+                                };
                             let Mode::Headless(headless) =
                                 std::mem::replace(&mut *mode, Mode::Closed)
                             else {
@@ -473,7 +480,7 @@ impl Runtime {
                     let config = dir.and_then(|dir| config::load(&dir));
                     let Ok(config) = config else {
                         return Ok(ToolResponse::error(
-                            "No se pudo cargar la configuración local de Vela.",
+                            "Vela’s local configuration couldn’t be loaded.",
                         ));
                     };
                     if !config.enabled {
@@ -483,7 +490,7 @@ impl Runtime {
                     }
                     return client.call(tool, context.progress).await;
                 }
-                Mode::Closed => return Ok(ToolResponse::error("El runtime MCP se ha cerrado.")),
+                Mode::Closed => return Ok(ToolResponse::error("The MCP runtime has closed.")),
             }
         }
     }
@@ -495,14 +502,13 @@ impl Runtime {
                 Err(error) if absent(&error) => {}
                 Err(_) => {
                     return Err(ToolResponse::error(
-                        "No se pudo verificar la conexión IPC con Vela.",
+                        "The IPC connection to Vela couldn’t be verified.",
                     ));
                 }
             }
         }
-        let headless = HeadlessRuntime::load(self.options.config_dir.as_deref()).map_err(|_| {
-            ToolResponse::error("No se pudo cargar la configuración local de Vela.")
-        })?;
+        let headless = HeadlessRuntime::load(self.options.config_dir.as_deref())
+            .map_err(|_| ToolResponse::error("Vela’s local configuration couldn’t be loaded."))?;
         Ok(Mode::Headless(Box::new(headless)))
     }
 

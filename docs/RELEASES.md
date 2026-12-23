@@ -6,6 +6,7 @@ CI runs on every push to any branch and on every pull request:
 
 - **Format** (`ubuntu-latest`): `cargo fmt --all --check`.
 - **Build and Test** (`ubuntu-latest`, `macos-15`, and `windows-latest`):
+  - `python3 scripts/rune-source.py` prepares the pinned Rune commit with Vela's patches (see [Bumping Rune](RUNE_MIGRATION.md#bumping-rune)). The release builds run it too.
   - `cargo clippy --workspace --all-targets --locked -- -D warnings`
   - `cargo clippy --workspace --all-targets --features dev --locked -- -D warnings`
   - `cargo test --workspace --locked`
@@ -51,11 +52,13 @@ Open **Actions > Release > Run workflow** and pick the branch to publish.
 
 ### Generated artifacts
 
-- `Vela-<version>-macos-aarch64.tar.gz` (`Vela.app` with `Info.plist`, `Vela.icns` icon, and ad-hoc signature), plus `.sig` and `.sshsig`.
-- `vela-<version>-linux-x86_64.tar.gz` (`vela`, `LICENSE`, `vela.desktop` with `Icon=vela`, and `hicolor` SVG and PNG icons), plus `.sig` and `.sshsig`.
-- `vela-<version>-windows-x86_64.zip` (`vela-<version>-windows-x86_64/` containing `vela.exe` and `LICENSE`), plus `.sig` and `.sshsig`. The `prepare` job generates `vela.ico` (16 to 256 px) from `packaging/icons/vela.svg`, and `crates/vela-app/build.rs` embeds both the icon (via `VELA_WINDOWS_ICON`) and the version into `vela.exe`.
+- `Vela-<version>-macos-aarch64.tar.gz` (`Vela.app` with `Info.plist`, `Vela.icns` icon, `LICENSE` and `licenses/` in `Contents/Resources`, and ad-hoc signature), plus `.sig` and `.sshsig`.
+- `vela-<version>-linux-x86_64.tar.gz` (`vela`, `LICENSE`, `licenses/`, `vela.desktop` with `Icon=vela`, and `hicolor` SVG and PNG icons), plus `.sig` and `.sshsig`.
+- `vela-<version>-windows-x86_64.zip` (`vela-<version>-windows-x86_64/` containing `vela.exe`, `LICENSE` and `licenses/`), plus `.sig` and `.sshsig`. The `prepare` job generates `vela.ico` (16 to 256 px) from `packaging/icons/vela.svg`, and `crates/vela-app/build.rs` embeds both the icon (via `VELA_WINDOWS_ICON`) and the version into `vela.exe`.
 - `SHA256SUMS.txt`, `SHA256SUMS.txt.sig`, and `SHA256SUMS.txt.sshsig`.
 - `manifest.json`, `manifest.json.sig`, and `manifest.json.sshsig` (schema `1` for `install.sh`, `install.ps1`, and Vela, served at `.../releases/latest/download/manifest.json`).
+
+`licenses/` holds the licenses of the fonts and icons built into the binary: Inter and Lucide in every package, and IBM Plex on Linux.
 
 `scripts/sign-release.py --notes-file <file.md>` embeds Markdown release notes in the optional `notes` field of the signed manifest. The standard workflow generates notes on GitHub. If the manifest omits notes, the stable channel fetches the release body by tag with a three-second timeout. With **Include Prereleases** enabled, Vela reads notes from the GitHub releases list. Mirror repositories configured with a custom URL read notes from the manifest.
 

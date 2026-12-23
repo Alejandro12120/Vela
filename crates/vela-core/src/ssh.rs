@@ -40,20 +40,20 @@ pub(crate) const EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a ready connection may take to hand over its key exchange report.
 const KEX_WAIT: Duration = Duration::from_millis(500);
 
-/// Límite duro de duración de un comando no interactivo.
+/// Hard limit on how long a non-interactive command may run.
 pub const MAX_EXEC_TIMEOUT: Duration = Duration::from_secs(300);
-/// Tope de salida capturada por stream cuando no se indica otro valor.
+/// Captured output per stream when no other limit is given.
 pub const DEFAULT_MAX_EXEC_OUTPUT: usize = 64 * 1024;
 
-/// Opciones de un comando remoto no interactivo ejecutado sobre el `ControlPath`
-/// de una sesión activa.
+/// Options of a non-interactive remote command run over an active session's
+/// `ControlPath`.
 #[derive(Clone, Debug)]
 pub struct ExecOptions {
-    /// Directorio de trabajo remoto. Se envuelve con [`shell_quote`] antes de
-    /// anteponerlo al comando, nunca se concatena sin escapar.
+    /// Remote working directory. It goes through [`shell_quote`] before being
+    /// prepended to the command, never concatenated unescaped.
     pub cwd: Option<String>,
     pub timeout: Duration,
-    /// Tope duro de bytes acumulados por stream (stdout y stderr por separado).
+    /// Hard limit of bytes kept per stream (stdout and stderr separately).
     pub max_output_bytes: usize,
 }
 
@@ -67,7 +67,7 @@ impl Default for ExecOptions {
     }
 }
 
-/// Resultado de un comando remoto no interactivo.
+/// The result of a non-interactive remote command.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct ExecOutput {
     pub exit_code: Option<i32>,
@@ -312,7 +312,7 @@ impl ConnectionSpec {
     }
 }
 
-/// Compone el comando remoto, anteponiendo un `cd` escapado cuando hay `cwd`.
+/// Builds the remote command, prepending an escaped `cd` when there is a `cwd`.
 pub fn exec_remote_command(command: &str, cwd: Option<&str>) -> String {
     match cwd {
         Some(directory) => format!("cd {} && {command}", shell_quote(directory)),

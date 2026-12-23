@@ -1,10 +1,10 @@
-//! Perfiles de permisos de fábrica y resolución de perfiles efectivos.
+//! The built-in permission profiles and how effective profiles resolve.
 
 use serde::{Deserialize, Serialize};
 
 use crate::config::{Decision, ExecMode, McpConfig};
 
-/// Denylist de seguridad que ningún perfil ni servidor puede relajar.
+/// The security denylist that no profile or server can relax.
 pub const CRITICAL_DENIED_PATHS: &[&str] = &[
     "**/.env",
     "**/.env.*",
@@ -18,7 +18,7 @@ pub const CRITICAL_DENIED_PATHS: &[&str] = &[
     "**/.ssh/**",
 ];
 
-/// Devuelve la denylist crítica como cadenas independientes.
+/// Returns the critical denylist as owned strings.
 pub fn critical_denied_paths() -> Vec<String> {
     CRITICAL_DENIED_PATHS
         .iter()
@@ -26,7 +26,7 @@ pub fn critical_denied_paths() -> Vec<String> {
         .collect()
 }
 
-/// Un perfil de permisos, ya sea integrado o definido por la persona.
+/// A permission profile, built in or defined by the person.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct PermissionProfile {
@@ -97,9 +97,9 @@ impl PermissionProfile {
         })
     }
 
-    /// Decisión del perfil para una operación de archivo o transferencia.
+    /// The profile's decision for a file or transfer operation.
     ///
-    /// Los nombres son los mismos que usa el simulador (`fs_read`, `fs_write`, …).
+    /// The names are the ones the simulator uses (`fs_read`, `fs_write`, …).
     pub fn decision_for(&self, operation: &str) -> Option<Decision> {
         Some(match operation {
             "fs_list" => self.fs_list,
@@ -117,7 +117,7 @@ impl PermissionProfile {
         })
     }
 
-    /// Combina la denylist crítica con las reglas propias del perfil.
+    /// Combines the critical denylist with the profile's own rules.
     pub fn denied_paths(&self) -> Vec<String> {
         let mut denied = critical_denied_paths();
         for pattern in &self.default_denied_remote_paths {
@@ -243,7 +243,7 @@ fn base(id: &str, name: &str, description: &str) -> PermissionProfile {
     }
 }
 
-/// Los tres perfiles de fábrica, en el orden en que se muestran en Ajustes.
+/// The three built-in profiles, in the order Settings shows them.
 pub fn builtin_profiles() -> Vec<PermissionProfile> {
     vec![
         readonly_profile(),
@@ -252,15 +252,15 @@ pub fn builtin_profiles() -> Vec<PermissionProfile> {
     ]
 }
 
-/// Busca un perfil integrado por identificador.
+/// Finds a built-in profile by identifier.
 pub fn builtin_profile(id: &str) -> Option<PermissionProfile> {
     builtin_profiles()
         .into_iter()
         .find(|profile| profile.id == id)
 }
 
-/// Resuelve un perfil: los perfiles del usuario (incluidos los editados) ganan
-/// sobre los integrados con el mismo identificador.
+/// Resolves a profile: the user's profiles (edited ones included) win over
+/// built-in ones with the same identifier.
 pub fn resolve_profile(config: &McpConfig, id: &str) -> Option<PermissionProfile> {
     config
         .profiles
@@ -389,60 +389,55 @@ mod tests {
     }
 
     #[test]
-    fn readonly_allows_reads_and_download_but_denies_delete() {
-        let profile = readonly_profile();
-        assert_eq!(profile.fs_list, Decision::Allow);
-        assert_eq!(profile.fs_stat, Decision::Allow);
-        assert_eq!(profile.fs_read, Decision::Allow);
-        assert_eq!(profile.fs_delete, Decision::Deny);
-        assert_eq!(profile.fs_write, Decision::Deny);
-        assert_eq!(profile.fs_patch, Decision::Deny);
-        assert_eq!(profile.fs_mkdir, Decision::Deny);
-        assert_eq!(profile.fs_move, Decision::Deny);
-        assert_eq!(profile.fs_chmod, Decision::Deny);
-        assert_eq!(profile.transfer_upload, Decision::Deny);
-        assert_eq!(profile.transfer_download, Decision::Allow);
-        assert_eq!(profile.exec_mode, ExecMode::AllowlistOnly);
-        assert_eq!(profile.sudo, Decision::Deny);
-    }
-
-    #[test]
-    fn development_permits_editing_and_asks_for_elevation() {
-        let profile = development_profile();
-        for operation in [
+    fn each_builtin_profile_decides_every_operation() {
+        use Decision::{Allow, Ask, Deny};
+        const OPERATIONS: [&str; 11] = [
+            "fs_list",
+            "fs_stat",
+            "fs_read",
+            "transfer_download",
             "fs_write",
             "fs_patch",
             "fs_mkdir",
             "fs_move",
             "transfer_upload",
-            "transfer_download",
-        ] {
-            assert_eq!(profile.decision_for(operation), Some(Decision::Allow));
-        }
-        for operation in ["fs_delete", "fs_chmod"] {
-            assert_eq!(profile.decision_for(operation), Some(Decision::Ask));
-        }
-        assert_eq!(profile.exec_mode, ExecMode::Allowlist);
-        assert_eq!(profile.sudo, Decision::Ask);
-    }
-
-    #[test]
-    fn supervised_asks_for_every_write() {
-        let profile = supervised_profile();
-        assert_eq!(profile.fs_read, Decision::Allow);
-        for operation in [
-            "fs_write",
-            "fs_patch",
-            "fs_mkdir",
-            "fs_move",
             "fs_delete",
             "fs_chmod",
-            "transfer_upload",
+        ];
+        for (profile, [read, write, delete], exec_mode, sudo) in [
+            (
+                readonly_profile(),
+                [Allow, Deny, Deny],
+                ExecMode::AllowlistOnly,
+                Deny,
+            ),
+            (
+                supervised_profile(),
+                [Allow, Ask, Ask],
+                ExecMode::Allowlist,
+                Deny,
+            ),
+            (
+                development_profile(),
+                [Allow, Allow, Ask],
+                ExecMode::Allowlist,
+                Ask,
+            ),
         ] {
-            assert_eq!(profile.decision_for(operation), Some(Decision::Ask));
+            let expected = [
+                read, read, read, read, write, write, write, write, write, delete, delete,
+            ];
+            for (operation, expected) in OPERATIONS.into_iter().zip(expected) {
+                assert_eq!(
+                    profile.decision_for(operation),
+                    Some(expected),
+                    "{} {operation}",
+                    profile.id
+                );
+            }
+            assert_eq!(profile.exec_mode, exec_mode, "{}", profile.id);
+            assert_eq!(profile.sudo, sudo, "{}", profile.id);
         }
-        assert_eq!(profile.exec_mode, ExecMode::Allowlist);
-        assert_eq!(profile.sudo, Decision::Deny);
     }
 
     #[test]
@@ -475,13 +470,13 @@ mod tests {
         assert_eq!(resolve_profile(&config, "readonly").unwrap().id, "readonly");
         let mut custom = PermissionProfile {
             id: "readonly".to_owned(),
-            name: "Mío".to_owned(),
+            name: "Mine".to_owned(),
             ..PermissionProfile::default()
         };
         custom.fs_write = Decision::Allow;
         config.profiles.push(custom);
         let resolved = resolve_profile(&config, "readonly").unwrap();
-        assert_eq!(resolved.name, "Mío");
+        assert_eq!(resolved.name, "Mine");
         assert_eq!(resolved.fs_write, Decision::Allow);
         assert!(resolve_profile(&config, "inexistente").is_none());
         assert_eq!(all_profiles(&config).len(), 3);

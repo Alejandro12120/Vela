@@ -1,11 +1,13 @@
 [workspace]
-members = ["crates/vela-core", "crates/vela-mcp", "crates/vela-app"]
+members = ["crates/vela-core", "crates/vela-mcp", "crates/vela-mcp-host", "crates/vela-terminal", "crates/vela-app"]
+# The prepared Rune checkout (scripts/rune-source.py) is a workspace of its own.
+exclude = [".rune"]
 resolver = "3"
 
 [workspace.package]
 license = "GPL-3.0-or-later"
 edition = "2024"
-rust-version = "1.98.1"
+rust-version = "1.99.1"
 
 [profile.dev]
 debug = 0

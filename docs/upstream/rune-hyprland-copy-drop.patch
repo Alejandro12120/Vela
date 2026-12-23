@@ -1,0 +1,121 @@
+diff --git a/crates/rune-host/src/platform/wayland/drop/machine.rs b/crates/rune-host/src/platform/wayland/drop/machine.rs
+index 117adbd91..38a5098b0 100644
+--- a/crates/rune-host/src/platform/wayland/drop/machine.rs
++++ b/crates/rune-host/src/platform/wayland/drop/machine.rs
+@@ -36,6 +36,9 @@ use crate::window::FileStep;
+     #[doc(hidden)] pub version: u32,
+     #[doc(hidden)] pub source_actions: Option<DragOperations>,
+     #[doc(hidden)] pub selected_action: SelectedAction,
++    /// Whether `wl_data_offer.action` arrived since our first `set_actions`: the compositor
++    /// negotiates, so `selected_action` answers what we asked for.
++    #[doc(hidden)] pub action_answered: bool,
+     #[doc(hidden)] pub sent_accepted: bool,
+     #[doc(hidden)] pub sent_actions: u32,
+     #[doc(hidden)] pub sent_preferred: u32,
+@@ -103,6 +106,22 @@ use crate::window::FileStep;
+ #[cfg(target_pointer_width = "64")]
+ const _: () = assert!(std::mem::size_of::<State>() <= 56);
+ 
++impl State {
++    /// Hyprland sends one `wl_data_offer.action` before `enter` (`move` whenever the source
++    /// offers it) and ignores `set_actions`. An action that predates our request says nothing
++    /// about it, so a drop that asked for `copy` alone, from a source offering `copy`, is that
++    /// copy. Never resolves to `move`.
++    fn settle_unanswered_copy(&mut self) {
++        let (Self::Fetching { active, .. } | Self::Deferred { active, .. } | Self::Hovering { active, .. }) = self else { return };
++        if !active.action_answered
++            && active.sent_actions == DND_ACTION_COPY
++            && active.source_actions.is_some_and(|ops| ops.contains(DragOperation::Copy))
++        {
++            active.selected_action = SelectedAction::Copy;
++        }
++    }
++}
++
+ /// Events stepping one `wl_data_device`'s drag state machine.
+ #[derive(Clone, Debug, PartialEq)]
+ #[doc(hidden)] pub enum Event {
+@@ -329,6 +348,7 @@ fn tear_down_active(effects: &mut Effects<Effect>, old: State, emit_leave: bool)
+                 version: info.version,
+                 source_actions: info.source_actions,
+                 selected_action: info.selected_action,
++                action_answered: false,
+                 sent_accepted: true,
+                 sent_actions: DND_ACTION_COPY,
+                 sent_preferred: DND_ACTION_COPY,
+@@ -418,7 +438,7 @@ fn tear_down_active(effects: &mut Effects<Effect>, old: State, emit_leave: bool)
+                 effects
+             }
+         },
+-        Event::Drop => match std::mem::take(state) {
++        Event::Drop => { state.settle_unanswered_copy(); match std::mem::take(state) {
+             State::Idle => Effects::none(),
+             State::Rejected { offer } => Effects::two(Effect::DestroyOffer(offer), Effect::Flush),
+             State::Foreign { offer, .. } => {
+@@ -493,7 +513,7 @@ fn tear_down_active(effects: &mut Effects<Effect>, old: State, emit_leave: bool)
+                 Effects::two(start_uri_read(offer, attempt, ReadPhase::Drop), Effect::Flush)
+             }
+             other @ (State::AwaitingPromisedFeedback { .. } | State::Dropping { .. } | State::AwaitingFinish { .. }) => { *state = other; Effects::none() }
+-        },
++        } },
+         Event::OfferSourceActions { offer, actions } => match state {
+             State::Hovering { active, .. } if active.offer == offer => {
+                 if active.source_actions == Some(actions) { return Effects::none(); }
+@@ -521,6 +541,7 @@ fn tear_down_active(effects: &mut Effects<Effect>, old: State, emit_leave: bool)
+         },
+         Event::OfferAction { offer, action } => match state {
+             State::Hovering { active, .. } if active.offer == offer => {
++                active.action_answered = true;
+                 if active.selected_action == action { return Effects::none(); }
+                 active.selected_action = action;
+                 Effects::one(Effect::EnqueueStep {
+@@ -541,6 +562,7 @@ fn tear_down_active(effects: &mut Effects<Effect>, old: State, emit_leave: bool)
+                 if active.offer == offer =>
+             {
+                 active.selected_action = action;
++                active.action_answered = true;
+                 Effects::none()
+             }
+             _ => Effects::none(),
+diff --git a/crates/rune/src/platform/wayland/drop/action_tests.rs b/crates/rune/src/platform/wayland/drop/action_tests.rs
+index c371d5a60..f336770fa 100644
+--- a/crates/rune/src/platform/wayland/drop/action_tests.rs
++++ b/crates/rune/src/platform/wayland/drop/action_tests.rs
+@@ -410,4 +410,35 @@ fn window_map_coalesces_consecutive_move_with_keeping_latest_action_and_point()
+         allowed: DragOperations::COPY | DragOperations::MOVE,
+         operation: Some(DragOperation::Move),
+     }]);
+-}
+\ No newline at end of file
++}
++
++/// Hyprland 0.57 sends `action(move)` before `enter` and nothing after `set_actions(copy, copy)`.
++#[test]
++fn copy_only_drop_survives_a_compositor_that_never_answers_set_actions() {
++    let src = DragOperations::COPY | DragOperations::MOVE;
++    for answered in [false, true] {
++        let mut seq = Seq::default();
++        let mut state = State::Idle;
++        let _ = enter_hover(&mut seq, &mut state, offer_with_actions(60, 3, src, SelectedAction::Move), b"file:///tmp/a.txt\n");
++        if answered {
++            // The compositor negotiates and insists on `move`: a copy-only target still refuses.
++            let _ = step_vec(&mut seq, &mut state, Event::OfferAction { offer: 60, action: SelectedAction::Move });
++        }
++        let effects = step_vec(&mut seq, &mut state, Event::Drop);
++        let delivered = effects.iter().find_map(|e| match e {
++            Effect::EnqueueStep { step: FileStep::DropWith { operation, .. }, .. } => Some(*operation),
++            _ => None,
++        });
++        assert_eq!(delivered, (!answered).then_some(Some(DragOperation::Copy)));
++        assert_eq!(effects.contains(&Effect::FinishOffer(60)), !answered);
++        assert_eq!(state, State::Idle);
++    }
++
++    // A source that offers only `move` is never taken as a copy.
++    let mut seq = Seq::default();
++    let mut state = State::Idle;
++    let _ = enter_hover(&mut seq, &mut state, offer_with_actions(61, 3, DragOperations::MOVE, SelectedAction::Move), b"file:///tmp/a.txt\n");
++    let effects = step_vec(&mut seq, &mut state, Event::Drop);
++    assert!(!effects.contains(&Effect::FinishOffer(61)));
++    assert!(!effects.iter().any(|e| matches!(e, Effect::EnqueueStep { step: FileStep::DropWith { .. }, .. })));
++}

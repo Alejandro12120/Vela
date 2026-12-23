@@ -1,5 +1,8 @@
 # December 2026 UI and SFTP performance pass
 
+A historic record: the app metrics here were measured on the former GPUI app, and its two
+`-p vela-app` commands only run on revisions that still have it.
+
 Measured on 2026-12-05, Arch Linux x86-64, Linux 7.3.5-arch1-1,
 Intel Core i5-1155G7 (8 logical CPUs), pinned Rust 1.98.1.
 Baseline: origin/main `cb916654f12060c14cfec97336a3a87a0b042eaf`.

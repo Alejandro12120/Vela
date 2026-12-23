@@ -4,7 +4,7 @@ umask 077
 
 user=$(id -un)
 if [ "$user" = root ]; then
-    echo "Ejecuta este servidor de pruebas con un usuario sin privilegios de administrador." >&2
+    echo "Run this test server as a regular user, not as an administrator." >&2
     exit 1
 fi
 
@@ -63,7 +63,7 @@ for _ in $(seq 1 100); do
         break
     fi
     if nc -z 127.0.0.1 "$port" 2>/dev/null; then
-        printf 'Host: 127.0.0.1\nPuerto: %s\nUsuario: %s\nClave pública: %s/client.pub\nSocket del agente: %s/agent\n' \
+        printf 'Host: 127.0.0.1\nPort: %s\nUser: %s\nPublic key: %s/client.pub\nAgent socket: %s/agent\n' \
             "$port" "$user" "$dir" "$dir"
         wait "$server_pid"
         exit

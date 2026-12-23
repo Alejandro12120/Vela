@@ -1,5 +1,5 @@
-//! Integración real contra un `sshd` de loopback: las herramientas MCP se
-//! ejecutan sobre una sesión SFTP/SSH auténtica, sin simulaciones.
+//! Real integration against a loopback `sshd`: the MCP tools run over a true
+//! SFTP/SSH session, with nothing simulated.
 #![cfg(unix)]
 
 use std::{
@@ -16,10 +16,10 @@ use tempfile::TempDir;
 use tokio::time::timeout;
 use vela_core::Session;
 use vela_mcp::{
-    ApprovalMode, ApprovalPreview, BackupEntry, Executor, ExecutorError, FsDeleteInput,
-    FsListInput, FsMoveInput, FsReadInput, McpBackend, McpConfig, RollbackStore,
-    ServerAvailability, ServerIdentity, ServerMcpPolicy, TextEdit, ToolOutcome, config::Decision,
-    config::ExecMode, protocol::ToolResponse, restore_snapshot,
+    ApprovalMode, Executor, ExecutorError, FsDeleteInput, FsListInput, FsMoveInput, FsReadInput,
+    McpBackend, McpConfig, RollbackStore, ServerAvailability, ServerIdentity, ServerMcpPolicy,
+    TextEdit, ToolOutcome, config::Decision, config::ExecMode, protocol::ToolResponse,
+    restore_snapshot,
 };
 
 mod common;
@@ -160,7 +160,7 @@ async fn within<T>(future: impl Future<Output = Result<T, ExecutorError>>) -> T 
     timeout(SHORT_WAIT, future).await.unwrap().unwrap()
 }
 
-// fs_list, fs_stat, fs_read, paginación y symlinks ---------------------------
+// fs_list, fs_stat, fs_read, paging and symlinks -----------------------------
 
 #[tokio::test]
 async fn fs_list_stat_and_read_respect_depth_pattern_and_binary_files() {
@@ -289,7 +289,7 @@ async fn fs_read_blocks_symlinks_outside_scope_and_into_ssh() {
     let harness = Harness::new(&fixture, session, "development");
     let executor = harness.executor();
     let root = fixture.root();
-    // Un directorio distinto, fuera del allowlist configurado para `srv`.
+    // Another folder, outside the allowlist configured for `srv`.
     let outside_dir = tempfile::tempdir().unwrap();
     let outside = outside_dir.path().join("outside");
     fs::create_dir(&outside).unwrap();
@@ -298,8 +298,8 @@ async fn fs_read_blocks_symlinks_outside_scope_and_into_ssh() {
 
     let ssh = root.join(".ssh");
     fs::create_dir(&ssh).unwrap();
-    fs::write(ssh.join("id_ed25519"), "clave privada\n").unwrap();
-    std::os::unix::fs::symlink(ssh.join("id_ed25519"), root.join("clave")).unwrap();
+    fs::write(ssh.join("id_ed25519"), "private key\n").unwrap();
+    std::os::unix::fs::symlink(ssh.join("id_ed25519"), root.join("key")).unwrap();
 
     let asked = within(executor.fs_read(
         FsReadInput {
@@ -323,7 +323,7 @@ async fn fs_read_blocks_symlinks_outside_scope_and_into_ssh() {
         within(executor.fs_read(
             FsReadInput {
                 server_id: "srv".into(),
-                path: root.join("clave").to_string_lossy().into_owned(),
+                path: root.join("key").to_string_lossy().into_owned(),
                 start_line: None,
                 max_lines: None,
             },
@@ -341,19 +341,19 @@ async fn fs_list_does_not_follow_directory_symlinks_or_enter_denied_folders() {
     let executor = harness.executor();
     let root = fixture.root();
 
-    // Un symlink a un directorio de otro ámbito dentro de `root`.
+    // A symlink inside `root` to a folder of another scope.
     let outside = tempfile::tempdir().unwrap();
     let outside_dir = outside.path().join("afuera");
     fs::create_dir(&outside_dir).unwrap();
     fs::write(outside_dir.join("secreto.txt"), "secreto\n").unwrap();
     std::os::unix::fs::symlink(&outside_dir, root.join("enlace-dir")).unwrap();
 
-    // Una carpeta `.ssh` dentro de `root`, denegada por la denylist crítica.
+    // A `.ssh` folder inside `root`, denied by the critical denylist.
     let ssh = root.join(".ssh");
     fs::create_dir(&ssh).unwrap();
-    fs::write(ssh.join("id_ed25519"), "clave privada\n").unwrap();
+    fs::write(ssh.join("id_ed25519"), "private key\n").unwrap();
 
-    // Un subdirectorio normal, que sí debe recorrerse.
+    // A normal subfolder, which must be walked.
     let sub = root.join("sub");
     fs::create_dir(&sub).unwrap();
     fs::write(sub.join("visible.txt"), "visible\n").unwrap();
@@ -376,7 +376,7 @@ async fn fs_list_does_not_follow_directory_symlinks_or_enter_denied_folders() {
         .map(|entry| entry.path.as_str())
         .collect();
     assert!(paths.contains(&"sub/visible.txt"), "{paths:?}");
-    // El symlink puede verse como entrado, pero nunca se atraviesa.
+    // The symlink may be listed as an entry, but it is never crossed.
     assert!(
         !paths.iter().any(|path| path.starts_with("enlace-dir/")),
         "{paths:?}"
@@ -483,14 +483,14 @@ async fn needs_approval_patch_shows_a_diff_and_changes_nothing_until_approved() 
     let harness = Harness::new(&fixture, session, "supervised");
     let executor = harness.executor();
     let remote = fixture.path("protegido.txt");
-    fs::write(&remote, "antes\n").unwrap();
+    fs::write(&remote, "before\n").unwrap();
 
     let outcome = within(executor.fs_patch(
         vela_mcp::FsPatchInput {
             server_id: "srv".into(),
             path: remote.to_string_lossy().into_owned(),
             edits: vec![TextEdit {
-                old_text: "antes".into(),
+                old_text: "before".into(),
                 new_text: "despues".into(),
             }],
             reason: Some("cambio revisado".into()),
@@ -505,16 +505,16 @@ async fn needs_approval_patch_shows_a_diff_and_changes_nothing_until_approved() 
     assert_eq!(preview.operation, "fs_patch");
     assert_eq!(preview.agent_reason.as_deref(), Some("cambio revisado"));
     let diff = preview.unified_diff.unwrap();
-    assert!(diff.contains("-antes"));
+    assert!(diff.contains("-before"));
     assert!(diff.contains("+despues"));
-    assert_eq!(fs::read(&remote).unwrap(), b"antes\n");
+    assert_eq!(fs::read(&remote).unwrap(), b"before\n");
 
     let executed = within(executor.fs_patch(
         vela_mcp::FsPatchInput {
             server_id: "srv".into(),
             path: remote.to_string_lossy().into_owned(),
             edits: vec![TextEdit {
-                old_text: "antes".into(),
+                old_text: "before".into(),
                 new_text: "despues".into(),
             }],
             reason: Some("aprobado".into()),
@@ -567,7 +567,7 @@ async fn edits_conflict_denies_write_and_patch_without_touching_the_remote() {
                 path: remote.to_string_lossy().into_owned(),
                 edits: vec![TextEdit {
                     old_text: "intacto".into(),
-                    new_text: "otro".into(),
+                    new_text: "other".into(),
                 }],
                 reason: None,
             },
@@ -588,15 +588,15 @@ async fn fs_patch_on_a_denied_env_file_never_reveals_its_content() {
     let original = b"PASSWORD=super-secreto\n";
     fs::write(&secret, original).unwrap();
 
-    // `old_text` no existe: antes de la corrección esto devolvía
-    // `Err(PatchError::NotFound)`, distinto de `Denied`, y permitía sondear
-    // el contenido carácter a carácter.
+    // `old_text` doesn't exist: before the fix this returned
+    // `Err(PatchError::NotFound)`, unlike `Denied`, and allowed probing the
+    // contents character by character.
     let outcome = within(executor.fs_patch(
         vela_mcp::FsPatchInput {
             server_id: "srv".into(),
             path: secret.to_string_lossy().into_owned(),
             edits: vec![TextEdit {
-                old_text: "no-existe-en-el-archivo".into(),
+                old_text: "not-in-the-file".into(),
                 new_text: "x".into(),
             }],
             reason: Some("sondeo".into()),
@@ -617,8 +617,8 @@ async fn mkdir_move_delete_with_backup_and_chmod_apply_over_sftp() {
     let harness = Harness::new(&fixture, session, "development");
     let executor = harness.executor();
     let root = fixture.root();
-    let dir = root.join("carpeta");
-    let file = dir.join("archivo.txt");
+    let dir = root.join("folder");
+    let file = dir.join("file.txt");
 
     within(executor.fs_mkdir(
         vela_mcp::FsMkdirInput {
@@ -630,13 +630,13 @@ async fn mkdir_move_delete_with_backup_and_chmod_apply_over_sftp() {
     ))
     .await;
     assert!(dir.is_dir());
-    fs::write(&file, "contenido\n").unwrap();
+    fs::write(&file, "contents\n").unwrap();
 
     let moved = within(executor.fs_move(
         vela_mcp::FsMoveInput {
             server_id: "srv".into(),
             from: file.to_string_lossy().into_owned(),
-            to: dir.join("movido.txt").to_string_lossy().into_owned(),
+            to: dir.join("moved.txt").to_string_lossy().into_owned(),
             reason: None,
         },
         ApprovalMode::ApprovedOnce,
@@ -646,12 +646,12 @@ async fn mkdir_move_delete_with_backup_and_chmod_apply_over_sftp() {
     .unwrap();
     assert_eq!(moved.from, file.to_string_lossy().as_ref());
     assert!(!file.exists());
-    assert_eq!(fs::read(dir.join("movido.txt")).unwrap(), b"contenido\n");
+    assert_eq!(fs::read(dir.join("moved.txt")).unwrap(), b"contents\n");
 
     within(executor.fs_chmod(
         vela_mcp::FsChmodInput {
             server_id: "srv".into(),
-            path: dir.join("movido.txt").to_string_lossy().into_owned(),
+            path: dir.join("moved.txt").to_string_lossy().into_owned(),
             mode: 0o600,
             reason: None,
         },
@@ -661,7 +661,7 @@ async fn mkdir_move_delete_with_backup_and_chmod_apply_over_sftp() {
     {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(
-            fs::metadata(dir.join("movido.txt"))
+            fs::metadata(dir.join("moved.txt"))
                 .unwrap()
                 .permissions()
                 .mode()
@@ -673,7 +673,7 @@ async fn mkdir_move_delete_with_backup_and_chmod_apply_over_sftp() {
     let deleted = within(executor.fs_delete(
         vela_mcp::FsDeleteInput {
             server_id: "srv".into(),
-            path: dir.join("movido.txt").to_string_lossy().into_owned(),
+            path: dir.join("moved.txt").to_string_lossy().into_owned(),
             recursive: false,
             reason: None,
         },
@@ -683,7 +683,7 @@ async fn mkdir_move_delete_with_backup_and_chmod_apply_over_sftp() {
     .executed()
     .unwrap();
     let backup_id = deleted.backup_id.clone().unwrap();
-    assert!(!dir.join("movido.txt").exists());
+    assert!(!dir.join("moved.txt").exists());
     let restored = restore_snapshot(
         harness.backend.session("srv").unwrap(),
         &harness.rollback,
@@ -692,8 +692,8 @@ async fn mkdir_move_delete_with_backup_and_chmod_apply_over_sftp() {
     )
     .await
     .unwrap();
-    assert_eq!(restored.sha256, sha256(b"contenido\n"));
-    assert_eq!(fs::read(dir.join("movido.txt")).unwrap(), b"contenido\n");
+    assert_eq!(restored.sha256, sha256(b"contents\n"));
+    assert_eq!(fs::read(dir.join("moved.txt")).unwrap(), b"contents\n");
 
     within(executor.fs_delete(
         vela_mcp::FsDeleteInput {
@@ -957,7 +957,7 @@ async fn transfers_keep_exact_bytes_and_block_ssh_and_config_paths() {
     let source = root.join("origen.bin");
     let bytes: Vec<u8> = (0..4096).map(|index| (index % 251) as u8).collect();
     fs::write(&source, &bytes).unwrap();
-    let remote = root.join("remoto.bin");
+    let remote = root.join("remote.bin");
     let uploaded = within(executor.transfer_upload(
         vela_mcp::TransferUploadInput {
             server_id: "srv".into(),
@@ -1005,12 +1005,12 @@ async fn transfers_keep_exact_bytes_and_block_ssh_and_config_paths() {
     }
     assert!(!protected.exists());
 
-    // Una política que deniega transferencias bloquea tanto ~/.ssh como el
-    // directorio de configuración y cualquier ruta fuera del allowlist.
+    // A policy that denies transfers blocks ~/.ssh as well as the configuration
+    // directory and any path outside the allowlist.
     let mut denied = config(&root, "custom");
     let profile = vela_mcp::PermissionProfile {
         id: "custom".into(),
-        name: "Sin transferencias".into(),
+        name: "No transfers".into(),
         transfer_upload: Decision::Deny,
         transfer_download: Decision::Deny,
         ..vela_mcp::PermissionProfile::default()
@@ -1030,7 +1030,7 @@ async fn transfers_keep_exact_bytes_and_block_ssh_and_config_paths() {
             vela_mcp::TransferUploadInput {
                 server_id: "srv".into(),
                 local_path: ssh_key.to_string_lossy().into_owned(),
-                remote_path: root.join("copia").to_string_lossy().into_owned(),
+                remote_path: root.join("copy").to_string_lossy().into_owned(),
                 reason: None,
             },
             ApprovalMode::ApprovedOnce,
@@ -1061,7 +1061,7 @@ async fn transfers_keep_exact_bytes_and_block_ssh_and_config_paths() {
             vela_mcp::TransferUploadInput {
                 server_id: "srv".into(),
                 local_path: "/etc/hosts".into(),
-                remote_path: root.join("copia").to_string_lossy().into_owned(),
+                remote_path: root.join("copy").to_string_lossy().into_owned(),
                 reason: None,
             },
             ApprovalMode::ApprovedOnce,
@@ -1163,7 +1163,7 @@ async fn exec_command_honours_allowlist_cwd_timeout_limits_and_no_agent() {
         within(executor.exec_command(
             vela_mcp::ExecCommandInput {
                 server_id: "srv".into(),
-                command: "rm /tmp/archivo".into(),
+                command: "rm /tmp/file".into(),
                 cwd: None,
                 timeout_secs: None,
                 reason: None,
@@ -1227,8 +1227,8 @@ async fn denied_command_is_not_downgraded_to_ask_by_an_out_of_scope_cwd() {
     let harness = Harness::with_config(&fixture, session, config);
     let executor = harness.executor();
 
-    // `/tmp` está fuera del allowlist: antes de la corrección su `Ask` pisaba
-    // el `Deny` del comando y, con aprobación previa, llegaba a ejecutarse.
+    // `/tmp` is outside the allowlist: before the fix its `Ask` overrode the
+    // command's `Deny` and, with a prior approval, the command ran.
     let outcome = within(executor.exec_command(
         vela_mcp::ExecCommandInput {
             server_id: "srv".into(),
@@ -1246,7 +1246,7 @@ async fn denied_command_is_not_downgraded_to_ask_by_an_out_of_scope_cwd() {
     }
 }
 
-// Introspección -------------------------------------------------------------
+// Introspection ---------------------------------------------------------------
 
 #[tokio::test]
 async fn list_servers_hides_disabled_and_identity_when_configured() {
@@ -1327,7 +1327,7 @@ async fn describe_permissions_and_ui_context_work_without_a_live_transfer() {
     let fixture = Fixture::start();
     let session = connect(&fixture).await;
     let mut config = config(&fixture.root(), "readonly");
-    config.servers.get_mut("srv").unwrap().allowed_commands = vec!["mi-comando *".into()];
+    config.servers.get_mut("srv").unwrap().allowed_commands = vec!["my-command *".into()];
     config.servers.get_mut("srv").unwrap().denied_commands = vec!["rm *".into()];
     let harness = Harness::with_config(&fixture, session, config);
     let executor = harness.executor();
@@ -1344,7 +1344,7 @@ async fn describe_permissions_and_ui_context_work_without_a_live_transfer() {
     assert_eq!(permissions.profile_id, "readonly");
     assert_eq!(permissions.operations["fs_read"], Decision::Allow);
     assert_eq!(permissions.operations["fs_delete"], Decision::Deny);
-    // Listas efectivas: perfil + servidor + denylist crítica.
+    // Effective lists: profile + server + critical denylist.
     assert!(
         permissions
             .allowed_remote_paths
@@ -1363,7 +1363,7 @@ async fn describe_permissions_and_ui_context_work_without_a_live_transfer() {
     assert!(
         permissions
             .allowed_commands
-            .contains(&"mi-comando *".to_owned())
+            .contains(&"my-command *".to_owned())
     );
     assert!(permissions.denied_commands.contains(&"rm *".to_owned()));
 
@@ -1382,32 +1382,4 @@ async fn describe_permissions_and_ui_context_work_without_a_live_transfer() {
         context.current_remote_path,
         fixture.root().to_string_lossy().as_ref()
     );
-}
-
-#[test]
-fn approval_preview_round_trips_as_json() {
-    let preview = ApprovalPreview {
-        operation: "fs_patch".into(),
-        server_id: "srv".into(),
-        unified_diff: Some("@@ -1 +1 @@\n-a\n+b\n".into()),
-        ..ApprovalPreview::default()
-    };
-    let json = serde_json::to_string(&preview).unwrap();
-    let decoded: ApprovalPreview = serde_json::from_str(&json).unwrap();
-    assert_eq!(decoded, preview);
-}
-
-#[test]
-fn backup_entry_round_trips_as_json() {
-    let entry = BackupEntry {
-        id: "id".into(),
-        server_id: "srv".into(),
-        remote_path: "/srv/a".into(),
-        size_bytes: 2,
-        sha256: sha256(b"ab"),
-        mode: Some(0o600),
-        created_at_secs: 100,
-    };
-    let json = serde_json::to_string(&entry).unwrap();
-    assert_eq!(serde_json::from_str::<BackupEntry>(&json).unwrap(), entry);
 }

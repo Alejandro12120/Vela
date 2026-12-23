@@ -2172,6 +2172,7 @@ async fn remote_edit_watches_saves_and_preserves_the_remote_inode() {
             auth: spec.auth.clone(),
             initial_remote_path: None,
             pinned: false,
+            icon: None,
         },
         remote.clone(),
     );
@@ -2335,7 +2336,7 @@ async fn exec_runs_without_a_caller_tokio_runtime_and_stops_after_disconnect() {
     let fixture = Fixture::start();
     let client = client();
     let spec = fixture.spec("b.pub");
-    // La clave del host ya está aceptada: no habrá prompt de askpass.
+    // The host key is already accepted: askpass won't prompt.
     let host_pub = fs::read_to_string(fixture.path("host.pub")).unwrap();
     fs::write(
         fixture.path("known_hosts"),
@@ -2344,12 +2345,13 @@ async fn exec_runs_without_a_caller_tokio_runtime_and_stops_after_disconnect() {
     .unwrap();
     let session = connect(&client, spec, unexpected).await.unwrap();
 
-    // GPUI no tiene reactor Tokio: este hilo solo usa futures_lite::block_on.
+    // The UI thread has no Tokio reactor: this one uses only
+    // futures_lite::block_on.
     let exec_session = session.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let result = futures_lite::future::block_on(exec_session.exec(
-            "printf sin-runtime".into(),
+            "printf no-runtime".into(),
             ExecOptions {
                 timeout: Duration::from_secs(10),
                 max_output_bytes: 4096,
@@ -2362,20 +2364,20 @@ async fn exec_runs_without_a_caller_tokio_runtime_and_stops_after_disconnect() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(output.stdout, "sin-runtime");
+    assert_eq!(output.stdout, "no-runtime");
     assert_eq!(output.exit_code, Some(0));
 
     disconnect(&session).await;
     let error = timeout(
         SHORT_WAIT,
-        session.exec("printf despues".into(), ExecOptions::default()),
+        session.exec("printf later".into(), ExecOptions::default()),
     )
     .await
     .unwrap()
     .unwrap_err();
     assert!(
         matches!(&error, Error::Io(source) if source.kind() == io::ErrorKind::BrokenPipe),
-        "se esperaba BrokenPipe tras desconectar: {error:?}"
+        "expected BrokenPipe after disconnecting: {error:?}"
     );
 }
 

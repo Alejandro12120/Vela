@@ -31,7 +31,7 @@ Direct launches append `/usr/bin/ssh` and the SSH arguments. Terminal and iTerm2
 
 ## Integrated terminal configuration
 
-**Configuration Source** selects which configuration to read into Vela. Automatic tries the selected external terminal's config, then Kitty, then Vela defaults. Choose **None** to use defaults directly. **Reload** rereads the source and applies the supported values to all open integrated terminals. Saved Vela font size and copy-on-select preferences override imported values. **Colors > Imported** uses the imported palette while available. The old `terminal_colors = "kitty"` setting is accepted as an alias for `"imported"`.
+**Configuration Source** selects which configuration to read into Vela. Automatic tries the selected external terminal's config, then Kitty, then Vela defaults. Choose **None** to use defaults directly. **Reload** rereads the source and applies the supported values to all open integrated terminals. Saved Vela font size and copy-on-select preferences override imported values. **Colors > Imported** uses the imported palette while available; see [Terminal colors](#terminal-colors). The old `terminal_colors = "kitty"` setting is accepted as an alias for `"imported"`.
 
 | Source | File discovery | Imported values |
 | --- | --- | --- |
@@ -42,3 +42,11 @@ Direct launches append `/usr/bin/ssh` and the SSH arguments. Terminal and iTerm2
 | WezTerm (partial) | `WEZTERM_CONFIG_FILE`, XDG `wezterm/wezterm.lua`, `~/.config/wezterm/wezterm.lua`, or `~/.wezterm.lua` | Simple `config.font_size`, `config.font = wezterm.font("Family")`, `config.scrollback_lines`, and `config.send_composed_key_when_*_alt_is_pressed` assignments. Vela reads these as text. Lua evaluation, modules, and WezTerm palettes are unsupported. [WezTerm configuration](https://wezterm.org/config/files.html) |
 
 Vela skips missing includes and stops at includes that form a cycle. It does not import other terminal profiles, Ghostty named themes and colors, palette entries above ANSI 15, or foot font sizes in pixels.
+
+### Terminal colors
+
+With **Colors > Vela theme** (`terminal_colors = "theme"`, the default) the terminal follows the selected theme, and open terminals change with it and with light and dark. Colors that the theme defines for the terminal are used as they are. The others come from the theme itself: its background, text and accent, and one of two sets of ANSI colors, chosen by whether the background is light or dark. An imported configuration still provides the font and the behavior, but none of these colors.
+
+Programs also combine colors with their own backgrounds. When Vela's own ANSI colors or text would fall below a contrast of 4.5:1, Vela moves them towards readable while drawing. It does not touch 256-color and true-color values, a theme's own ANSI colors or an imported palette.
+
+With **Colors > Imported** (`terminal_colors = "imported"`) the palette is the imported one, with Kitty's defaults for what the configuration leaves out. While no palette is available Vela uses the theme and keeps the choice.

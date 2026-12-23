@@ -1873,6 +1873,8 @@ echo hidden
     fn sign_sshsig(key_path: &Path, target: &Path) {
         let file = File::open(target).unwrap();
         let out = test_tool("ssh-keygen")
+            // It would ask the user's own agent for the key first.
+            .env_remove("SSH_AUTH_SOCK")
             .args(["-Y", "sign", "-f"])
             .arg(key_path)
             .args(["-n", SIGNER_NAMESPACE])

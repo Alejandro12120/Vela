@@ -1,141 +1,98 @@
+//! The segmented control: a 2 px padded group with 10×4 px segments. Arrows
+//! move the selection and wrap, skipping disabled segments. It looks like the
+//! Files/Terminal switch: a borderless `hover` track, the selected segment
+//! raised with a control-border edge, and the keyboard focus ring around the
+//! group.
+
 use std::rc::Rc;
 
-use gpui::{
-    App, ClickEvent, Div, FontWeight, KeyDownEvent, Role, Stateful, Window, div, prelude::*, px,
+use rune::{Color, El, Key, Tx, row, text};
+
+use crate::{
+    components::button,
+    theme::{Theme, type_},
 };
 
-use crate::theme::Theme;
+/// `(label, disabled reason)` per segment.
+pub type Options<'a> = &'a [(&'static str, Option<&'static str>)];
 
-/// One Tab stop with arrow-key navigation, like a native radio group.
-pub fn segmented(
-    id: &'static str,
+pub fn segmented<S: 'static>(
+    key: &'static str,
     label: &'static str,
-    options: &[(&'static str, Option<&'static str>)],
-    selected: usize,
-    theme: Theme,
-    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    optional_segmented(id, label, options, Some(selected), theme, on_select)
-}
-
-pub fn optional_segmented(
-    id: &'static str,
-    label: &'static str,
-    options: &[(&'static str, Option<&'static str>)],
+    options: Options,
     selected: Option<usize>,
-    theme: Theme,
-    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
+    t: &Theme,
+    on_select: impl Fn(&mut S, usize, &mut Tx) + 'static,
+) -> El {
     let on_select = Rc::new(on_select);
-    let key_select = on_select.clone();
-    let enabled: Vec<_> = options.iter().map(|(_, reason)| reason.is_none()).collect();
+    let enabled: Vec<bool> = options.iter().map(|(_, reason)| reason.is_none()).collect();
     let available = enabled.contains(&true);
-    div()
-        .id(id)
-        .debug_selector(move || id.to_owned())
-        .role(Role::RadioGroup)
-        .aria_label(label)
-        .flex()
-        .flex_none()
+    let key_select = on_select.clone();
+    let group = row()
+        .key(key)
+        .role("radiogroup")
+        .label(label)
         .self_start()
         .items_center()
-        .gap(px(2.))
-        .p(px(2.))
-        .rounded(px(7.))
-        .border_1()
-        .border_color(theme.control_border)
-        .bg(theme.panel)
-        .focus(move |style| style.border_color(theme.accent))
-        .when(!available, |group| group.aria_description("Unavailable"))
-        .when(available, |group| {
-            group
-                .tab_index(0)
-                .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    let key = event.keystroke.key.as_str();
-                    let next = match selected {
-                        Some(selected) => step_segment(key, selected, &enabled),
-                        None => match key {
-                            "left" | "up" => enabled.iter().rposition(|enabled| *enabled),
-                            "right" | "down" => enabled.iter().position(|enabled| *enabled),
-                            _ => None,
-                        },
-                    };
-                    let Some(next) = next else {
-                        return;
-                    };
-                    cx.stop_propagation();
-                    key_select(next, window, cx);
-                })
-        })
-        .children(
-            options
-                .iter()
-                .enumerate()
-                .map(|(index, (label, disabled_reason))| {
-                    let on_select = on_select.clone();
-                    segment(
-                        id,
-                        index,
-                        (label, *disabled_reason),
-                        selected == Some(index),
-                        theme,
-                        move |window, cx| on_select(index, window, cx),
-                    )
-                }),
-        )
+        .gap(2.)
+        .padding(2.)
+        .radius(7.)
+        .fill(t.hover);
+    let group = button::focus(group, t);
+    let group = if available {
+        group
+            .focusable(true)
+            .on_key(move |s: &mut S, event, tx: &mut Tx| {
+                let next = match selected {
+                    Some(selected) => step_segment(&event.key, selected, &enabled),
+                    None => match event.key {
+                        Key::Left | Key::Up => enabled.iter().rposition(|on| *on),
+                        Key::Right | Key::Down => enabled.iter().position(|on| *on),
+                        _ => None,
+                    },
+                };
+                let Some(next) = next else {
+                    return false;
+                };
+                key_select(s, next, tx);
+                true
+            })
+    } else {
+        group.disabled(true)
+    };
+    group.children(options.iter().enumerate().map(|(index, (name, reason))| {
+        let on = selected == Some(index);
+        let item = row()
+            .key(format!("{key}/{index}"))
+            .role("radio")
+            .label(*name)
+            .checked(on)
+            .px(10.)
+            .py(4.)
+            .radius(5.)
+            .border(1., Color::TRANSPARENT)
+            .child(
+                text(*name)
+                    .font(type_::BODY_MEDIUM)
+                    .color(if on { t.text } else { t.secondary_text })
+                    .a11y_hidden(),
+            );
+        match (on, reason) {
+            (true, _) => button::raised(item, t),
+            (false, Some(reason)) => item.help(*reason).opacity(0.55).disabled(true),
+            (false, None) => {
+                let on_select = on_select.clone();
+                item.hover_fill(Theme::fade(t.text, 0.06))
+                    .on_press(move |s: &mut S, tx: &mut Tx| on_select(s, index, tx))
+            }
+        }
+    }))
 }
 
-fn segment(
-    group: &'static str,
-    index: usize,
-    (label, disabled_reason): (&'static str, Option<&'static str>),
-    selected: bool,
-    theme: Theme,
-    on_select: impl Fn(&mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    div()
-        .id((group, index))
-        .role(Role::RadioButton)
-        .aria_label(label)
-        .aria_selected(selected)
-        .flex_none()
-        .px(px(10.))
-        .py(px(4.))
-        .rounded(px(5.))
-        .text_size(px(13.))
-        .border_1()
-        .border_color(if selected {
-            theme.control_border
-        } else {
-            gpui::rgba(0)
-        })
-        .when(selected, |segment| {
-            segment.bg(theme.selection).text_color(theme.text)
-        })
-        .when(!selected && disabled_reason.is_none(), |segment| {
-            segment
-                .text_color(theme.secondary_text)
-                .hover(move |style| style.bg(theme.hover))
-        })
-        .when_some(disabled_reason, |segment, reason| {
-            segment
-                .aria_description(reason)
-                .text_color(theme.secondary_text)
-                .opacity(0.55)
-        })
-        .when(disabled_reason.is_none(), |segment| {
-            segment
-                .cursor_pointer()
-                .on_click(move |_: &ClickEvent, window, cx| on_select(window, cx))
-        })
-        .child(div().font_weight(FontWeight::MEDIUM).child(label))
-}
-
-/// Left/Right and Up/Down wrap around the group. Other keys do not move.
-fn step_segment(key: &str, selected: usize, enabled: &[bool]) -> Option<usize> {
+pub fn step_segment(key: &Key, selected: usize, enabled: &[bool]) -> Option<usize> {
     let delta = match key {
-        "right" | "down" => 1isize,
-        "left" | "up" => -1,
+        Key::Right | Key::Down => 1isize,
+        Key::Left | Key::Up => -1,
         _ => return None,
     };
     (1..enabled.len())
@@ -150,18 +107,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn arrows_wrap_and_other_keys_do_not_move() {
-        assert_eq!(step_segment("right", 0, &[true, true]), Some(1));
-        assert_eq!(step_segment("left", 1, &[true, true]), Some(0));
-        assert_eq!(step_segment("down", 1, &[true, true, true]), Some(2));
-        assert_eq!(step_segment("up", 0, &[true, true, true]), Some(2));
-        assert_eq!(step_segment("enter", 0, &[true, true]), None);
-        assert_eq!(step_segment("right", 0, &[]), None);
-    }
-
-    #[test]
-    fn arrows_skip_disabled_segments() {
-        assert_eq!(step_segment("right", 0, &[true, false]), None);
-        assert_eq!(step_segment("right", 0, &[true, false, true]), Some(2));
+    fn arrows_wrap_and_skip_disabled_segments() {
+        for (name, key, from, enabled, to) in [
+            ("right", Key::Right, 0, &[true, true][..], Some(1)),
+            ("left", Key::Left, 1, &[true, true], Some(0)),
+            ("down", Key::Down, 1, &[true, true, true], Some(2)),
+            ("up wraps", Key::Up, 0, &[true, true, true], Some(2)),
+            ("another key", Key::Enter, 0, &[true, true], None),
+            ("no segments", Key::Right, 0, &[], None),
+            ("only one enabled", Key::Right, 0, &[true, false], None),
+            ("one disabled", Key::Right, 0, &[true, false, true], Some(2)),
+        ] {
+            assert_eq!(step_segment(&key, from, enabled), to, "{name}");
+        }
     }
 }

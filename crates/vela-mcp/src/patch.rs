@@ -1,20 +1,20 @@
-//! Edición quirúrgica de texto y generación de un diff unificado compacto.
+//! Precise text edits and a compact unified diff.
 //!
-//! Todas las ediciones se validan antes de producir un resultado: una búsqueda
-//! vacía, ausente o ambigua aborta la operación sin devolver contenido alguno,
-//! de modo que una aprobación nunca puede aplicar un parche corrupto.
+//! Every edit is validated before producing a result: an empty, missing or
+//! ambiguous search aborts the operation and returns no contents, so an
+//! approval can never apply a corrupt patch.
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// Una sustitución literal; `old_text` debe aparecer exactamente una vez.
+/// A literal replacement; `old_text` must appear exactly once.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct TextEdit {
     pub old_text: String,
     pub new_text: String,
 }
 
-/// Resultado de aplicar una lista de ediciones.
+/// The result of applying a list of edits.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct PatchResult {
     pub updated: String,
@@ -22,18 +22,18 @@ pub struct PatchResult {
     pub hunks_applied: usize,
 }
 
-/// Fallo de validación de una edición.
+/// Why an edit isn't valid.
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum PatchError {
-    #[error("la búsqueda está vacía")]
+    #[error("the search text is empty")]
     EmptySearch,
-    #[error("el texto a sustituir no existe en el archivo")]
+    #[error("the text to replace isn’t in the file")]
     NotFound { text: String },
-    #[error("el texto a sustituir aparece {count} veces; la edición es ambigua")]
+    #[error("the text to replace appears {count} times; the edit is ambiguous")]
     AmbiguousMatch { text: String, count: usize },
 }
 
-/// Aplica las ediciones en orden sobre `original`.
+/// Applies the edits in order over `original`.
 pub fn apply_edits(original: &str, edits: &[TextEdit]) -> Result<PatchResult, PatchError> {
     let mut updated = original.to_owned();
     for edit in edits {
@@ -88,8 +88,8 @@ struct Line {
     text: String,
 }
 
-/// Máximo de celdas de la tabla LCS: por encima se usa un diff de reemplazo
-/// completo, para no convertir un archivo grande en una matriz enorme.
+/// Most cells the LCS table may have: beyond it, the diff replaces everything,
+/// so a large file doesn't become a huge matrix.
 const LCS_CELL_LIMIT: usize = 200_000;
 const CONTEXT_LINES: usize = 3;
 
@@ -162,7 +162,7 @@ fn diff_lines(old: &str, new: &str) -> Vec<Line> {
     lines
 }
 
-/// Diff unificado con tres líneas de contexto, listo para la aprobación.
+/// Unified diff with three context lines, ready for the approval.
 pub fn unified_diff(old: &str, new: &str) -> String {
     let lines = diff_lines(old, new);
     let mut changes = Vec::new();
@@ -268,53 +268,35 @@ mod tests {
     }
 
     #[test]
-    fn missing_search_is_rejected_without_output() {
-        let error = apply_edits(
-            "contenido\n",
-            &[TextEdit {
-                old_text: "ausente".into(),
+    fn a_search_that_is_missing_ambiguous_or_empty_is_rejected() {
+        for (original, old_text, expected) in [
+            (
+                "contents\n",
+                "ausente",
+                PatchError::NotFound {
+                    text: "ausente".into(),
+                },
+            ),
+            (
+                "repetido y repetido\n",
+                "repetido",
+                PatchError::AmbiguousMatch {
+                    text: "repetido".into(),
+                    count: 2,
+                },
+            ),
+            ("text", "", PatchError::EmptySearch),
+        ] {
+            let edit = TextEdit {
+                old_text: old_text.into(),
                 new_text: "new".into(),
-            }],
-        )
-        .unwrap_err();
-        assert_eq!(
-            error,
-            PatchError::NotFound {
-                text: "ausente".into()
-            }
-        );
-    }
-
-    #[test]
-    fn ambiguous_search_is_rejected() {
-        let error = apply_edits(
-            "repetido y repetido\n",
-            &[TextEdit {
-                old_text: "repetido".into(),
-                new_text: "otro".into(),
-            }],
-        )
-        .unwrap_err();
-        assert_eq!(
-            error,
-            PatchError::AmbiguousMatch {
-                text: "repetido".into(),
-                count: 2
-            }
-        );
-    }
-
-    #[test]
-    fn empty_search_is_rejected() {
-        let error = apply_edits(
-            "texto",
-            &[TextEdit {
-                old_text: String::new(),
-                new_text: "nuevo".into(),
-            }],
-        )
-        .unwrap_err();
-        assert_eq!(error, PatchError::EmptySearch);
+            };
+            assert_eq!(
+                apply_edits(original, &[edit]).unwrap_err(),
+                expected,
+                "{old_text:?}"
+            );
+        }
     }
 
     #[test]

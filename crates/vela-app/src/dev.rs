@@ -1,6 +1,8 @@
+//! `VELA_DEV_*` development hooks (see AGENTS.md). They are read only in
+//! tests and with the `dev` Cargo feature.
+
 use std::{io, path::PathBuf};
 
-use gpui::WindowAppearance;
 use vela_core::{ConnectionSpec, config};
 
 fn value(key: &str) -> Option<String> {
@@ -14,11 +16,17 @@ fn value(key: &str) -> Option<String> {
 #[cfg(test)]
 thread_local! {
     /// Lets a test own the configuration directory without touching the
-    /// process environment. GPUI tests run their tasks on the test thread.
-    pub static TEST_CONFIG: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
-    pub static TEST_UPDATE_BASE_URL: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
-    pub static TEST_EDITOR_ROOT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
-    pub static TEST_EDITOR_PICKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// process environment.
+    pub static TEST_CONFIG: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+    /// Draws the macOS title bar at this height.
+    pub static TEST_TITLEBAR: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
+    /// Shows the editor picker over this folder of fake `.app` bundles.
+    pub static TEST_EDITORS: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+    /// Keeps update checks off the network.
+    pub static TEST_UPDATE_BASE_URL: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 fn config_override() -> Option<PathBuf> {
@@ -35,8 +43,7 @@ pub fn config_directory() -> io::Result<PathBuf> {
     config_override().map_or_else(config::default_directory, Ok)
 }
 
-/// Only the real configuration directory may be migrated from vSCP. Isolated
-/// dev and test runs must never touch the user's legacy files.
+/// Only the real configuration directory may be migrated from vSCP.
 pub fn uses_default_config() -> bool {
     config_override().is_none()
 }
@@ -51,14 +58,11 @@ pub fn autoconnect() -> Option<String> {
     value("VELA_DEV_AUTOCONNECT")
 }
 
-pub fn left_source() -> Option<String> {
-    value("VELA_DEV_LEFT")
-}
-
-pub fn appearance() -> Option<WindowAppearance> {
+/// `VELA_DEV_THEME=light|dark`: `Some(true)` for dark.
+pub fn appearance() -> Option<bool> {
     match value("VELA_DEV_THEME").as_deref() {
-        Some("light") => Some(WindowAppearance::Light),
-        Some("dark") => Some(WindowAppearance::Dark),
+        Some("light") => Some(false),
+        Some("dark") => Some(true),
         _ => None,
     }
 }
@@ -69,26 +73,6 @@ pub fn theme_ids() -> Option<(String, String)> {
         Some((light, dark)) => (light.into(), dark.into()),
         None => (value.clone(), value),
     })
-}
-
-pub fn mcp_view() -> Option<String> {
-    value("VELA_DEV_MCP_VIEW")
-}
-
-pub fn mcp_advanced() -> bool {
-    value("VELA_DEV_MCP_ADVANCED").as_deref() == Some("1")
-}
-
-pub fn mcp_diff() -> Option<String> {
-    value("VELA_DEV_MCP_DIFF")
-}
-
-pub fn settings_page() -> Option<String> {
-    value("VELA_DEV_SETTINGS")
-}
-
-pub fn settings_search() -> Option<String> {
-    value("VELA_DEV_SETTINGS_SEARCH")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,32 +120,83 @@ pub fn update_state() -> Option<UpdatePreview> {
     }
 }
 
-pub fn update_base_url() -> Option<String> {
+/// `VELA_DEV_SETTINGS`: the Settings page, dialog or menu to open.
+pub fn settings_page() -> Option<String> {
+    value("VELA_DEV_SETTINGS")
+}
+
+pub fn settings_search() -> Option<String> {
+    value("VELA_DEV_SETTINGS_SEARCH")
+}
+
+/// `VELA_DEV_MCP_VIEW=harnesses|server:<display name>|profile:<id>`.
+pub fn mcp_view() -> Option<String> {
+    value("VELA_DEV_MCP_VIEW")
+}
+
+pub fn mcp_advanced() -> bool {
+    value("VELA_DEV_MCP_ADVANCED").as_deref() == Some("1")
+}
+
+pub fn mcp_diff() -> Option<String> {
+    value("VELA_DEV_MCP_DIFF")
+}
+
+pub fn agent_edit() -> bool {
+    value("VELA_DEV_AGENT_EDIT").as_deref() == Some("1")
+}
+
+pub fn editor_menu() -> bool {
+    value("VELA_DEV_EDITOR_MENU").as_deref() == Some("1")
+}
+
+/// The editor picker is always shown on macOS. On Linux it is a capture hook.
+pub fn editor_picker() -> bool {
     #[cfg(test)]
-    if let Some(url) = TEST_UPDATE_BASE_URL.with(|url| url.borrow().clone()) {
-        return Some(url);
+    if TEST_EDITORS.with(|root| root.borrow().is_some()) {
+        return true;
     }
-    value("VELA_DEV_UPDATE_URL")
+    cfg!(target_os = "macos") || value("VELA_DEV_EDITOR_PICKER").as_deref() == Some("1")
 }
 
-pub fn update_pubkey() -> Option<String> {
-    value("VELA_DEV_UPDATE_PUBKEY")
-}
-
-pub fn update_version() -> Option<String> {
-    value("VELA_DEV_UPDATE_VERSION")
+/// Roots searched for editor bundles, in order.
+pub fn editor_roots() -> Vec<PathBuf> {
+    #[cfg(test)]
+    if let Some(root) = TEST_EDITORS.with(|root| root.borrow().clone()) {
+        return vec![root];
+    }
+    if let Some(root) = value("VELA_DEV_EDITOR_ROOT") {
+        return vec![PathBuf::from(root)];
+    }
+    if cfg!(target_os = "macos") {
+        let mut roots = vec![PathBuf::from("/Applications")];
+        roots.extend(std::env::home_dir().map(|home| home.join("Applications")));
+        roots.push(PathBuf::from("/System/Applications"));
+        roots
+    } else {
+        Vec::new()
+    }
 }
 
 pub fn hide_sidebar() -> bool {
     value("VELA_DEV_HIDE_SIDEBAR").as_deref() == Some("1")
 }
 
-pub fn reduce_transparency() -> Option<bool> {
-    match value("VELA_DEV_REDUCE_TRANSPARENCY")?.as_str() {
+fn flag(key: &str) -> Option<bool> {
+    match value(key)?.as_str() {
         "1" => Some(true),
         "0" => Some(false),
         _ => None,
     }
+}
+
+pub fn reduce_transparency() -> Option<bool> {
+    flag("VELA_DEV_REDUCE_TRANSPARENCY")
+}
+
+/// `1` or `0` overrides the system "reduce motion" setting.
+pub fn reduce_motion() -> Option<bool> {
+    flag("VELA_DEV_REDUCE_MOTION")
 }
 
 pub fn glass() -> Option<vela_core::appearance::Glass> {
@@ -178,10 +213,9 @@ pub fn glass() -> Option<vela_core::appearance::Glass> {
     )
 }
 
-/// `VELA_DEV_KEX=pq|classical|unknown` replaces every session's reported key
-/// exchange in the header indicator, for captures.
-pub fn kex() -> Option<crate::connection_security::Security> {
-    crate::connection_security::sample(&value("VELA_DEV_KEX")?)
+/// `VELA_DEV_KEX=pq|classical|unknown`, the raw value.
+pub fn kex() -> Option<String> {
+    value("VELA_DEV_KEX")
 }
 
 pub fn logging() -> bool {
@@ -194,20 +228,164 @@ pub fn log(message: impl std::fmt::Display) {
     }
 }
 
-/// Prints each keystroke with its resolved action and key context stack when
-/// `VELA_DEV_LOG=1`. The subscription lives as long as the application.
-pub fn trace_keystrokes(cx: &mut gpui::App) {
-    if !cfg!(feature = "dev") || !logging() {
-        return;
+pub fn window_width() -> Option<f32> {
+    value("VELA_DEV_WINDOW_WIDTH")
+        .and_then(|value| value.parse::<u16>().ok())
+        .filter(|&width| width >= 640)
+        .map(f32::from)
+}
+
+/// Asks a tiling window manager to float the window.
+pub fn floating_window() -> bool {
+    value("VELA_DEV_WINDOW_FLOAT").as_deref() == Some("1")
+}
+
+pub fn row_menu() -> Option<String> {
+    value("VELA_DEV_ROW_MENU")
+}
+
+/// `<name>:<dy>` holds that server's card dragged `dy` px from its slot.
+pub fn drag() -> Option<(String, f32)> {
+    let value = value("VELA_DEV_DRAG")?;
+    let (name, dy) = value.rsplit_once(':')?;
+    Some((name.to_owned(), dy.parse().ok()?))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FormRequest {
+    New,
+    Edit(String),
+    Duplicate(String),
+}
+
+pub fn form() -> Option<FormRequest> {
+    let value = value("VELA_DEV_FORM")?;
+    match value.split_once(':') {
+        Some(("edit", name)) => Some(FormRequest::Edit(name.to_owned())),
+        Some(("duplicate", name)) => Some(FormRequest::Duplicate(name.to_owned())),
+        None if value == "new" => Some(FormRequest::New),
+        _ => None,
     }
-    cx.observe_keystrokes(|event, _, _| {
-        let action = event.action.as_ref().map_or("none", |action| action.name());
-        eprintln!(
-            "[keys] {:?} action={action} contexts={:?}",
-            event.keystroke, event.context_stack
-        );
-    })
-    .detach();
+}
+
+pub fn form_file() -> Option<PathBuf> {
+    value("VELA_DEV_FORM_FILE").map(PathBuf::from)
+}
+
+pub fn form_key() -> Option<String> {
+    value("VELA_DEV_FORM_KEY")
+}
+
+pub fn form_advanced() -> bool {
+    value("VELA_DEV_FORM_ADVANCED").as_deref() == Some("1")
+}
+
+pub fn form_password() -> bool {
+    value("VELA_DEV_FORM_PASSWORD").as_deref() == Some("1")
+}
+
+#[cfg(any(test, feature = "dev"))]
+pub fn prompt() -> Option<String> {
+    value("VELA_DEV_PROMPT")
+}
+
+/// `VELA_TRACE_STARTUP=1` prints the first-frame startup time (any build).
+pub fn trace_startup() -> bool {
+    std::env::var("VELA_TRACE_STARTUP").is_ok_and(|value| value == "1")
+}
+
+pub fn update_base_url() -> Option<String> {
+    #[cfg(test)]
+    if let Some(url) = TEST_UPDATE_BASE_URL.with(|url| url.borrow().clone()) {
+        return Some(url);
+    }
+    value("VELA_DEV_UPDATE_URL")
+}
+
+pub fn update_pubkey() -> Option<String> {
+    value("VELA_DEV_UPDATE_PUBKEY")
+}
+
+pub fn update_version() -> Option<String> {
+    value("VELA_DEV_UPDATE_VERSION")
+}
+
+/// `VELA_DEV_FORM_ICONS=1` opens the form's sidebar icon picker.
+pub fn form_icons() -> bool {
+    value("VELA_DEV_FORM_ICONS").as_deref() == Some("1")
+}
+
+/// `VELA_DEV_VIEW=terminal` opens the Terminal view after autoconnect.
+pub fn terminal_view() -> bool {
+    value("VELA_DEV_VIEW").as_deref() == Some("terminal")
+}
+
+/// `VELA_DEV_TERMINAL_TABS=<1–32>`: tabs opened with `VELA_DEV_VIEW=terminal`.
+pub fn terminal_tabs() -> usize {
+    value("VELA_DEV_TERMINAL_TABS")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(1)
+        .clamp(1, 32)
+}
+
+/// `VELA_DEV_TERMINAL_INPUT`, with `\n`, `\r` and `\\` decoded.
+pub fn terminal_input() -> Option<String> {
+    // An empty write keeps the PTY event loop polling for writability.
+    value("VELA_DEV_TERMINAL_INPUT")
+        .filter(|text| !text.is_empty())
+        .map(|text| decode_escapes(&text))
+}
+
+fn decode_escapes(text: &str) -> String {
+    let mut chars = text.chars().peekable();
+    let mut input = String::new();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            let escaped = match chars.peek() {
+                Some('n') => Some('\n'),
+                Some('r') => Some('\r'),
+                Some('\\') => Some('\\'),
+                _ => None,
+            };
+            if let Some(escaped) = escaped {
+                chars.next();
+                input.push(escaped);
+                continue;
+            }
+        }
+        input.push(ch);
+    }
+    input
+}
+
+pub fn terminal_root() -> Option<PathBuf> {
+    value("VELA_DEV_TERMINAL_ROOT").map(PathBuf::from)
+}
+
+/// `VELA_DEV_TERMINAL_CONF=<id>:<path>`, or the `VELA_DEV_KITTY_CONF` alias.
+pub fn terminal_conf() -> Option<(String, PathBuf)> {
+    if let Some(value) = value("VELA_DEV_TERMINAL_CONF")
+        && let Some((id, path)) = value.split_once(':')
+    {
+        return Some((id.to_owned(), PathBuf::from(path)));
+    }
+    value("VELA_DEV_KITTY_CONF").map(|path| ("kitty".into(), PathBuf::from(path)))
+}
+
+pub fn terminal_font_size() -> Option<f32> {
+    value("VELA_DEV_TERMINAL_FONT_SIZE")
+        .and_then(|value| value.parse::<f32>().ok())
+        .filter(|size| size.is_finite() && *size > 0.)
+}
+
+/// `VELA_DEV_EDITOR=none` suppresses editor and external terminal launches.
+pub fn launches_suppressed() -> bool {
+    value("VELA_DEV_EDITOR").as_deref() == Some("none")
+}
+
+// Files.
+pub fn left_source() -> Option<String> {
+    value("VELA_DEV_LEFT")
 }
 
 pub fn remote_delay() -> std::time::Duration {
@@ -217,6 +395,11 @@ pub fn remote_delay() -> std::time::Duration {
 }
 
 pub fn local_root() -> Option<PathBuf> {
+    // Tests list their own folder, never the user's home.
+    #[cfg(test)]
+    if let Some(dir) = TEST_CONFIG.with(|dir| dir.borrow().clone()) {
+        return Some(dir);
+    }
     value("VELA_DEV_LOCAL_ROOT")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
@@ -231,17 +414,6 @@ pub fn expanded_paths() -> Vec<PathBuf> {
                 .all(|c| matches!(c, std::path::Component::Normal(_)))
         })
         .collect()
-}
-
-pub fn window_width() -> Option<f32> {
-    value("VELA_DEV_WINDOW_WIDTH")
-        .and_then(|value| value.parse::<u16>().ok())
-        .filter(|&width| width >= 640)
-        .map(f32::from)
-}
-
-pub fn floating_window() -> bool {
-    value("VELA_DEV_WINDOW_FLOAT").as_deref() == Some("1")
 }
 
 pub fn transfer() -> Option<vela_core::transfer::Spec> {
@@ -270,8 +442,8 @@ pub fn file_state() -> Option<String> {
     value("VELA_DEV_FILE_STATE")
 }
 
-pub fn file_drag(side: crate::pane::Side) -> Option<(PathBuf, PathBuf)> {
-    use crate::pane::Side;
+pub fn file_drag(side: crate::files::Side) -> Option<(PathBuf, PathBuf)> {
+    use crate::files::Side;
     use std::path::Component;
 
     let value = value("VELA_DEV_FILE_DRAG")?;
@@ -296,8 +468,8 @@ pub fn file_drag(side: crate::pane::Side) -> Option<(PathBuf, PathBuf)> {
     .then_some((source, hover))
 }
 
-pub fn marquee(side: crate::pane::Side) -> Option<(PathBuf, PathBuf)> {
-    use crate::pane::Side;
+pub fn marquee(side: crate::files::Side) -> Option<(PathBuf, PathBuf)> {
+    use crate::files::Side;
     use std::path::Component;
 
     let value = value("VELA_DEV_MARQUEE")?;
@@ -340,7 +512,11 @@ pub fn paste_remote() -> bool {
 }
 
 pub fn staging_root() -> Option<PathBuf> {
-    value("VELA_DEV_STAGING_ROOT").map(PathBuf::from)
+    let root = value("VELA_DEV_STAGING_ROOT").map(PathBuf::from);
+    // Vela clears old copies when it starts, so tests keep away from the real ones.
+    #[cfg(test)]
+    let root = root.or_else(|| Some(concat!(env!("OUT_DIR"), "/test-staging").into()));
+    root
 }
 
 pub fn drop_highlight() -> bool {
@@ -360,174 +536,12 @@ pub fn edit_root() -> io::Result<PathBuf> {
     vela_core::edit::default_root("Vela")
 }
 
-/// Opens the floating menu of the server with this display name at its row's centre at startup.
-pub fn row_menu() -> Option<String> {
-    value("VELA_DEV_ROW_MENU")
-}
-
-/// `<name>:<dy>` shows the card of the server with that display name dragged
-/// `dy` px from its slot and holds it there, for visual checks.
-pub fn drag() -> Option<(String, f32)> {
-    let value = value("VELA_DEV_DRAG")?;
-    let (name, dy) = value.rsplit_once(':')?;
-    Some((name.to_owned(), dy.parse().ok()?))
-}
-
-/// `1` or `0` overrides the system "reduce motion" setting.
-pub fn reduce_motion() -> Option<bool> {
-    match value("VELA_DEV_REDUCE_MOTION")?.as_str() {
-        "1" => Some(true),
-        "0" => Some(false),
-        _ => None,
-    }
-}
-
-pub enum FormRequest {
-    New,
-    Edit(String),
-    Duplicate(String),
-}
-
-/// `new` opens the new-server form at startup, `edit:<name>` opens the form of
-/// that server, and `duplicate:<name>` opens it prefilled as a new copy.
-pub fn form() -> Option<FormRequest> {
-    let value = value("VELA_DEV_FORM")?;
-    match value.split_once(':') {
-        Some(("edit", name)) => Some(FormRequest::Edit(name.to_owned())),
-        Some(("duplicate", name)) => Some(FormRequest::Duplicate(name.to_owned())),
-        None if value == "new" => Some(FormRequest::New),
-        _ => None,
-    }
-}
-
 pub fn edit_view() -> Option<String> {
     value("VELA_DEV_EDIT_VIEW")
 }
 
-pub fn form_file() -> Option<PathBuf> {
-    value("VELA_DEV_FORM_FILE").map(PathBuf::from)
-}
-
-pub fn form_key() -> Option<String> {
-    value("VELA_DEV_FORM_KEY")
-}
-
-pub fn form_advanced() -> bool {
-    value("VELA_DEV_FORM_ADVANCED").as_deref() == Some("1")
-}
-
-pub fn form_password() -> bool {
-    value("VELA_DEV_FORM_PASSWORD").as_deref() == Some("1")
-}
-
-pub fn agent_edit() -> bool {
-    value("VELA_DEV_AGENT_EDIT").as_deref() == Some("1")
-}
-
-pub fn editor_menu() -> bool {
-    value("VELA_DEV_EDITOR_MENU").as_deref() == Some("1")
-}
-
-pub fn prompt() -> Option<String> {
-    value("VELA_DEV_PROMPT")
-}
-
 pub fn empty_confirm() -> bool {
     value("VELA_DEV_EMPTY_CONFIRM").as_deref() == Some("1")
-}
-
-/// The editor picker is always shown on macOS. On Linux it is a capture hook.
-pub fn editor_picker() -> bool {
-    #[cfg(test)]
-    if TEST_EDITOR_PICKER.get() {
-        return true;
-    }
-    cfg!(target_os = "macos") || value("VELA_DEV_EDITOR_PICKER").as_deref() == Some("1")
-}
-
-/// Roots searched for editor bundles, in order.
-pub fn editor_roots() -> Vec<PathBuf> {
-    #[cfg(test)]
-    if let Some(root) = TEST_EDITOR_ROOT.with(|root| root.borrow().clone()) {
-        return vec![root];
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let home = std::env::home_dir();
-        let mut roots = vec![PathBuf::from("/Applications")];
-        if let Some(home) = home {
-            roots.push(home.join("Applications"));
-        }
-        roots.push(PathBuf::from("/System/Applications"));
-        roots
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        value("VELA_DEV_EDITOR_ROOT")
-            .map(|root| vec![PathBuf::from(root)])
-            .unwrap_or_default()
-    }
-}
-
-/// Opens `path` the way a double click should. Text goes to the editor chosen
-/// in Settings or, without one, to the default text editor (`open -t`). Anything
-/// else opens with its default application. The real path, with symbolic links
-/// resolved, decides whether the file is text.
-pub fn terminal_view() -> bool {
-    value("VELA_DEV_VIEW").as_deref() == Some("terminal")
-}
-
-pub fn terminal_tabs() -> usize {
-    value("VELA_DEV_TERMINAL_TABS")
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(1)
-        .clamp(1, 32)
-}
-
-pub fn terminal_input() -> Option<String> {
-    // An empty write keeps the PTY event loop polling for writability.
-    value("VELA_DEV_TERMINAL_INPUT")
-        .filter(|text| !text.is_empty())
-        .map(|text| {
-            let mut chars = text.chars().peekable();
-            let mut input = String::new();
-            while let Some(ch) = chars.next() {
-                if ch == '\\' {
-                    let escaped = match chars.peek() {
-                        Some('n') => Some('\n'),
-                        Some('r') => Some('\r'),
-                        Some('\\') => Some('\\'),
-                        _ => None,
-                    };
-                    if let Some(escaped) = escaped {
-                        chars.next();
-                        input.push(escaped);
-                        continue;
-                    }
-                }
-                input.push(ch);
-            }
-            input
-        })
-}
-
-pub fn terminal_root() -> Option<PathBuf> {
-    value("VELA_DEV_TERMINAL_ROOT").map(PathBuf::from)
-}
-
-pub fn terminal_conf() -> Option<(String, PathBuf)> {
-    if let Some(value) = value("VELA_DEV_TERMINAL_CONF")
-        && let Some((id, path)) = value.split_once(':')
-    {
-        return Some((id.to_owned(), PathBuf::from(path)));
-    }
-    value("VELA_DEV_KITTY_CONF").map(|path| ("kitty".into(), PathBuf::from(path)))
-}
-
-pub fn terminal_font_size() -> Option<f32> {
-    value("VELA_DEV_TERMINAL_FONT_SIZE")
-        .and_then(|value| value.parse::<f32>().ok())
-        .filter(|size| size.is_finite() && *size > 0.)
 }
 
 pub fn open_file(path: &std::path::Path, editor: Option<&std::path::Path>) -> io::Result<()> {
@@ -662,10 +676,6 @@ pub mod windows_shell {
     }
 }
 
-pub fn launches_suppressed() -> bool {
-    value("VELA_DEV_EDITOR").as_deref() == Some("none")
-}
-
 // Reap the child and check Launch Services' exit status on the caller's
 // background executor.
 #[cfg(unix)]
@@ -679,4 +689,13 @@ fn run(command: &mut std::process::Command, failure: &str) -> io::Result<()> {
 
 pub fn path_input() -> Option<String> {
     value("VELA_DEV_PATH_INPUT")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn terminal_input_decodes_escapes() {
+        assert_eq!(super::decode_escapes(r"ls\n\\x\q"), "ls\n\\x\\q");
+        assert_eq!(super::decode_escapes(r"a\rb"), "a\rb");
+    }
 }

@@ -6,14 +6,14 @@ static void copy_file(GSimpleAction *action, GVariant *parameter, gpointer data)
     GtkWidget *window = data;
     GdkContentProvider *file = g_object_get_data(G_OBJECT(action), "file");
     gboolean copied = gdk_clipboard_set_content(gtk_widget_get_clipboard(window), file);
-    gtk_window_set_title(GTK_WINDOW(window), copied ? "Archivo copiado" : "Error al copiar");
+    gtk_window_set_title(GTK_WINDOW(window), copied ? "File copied" : "Copy failed");
 }
 
 static void activate(GtkApplication *app, gpointer data)
 {
     GdkContentProvider *file = data;
     GtkWidget *window = gtk_application_window_new(app);
-    gtk_window_set_title(GTK_WINDOW(window), "Transferencia de archivos");
+    gtk_window_set_title(GTK_WINDOW(window), "File transfer");
     gtk_window_set_default_size(GTK_WINDOW(window), 360, 140);
 
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
@@ -23,7 +23,7 @@ static void activate(GtkApplication *app, gpointer data)
     gtk_widget_set_margin_bottom(box, 16);
     gtk_window_set_child(GTK_WINDOW(window), box);
 
-    GtkWidget *row = gtk_label_new("Arrastra este archivo a Dolphin");
+    GtkWidget *row = gtk_label_new("Drag this file to Dolphin");
     gtk_widget_set_vexpand(row, TRUE);
     gtk_box_append(GTK_BOX(box), row);
     GtkDragSource *drag = gtk_drag_source_new();
@@ -39,7 +39,7 @@ static void activate(GtkApplication *app, gpointer data)
     const char *accelerators[] = {"<Control>c", NULL};
     gtk_application_set_accels_for_action(app, "win.copy-file", accelerators);
 
-    GtkWidget *button = gtk_button_new_with_label("Copiar archivo");
+    GtkWidget *button = gtk_button_new_with_label("Copy file");
     gtk_actionable_set_action_name(GTK_ACTIONABLE(button), "win.copy-file");
     gtk_box_append(GTK_BOX(box), button);
     gtk_window_present(GTK_WINDOW(window));

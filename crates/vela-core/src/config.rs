@@ -29,6 +29,11 @@ pub struct Server {
     /// Pinned servers come first. Old files called this `favorite`.
     #[serde(default, alias = "favorite")]
     pub pinned: bool,
+    /// The Lucide icon id shown beside the name in the sidebar, such as
+    /// `"database"`. `None` shows the default server icon; older files have
+    /// none, and saving keeps it out of the file until one is chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 impl Server {
@@ -259,7 +264,32 @@ fn save_private_bytes(dir: &Path, name: &str, contents: &[u8]) -> io::Result<()>
     platform::set_file_mode(temp.as_file(), 0o600)?;
     temp.write_all(contents)?;
     temp.as_file().sync_all()?;
-    temp.persist(dir.join(name))?;
+    replace_file(temp, &dir.join(name))
+}
+
+/// Moves `temp` over `target`. Windows refuses while another process, such as
+/// an indexer or antivirus, briefly holds the old file open, so try again.
+fn replace_file(temp: tempfile::NamedTempFile, target: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    let temp = {
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        let mut temp = temp;
+        for delay in [5, 10, 20, 40, 80, 160] {
+            match temp.persist(target) {
+                Ok(_) => return Ok(()),
+                Err(err)
+                    if err.error.kind() == io::ErrorKind::PermissionDenied
+                        || err.error.raw_os_error() == Some(ERROR_SHARING_VIOLATION) =>
+                {
+                    temp = err.file;
+                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                }
+                Err(err) => return Err(err.error),
+            }
+        }
+        temp
+    };
+    temp.persist(target)?;
     Ok(())
 }
 
@@ -514,6 +544,7 @@ mod tests {
             auth,
             initial_remote_path: None,
             pinned: false,
+            icon: None,
         }
     }
 
@@ -521,6 +552,7 @@ mod tests {
     fn display_name_falls_back_to_the_host() {
         let mut server = server(Auth::Password);
         assert_eq!(server.display_name(), "Pruebas");
+        assert_eq!(server.connection_spec().destination(), "Pruebas");
         server.name = "   ".into();
         assert_eq!(server.display_name(), "test.example");
         assert_eq!(server.connection_spec().destination(), "test.example");
@@ -576,30 +608,97 @@ mod tests {
     }
 
     #[test]
-    fn round_trip() {
-        let dir = tempfile::tempdir().unwrap();
-        let servers = vec![
+    fn servers_round_trip_in_order_and_in_private() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("configuración española");
+        assert!(load(&dir).unwrap().is_empty(), "nothing saved yet");
+        let mut servers = vec![
             server(Auth::Password),
             server(Auth::Agent {
                 identity_pub: "/tmp/client.pub".into(),
                 agent_socket: None,
             }),
+            Server {
+                initial_remote_path: Some("/home/tester/Archivos españoles".into()),
+                ..server(Auth::Agent {
+                    identity_pub: "/tmp/clave española.pub".into(),
+                    agent_socket: Some("/tmp/socket español".into()),
+                })
+            },
+            entry("b", "alfa", true),
+            entry("a", "zeta", false),
+            entry("c", "mu", false),
         ];
-        save(dir.path(), servers.clone()).unwrap();
-        assert_eq!(load(dir.path()).unwrap(), servers);
+        servers.rotate_left(3);
+        move_server(&mut servers, "c", true, Some("b"));
+        assert_eq!(ids(&servers[..3]), ["c", "b", "a"]);
+        save(&dir, servers.clone()).unwrap();
+        assert_eq!(load(&dir).unwrap(), servers);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let metadata = fs::metadata(dir.path().join("servers.toml")).unwrap();
+            let metadata = fs::metadata(dir.join("servers.toml")).unwrap();
             assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
         }
-        assert_eq!(servers[0].connection_spec().destination(), "Pruebas");
     }
 
     #[test]
-    fn missing_config_is_empty() {
+    fn files_without_an_icon_load_and_the_icon_round_trips() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(load(&dir.path().join("missing")).unwrap().is_empty());
+        fs::write(
+            dir.path().join("servers.toml"),
+            r#"[[servers]]
+id = "old"
+name = "Old"
+host = "old.example"
+port = 22
+user = "ana"
+
+[servers.auth]
+kind = "password"
+"#,
+        )
+        .unwrap();
+        let servers = load(dir.path()).unwrap();
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].icon, None);
+
+        save(dir.path(), servers.clone()).unwrap();
+        let text = fs::read_to_string(dir.path().join("servers.toml")).unwrap();
+        assert!(
+            !text.contains("icon"),
+            "no icon key until one is chosen:\n{text}"
+        );
+
+        let mut chosen = servers;
+        chosen[0].icon = Some("database".into());
+        save(dir.path(), chosen.clone()).unwrap();
+        let text = fs::read_to_string(dir.path().join("servers.toml")).unwrap();
+        assert!(text.contains(r#"icon = "database""#), "{text}");
+        assert_eq!(load(dir.path()).unwrap(), chosen);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn saving_waits_for_a_reader_that_holds_the_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        const FILE_SHARE_READ: u32 = 1;
+        let dir = tempfile::tempdir().unwrap();
+        save_private(dir.path(), "settings.toml", "old").unwrap();
+        let path = dir.path().join("settings.toml");
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&path)
+            .unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            drop(reader);
+        });
+        save_private(dir.path(), "settings.toml", "new").unwrap();
+        release.join().unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), "new");
     }
 
     #[test]
@@ -618,24 +717,12 @@ mod tests {
         assert_eq!(fs::read(path).unwrap(), b"[broken");
     }
 
-    #[test]
-    fn paths_with_spaces_and_enye() {
-        let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path().join("configuración española");
-        let mut server = server(Auth::Agent {
-            identity_pub: "/tmp/clave española.pub".into(),
-            agent_socket: Some("/tmp/socket español".into()),
-        });
-        server.initial_remote_path = Some("/home/tester/Archivos españoles".into());
-        save(&dir, vec![server.clone()]).unwrap();
-        assert_eq!(load(&dir).unwrap(), [server]);
-    }
-
     fn entry(id: &str, name: &str, pinned: bool) -> Server {
         Server {
             id: id.into(),
             name: name.into(),
             pinned,
+            icon: None,
             ..server(Auth::Password)
         }
     }
@@ -678,39 +765,25 @@ mod tests {
     }
 
     #[test]
-    fn version_two_keeps_the_file_order() {
+    fn version_two_keeps_the_file_order_with_pinned_servers_first() {
         let dir = tempfile::tempdir().unwrap();
-        write_servers(
-            dir.path(),
-            "version = 2\n",
-            &[
-                ("a", "zeta", "pinned = true"),
-                ("b", "alfa", "pinned = true"),
-                ("c", "mu", "pinned = false"),
-                ("d", "beta", "pinned = false"),
-            ],
-        );
-        assert_eq!(ids(&load(dir.path()).unwrap()), ["a", "b", "c", "d"]);
+        for (label, pinned, expected) in [
+            ("grouped", [true, true, false, false], ["a", "b", "c", "d"]),
+            ("mixed", [false, true, false, true], ["b", "d", "a", "c"]),
+        ] {
+            let flags = pinned.map(|pinned| format!("pinned = {pinned}"));
+            let entries: Vec<_> = [("a", "zeta"), ("b", "alfa"), ("c", "mu"), ("d", "beta")]
+                .into_iter()
+                .zip(&flags)
+                .map(|((id, name), flag)| (id, name, flag.as_str()))
+                .collect();
+            write_servers(dir.path(), "version = 2\n", &entries);
+            assert_eq!(ids(&load(dir.path()).unwrap()), expected, "{label}");
+        }
     }
 
     #[test]
-    fn load_moves_pinned_servers_first_without_resorting() {
-        let dir = tempfile::tempdir().unwrap();
-        write_servers(
-            dir.path(),
-            "version = 2\n",
-            &[
-                ("a", "z", "pinned = false"),
-                ("b", "y", "pinned = true"),
-                ("c", "x", "pinned = false"),
-                ("d", "w", "pinned = true"),
-            ],
-        );
-        assert_eq!(ids(&load(dir.path()).unwrap()), ["b", "d", "a", "c"]);
-    }
-
-    #[test]
-    fn pinning_goes_to_the_end_of_the_pinned_group() {
+    fn pinning_and_unpinning_move_to_the_boundary_of_the_groups() {
         let mut servers = vec![
             entry("a", "a", true),
             entry("b", "b", true),
@@ -723,19 +796,9 @@ mod tests {
         assert!(servers[2].pinned);
         set_pinned(&mut servers, "missing", true);
         set_pinned(&mut servers, "a", true);
-        assert_eq!(ids(&servers), ["a", "b", "e", "c", "d"]);
-    }
-
-    #[test]
-    fn unpinning_goes_to_the_start_of_the_unpinned_group() {
-        let mut servers = vec![
-            entry("a", "a", true),
-            entry("b", "b", true),
-            entry("c", "c", true),
-            entry("d", "d", false),
-        ];
+        assert_eq!(ids(&servers), ["a", "b", "e", "c", "d"], "nothing to do");
         set_pinned(&mut servers, "a", false);
-        assert_eq!(ids(&servers), ["b", "c", "a", "d"]);
+        assert_eq!(ids(&servers), ["b", "e", "a", "c", "d"]);
         assert!(!servers[2].pinned);
     }
 
@@ -804,21 +867,6 @@ mod tests {
         move_server(&mut servers, "b", true, Some("b"));
         move_server(&mut servers, "missing", true, None);
         assert_eq!(ids(&servers), ["a", "b", "c", "d", "e", "f"]);
-    }
-
-    #[test]
-    fn order_and_pins_survive_a_round_trip() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut servers = vec![
-            entry("b", "alfa", true),
-            entry("a", "zeta", false),
-            entry("c", "mu", false),
-        ];
-        move_server(&mut servers, "c", true, Some("b"));
-        save(dir.path(), servers.clone()).unwrap();
-        let loaded = load(dir.path()).unwrap();
-        assert_eq!(ids(&loaded), ["c", "b", "a"]);
-        assert_eq!(loaded, servers);
     }
 
     #[test]

@@ -2,6 +2,8 @@ use std::{io, process::ExitStatus};
 
 use openssh_sftp_client::error::SftpErrorKind;
 
+use crate::text::visible;
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("SSH authentication failed ({status})\n{stderr}")]
@@ -61,15 +63,24 @@ impl From<openssh_sftp_client::Error> for Error {
         use openssh_sftp_client::Error as SftpError;
         match error {
             SftpError::IOError(error) => Self::Io(error),
-            SftpError::SftpError(status, _) => match status_kind(status) {
+            SftpError::SftpError(status, ref message) => match status_kind(status) {
                 Some(kind) => Self::Io(kind.into()),
-                None => Self::Sftp(error.to_string()),
+                None => Self::Sftp(server_message(message.get().0)),
             },
             SftpError::UnsupportedExtension(_) | SftpError::UnsupportedSftpProtocol { .. } => {
                 Self::Io(io::ErrorKind::Unsupported.into())
             }
-            _ => Self::Sftp(error.to_string()),
+            _ => Self::Sftp(visible(&error.to_string()).into_owned()),
         }
+    }
+}
+
+/// What the server said about an error without a more specific status. OpenSSH
+/// answers most of them, a full disk included, with only "Failure".
+fn server_message(message: &str) -> String {
+    match message.trim() {
+        "" | "Failure" => "The server reported a failure without a reason".into(),
+        message => visible(message).into_owned(),
     }
 }
 
@@ -103,6 +114,20 @@ mod tests {
             (SftpErrorKind::Unknown, None),
         ] {
             assert_eq!(status_kind(status), kind);
+        }
+    }
+
+    #[test]
+    fn a_servers_message_shows_its_hidden_characters() {
+        for (message, shown) in [
+            (
+                " Failure\n",
+                "The server reported a failure without a reason",
+            ),
+            ("No space left on device", "No space left on device"),
+            ("Quota\n\u{202e}exceeded", r"Quota\u{a}\u{202e}exceeded"),
+        ] {
+            assert_eq!(server_message(message), shown);
         }
     }
 }

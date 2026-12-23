@@ -1,8 +1,86 @@
-//! Lucide icons (ISC), embedded in the binary. See `assets/icons/README.md`.
+//! Vela's Lucide icons (ISC), embedded from `crates/vela-app/assets/icons` and
+//! drawn at 16 px by default, one colour through `currentColor`.
 
-use std::borrow::Cow;
+use rune::{El, Icon, icon as rune_icon};
 
-use gpui::{AssetSource, Result, SharedString, Styled, Svg, px, svg};
+macro_rules! lucide {
+    ($($id:ident => $file:literal),+ $(,)?) => {
+        $(pub static $id: Icon = Icon::svg(concat!("vela/", $file), include_str!(concat!("../assets/icons/", $file, ".svg")));)+
+        /// Every embedded icon file, for tests.
+        #[cfg(test)]
+        pub static FILES: &[(&str, &Icon)] = &[$(($file, &$id)),+];
+    };
+}
+
+pub(crate) mod svg {
+    use super::Icon;
+    lucide! {
+        ACTIVITY => "activity",
+        ARROW_LEFT => "arrow-left",
+        ARROW_RIGHT => "arrow-right",
+        ARROW_UP => "arrow-up",
+        CHECK => "check",
+        CHEVRON_DOWN => "chevron-down",
+        CHEVRON_LEFT => "chevron-left",
+        CHEVRON_RIGHT => "chevron-right",
+        CHEVRONS_UP_DOWN => "chevrons-up-down",
+        CIRCLE_ALERT => "circle-alert",
+        CIRCLE_ARROW_DOWN => "circle-arrow-down",
+        CLOCK => "clock",
+        COPY => "copy",
+        DOWNLOAD => "download",
+        EXTERNAL_LINK => "external-link",
+        EYE => "eye",
+        EYE_OFF => "eye-off",
+        FILE => "file",
+        FILE_PEN => "file-pen",
+        FILE_PLUS => "file-plus",
+        FILE_SYMLINK => "file-symlink",
+        FILE_TEXT => "file-text",
+        FOLDER => "folder",
+        FOLDER_OPEN => "folder-open",
+        FOLDER_PLUS => "folder-plus",
+        KEY_ROUND => "key-round",
+        LOADER_CIRCLE => "loader-circle",
+        LOCK => "lock",
+        MINUS => "minus",
+        MONITOR => "monitor",
+        MOON => "moon",
+        PALETTE => "palette",
+        PANEL_LEFT => "panel-left",
+        PENCIL => "pencil",
+        PIN => "pin",
+        PIN_OFF => "pin-off",
+        PLAY => "play",
+        PLUG => "plug",
+        PLUS => "plus",
+        REFRESH_CW => "refresh-cw",
+        ROTATE_CCW => "rotate-ccw",
+        ROTATE_CW => "rotate-cw",
+        SEARCH => "search",
+        SETTINGS => "settings",
+        SHIELD => "shield",
+        SQUARE_TERMINAL => "square-terminal",
+        SUN => "sun",
+        TRASH_2 => "trash-2",
+        TRIANGLE_ALERT => "triangle-alert",
+        UNDO_2 => "undo-2",
+        UNPLUG => "unplug",
+        UPLOAD => "upload",
+        X => "x",
+        CLOUD => "cloud",
+        CONTAINER => "container",
+        CPU => "cpu",
+        DATABASE => "database",
+        GLOBE => "globe",
+        HARD_DRIVE => "hard-drive",
+        HOUSE => "house",
+        LAPTOP => "laptop",
+        ROUTER => "router",
+        SERVER => "server",
+        TERMINAL => "terminal",
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IconName {
@@ -55,7 +133,6 @@ pub enum IconName {
     Monitor,
     Moon,
     Sun,
-    #[allow(dead_code)]
     ChevronsUpDown,
     RotateCcw,
     RefreshCw,
@@ -64,361 +141,92 @@ pub enum IconName {
 }
 
 impl IconName {
-    #[cfg(test)]
-    pub const ALL: &'static [IconName] = &[
-        IconName::Back,
-        IconName::Forward,
-        IconName::Up,
-        IconName::Refresh,
-        IconName::Eye,
-        IconName::EyeOff,
-        IconName::Sidebar,
-        IconName::ChevronRight,
-        IconName::ChevronDown,
-        IconName::Folder,
-        IconName::SquareTerminal,
-        IconName::FolderOpen,
-        IconName::File,
-        IconName::FilePlus,
-        IconName::FileText,
-        IconName::Symlink,
-        IconName::ArrowRight,
-        IconName::ArrowLeft,
-        IconName::Upload,
-        IconName::Download,
-        IconName::Pin,
-        IconName::PinOff,
-        IconName::Check,
-        IconName::Plus,
-        IconName::Settings,
-        IconName::Close,
-        IconName::Trash,
-        IconName::Pencil,
-        IconName::Copy,
-        IconName::FolderPlus,
-        IconName::Play,
-        IconName::ExternalLink,
-        IconName::Undo,
-        IconName::Warning,
-        IconName::Clock,
-        IconName::Error,
-        IconName::Key,
-        IconName::Lock,
-        IconName::Shield,
-        IconName::Activity,
-        IconName::Plug,
-        IconName::Unplug,
-        IconName::Spinner,
-        IconName::Edits,
-        IconName::Search,
-        IconName::Palette,
-        IconName::Monitor,
-        IconName::Moon,
-        IconName::Sun,
-        IconName::ChevronsUpDown,
-        IconName::RotateCcw,
-        IconName::RefreshCw,
-        IconName::CircleArrowDown,
-        IconName::Minus,
-    ];
-
-    pub fn path(self) -> &'static str {
+    pub fn icon(self) -> &'static Icon {
         match self {
-            Self::Back => "icons/chevron-left.svg",
-            Self::Forward => "icons/chevron-right.svg",
-            Self::Up => "icons/arrow-up.svg",
-            Self::Refresh => "icons/rotate-cw.svg",
-            Self::Eye => "icons/eye.svg",
-            Self::EyeOff => "icons/eye-off.svg",
-            Self::Sidebar => "icons/panel-left.svg",
-            Self::ChevronRight => "icons/chevron-right.svg",
-            Self::ChevronDown => "icons/chevron-down.svg",
-            Self::SquareTerminal => "icons/square-terminal.svg",
-            Self::Folder => "icons/folder.svg",
-            Self::FolderOpen => "icons/folder-open.svg",
-            Self::File => "icons/file.svg",
-            Self::FilePlus => "icons/file-plus.svg",
-            Self::FileText => "icons/file-text.svg",
-            Self::Symlink => "icons/file-symlink.svg",
-            Self::ArrowRight => "icons/arrow-right.svg",
-            Self::ArrowLeft => "icons/arrow-left.svg",
-            Self::Upload => "icons/upload.svg",
-            Self::Download => "icons/download.svg",
-            Self::Pin => "icons/pin.svg",
-            Self::PinOff => "icons/pin-off.svg",
-            Self::Check => "icons/check.svg",
-            Self::Plus => "icons/plus.svg",
-            Self::Settings => "icons/settings.svg",
-            Self::Close => "icons/x.svg",
-            Self::Trash => "icons/trash-2.svg",
-            Self::Pencil => "icons/pencil.svg",
-            Self::Copy => "icons/copy.svg",
-            Self::FolderPlus => "icons/folder-plus.svg",
-            Self::Play => "icons/play.svg",
-            Self::ExternalLink => "icons/external-link.svg",
-            Self::Undo => "icons/undo-2.svg",
-            Self::Warning => "icons/triangle-alert.svg",
-            Self::Clock => "icons/clock.svg",
-            Self::Error => "icons/circle-alert.svg",
-            Self::Key => "icons/key-round.svg",
-            Self::Lock => "icons/lock.svg",
-            Self::Shield => "icons/shield.svg",
-            Self::Activity => "icons/activity.svg",
-            Self::Plug => "icons/plug.svg",
-            Self::Unplug => "icons/unplug.svg",
-            Self::Spinner => "icons/loader-circle.svg",
-            Self::Sun => "icons/sun.svg",
-            Self::Moon => "icons/moon.svg",
-            Self::Monitor => "icons/monitor.svg",
-            Self::Palette => "icons/palette.svg",
-            Self::Search => "icons/search.svg",
-            Self::Edits => "icons/file-pen.svg",
-            Self::ChevronsUpDown => "icons/chevrons-up-down.svg",
-            Self::RotateCcw => "icons/rotate-ccw.svg",
-            Self::RefreshCw => "icons/refresh-cw.svg",
-            Self::CircleArrowDown => "icons/circle-arrow-down.svg",
-            Self::Minus => "icons/minus.svg",
+            Self::Back => &svg::CHEVRON_LEFT,
+            Self::Forward => &svg::CHEVRON_RIGHT,
+            Self::Up => &svg::ARROW_UP,
+            Self::Refresh => &svg::ROTATE_CW,
+            Self::Eye => &svg::EYE,
+            Self::EyeOff => &svg::EYE_OFF,
+            Self::Sidebar => &svg::PANEL_LEFT,
+            Self::ChevronRight => &svg::CHEVRON_RIGHT,
+            Self::ChevronDown => &svg::CHEVRON_DOWN,
+            Self::Folder => &svg::FOLDER,
+            Self::SquareTerminal => &svg::SQUARE_TERMINAL,
+            Self::FolderOpen => &svg::FOLDER_OPEN,
+            Self::File => &svg::FILE,
+            Self::FilePlus => &svg::FILE_PLUS,
+            Self::FileText => &svg::FILE_TEXT,
+            Self::Symlink => &svg::FILE_SYMLINK,
+            Self::ArrowRight => &svg::ARROW_RIGHT,
+            Self::ArrowLeft => &svg::ARROW_LEFT,
+            Self::Upload => &svg::UPLOAD,
+            Self::Download => &svg::DOWNLOAD,
+            Self::Pin => &svg::PIN,
+            Self::PinOff => &svg::PIN_OFF,
+            Self::Check => &svg::CHECK,
+            Self::Plus => &svg::PLUS,
+            Self::Settings => &svg::SETTINGS,
+            Self::Close => &svg::X,
+            Self::Trash => &svg::TRASH_2,
+            Self::Pencil => &svg::PENCIL,
+            Self::Copy => &svg::COPY,
+            Self::FolderPlus => &svg::FOLDER_PLUS,
+            Self::Play => &svg::PLAY,
+            Self::ExternalLink => &svg::EXTERNAL_LINK,
+            Self::Undo => &svg::UNDO_2,
+            Self::Warning => &svg::TRIANGLE_ALERT,
+            Self::Clock => &svg::CLOCK,
+            Self::Error => &svg::CIRCLE_ALERT,
+            Self::Key => &svg::KEY_ROUND,
+            Self::Lock => &svg::LOCK,
+            Self::Shield => &svg::SHIELD,
+            Self::Activity => &svg::ACTIVITY,
+            Self::Plug => &svg::PLUG,
+            Self::Unplug => &svg::UNPLUG,
+            Self::Spinner => &svg::LOADER_CIRCLE,
+            Self::Edits => &svg::FILE_PEN,
+            Self::Search => &svg::SEARCH,
+            Self::Palette => &svg::PALETTE,
+            Self::Monitor => &svg::MONITOR,
+            Self::Moon => &svg::MOON,
+            Self::Sun => &svg::SUN,
+            Self::ChevronsUpDown => &svg::CHEVRONS_UP_DOWN,
+            Self::RotateCcw => &svg::ROTATE_CCW,
+            Self::RefreshCw => &svg::REFRESH_CW,
+            Self::CircleArrowDown => &svg::CIRCLE_ARROW_DOWN,
+            Self::Minus => &svg::MINUS,
         }
     }
 }
 
-const ICONS: &[(&str, &[u8])] = &[
-    (
-        "icons/clock.svg",
-        include_bytes!("../assets/icons/clock.svg"),
-    ),
-    (
-        "icons/shield.svg",
-        include_bytes!("../assets/icons/shield.svg"),
-    ),
-    (
-        "icons/activity.svg",
-        include_bytes!("../assets/icons/activity.svg"),
-    ),
-    (
-        "icons/search.svg",
-        include_bytes!("../assets/icons/search.svg"),
-    ),
-    (
-        "icons/palette.svg",
-        include_bytes!("../assets/icons/palette.svg"),
-    ),
-    (
-        "icons/monitor.svg",
-        include_bytes!("../assets/icons/monitor.svg"),
-    ),
-    ("icons/moon.svg", include_bytes!("../assets/icons/moon.svg")),
-    ("icons/sun.svg", include_bytes!("../assets/icons/sun.svg")),
-    (
-        "icons/square-terminal.svg",
-        include_bytes!("../assets/icons/square-terminal.svg"),
-    ),
-    (
-        "icons/chevron-left.svg",
-        include_bytes!("../assets/icons/chevron-left.svg"),
-    ),
-    (
-        "icons/chevron-right.svg",
-        include_bytes!("../assets/icons/chevron-right.svg"),
-    ),
-    (
-        "icons/arrow-up.svg",
-        include_bytes!("../assets/icons/arrow-up.svg"),
-    ),
-    (
-        "icons/rotate-cw.svg",
-        include_bytes!("../assets/icons/rotate-cw.svg"),
-    ),
-    (
-        "icons/rotate-ccw.svg",
-        include_bytes!("../assets/icons/rotate-ccw.svg"),
-    ),
-    (
-        "icons/chevrons-up-down.svg",
-        include_bytes!("../assets/icons/chevrons-up-down.svg"),
-    ),
-    ("icons/eye.svg", include_bytes!("../assets/icons/eye.svg")),
-    (
-        "icons/eye-off.svg",
-        include_bytes!("../assets/icons/eye-off.svg"),
-    ),
-    (
-        "icons/panel-left.svg",
-        include_bytes!("../assets/icons/panel-left.svg"),
-    ),
-    (
-        "icons/chevron-down.svg",
-        include_bytes!("../assets/icons/chevron-down.svg"),
-    ),
-    (
-        "icons/folder.svg",
-        include_bytes!("../assets/icons/folder.svg"),
-    ),
-    (
-        "icons/folder-open.svg",
-        include_bytes!("../assets/icons/folder-open.svg"),
-    ),
-    ("icons/file.svg", include_bytes!("../assets/icons/file.svg")),
-    (
-        "icons/file-plus.svg",
-        include_bytes!("../assets/icons/file-plus.svg"),
-    ),
-    (
-        "icons/file-text.svg",
-        include_bytes!("../assets/icons/file-text.svg"),
-    ),
-    (
-        "icons/file-symlink.svg",
-        include_bytes!("../assets/icons/file-symlink.svg"),
-    ),
-    (
-        "icons/arrow-right.svg",
-        include_bytes!("../assets/icons/arrow-right.svg"),
-    ),
-    (
-        "icons/arrow-left.svg",
-        include_bytes!("../assets/icons/arrow-left.svg"),
-    ),
-    (
-        "icons/upload.svg",
-        include_bytes!("../assets/icons/upload.svg"),
-    ),
-    (
-        "icons/download.svg",
-        include_bytes!("../assets/icons/download.svg"),
-    ),
-    ("icons/pin.svg", include_bytes!("../assets/icons/pin.svg")),
-    (
-        "icons/pin-off.svg",
-        include_bytes!("../assets/icons/pin-off.svg"),
-    ),
-    (
-        "icons/check.svg",
-        include_bytes!("../assets/icons/check.svg"),
-    ),
-    ("icons/plus.svg", include_bytes!("../assets/icons/plus.svg")),
-    (
-        "icons/settings.svg",
-        include_bytes!("../assets/icons/settings.svg"),
-    ),
-    ("icons/x.svg", include_bytes!("../assets/icons/x.svg")),
-    (
-        "icons/trash-2.svg",
-        include_bytes!("../assets/icons/trash-2.svg"),
-    ),
-    (
-        "icons/pencil.svg",
-        include_bytes!("../assets/icons/pencil.svg"),
-    ),
-    ("icons/copy.svg", include_bytes!("../assets/icons/copy.svg")),
-    (
-        "icons/folder-plus.svg",
-        include_bytes!("../assets/icons/folder-plus.svg"),
-    ),
-    ("icons/play.svg", include_bytes!("../assets/icons/play.svg")),
-    (
-        "icons/external-link.svg",
-        include_bytes!("../assets/icons/external-link.svg"),
-    ),
-    (
-        "icons/undo-2.svg",
-        include_bytes!("../assets/icons/undo-2.svg"),
-    ),
-    (
-        "icons/triangle-alert.svg",
-        include_bytes!("../assets/icons/triangle-alert.svg"),
-    ),
-    (
-        "icons/circle-alert.svg",
-        include_bytes!("../assets/icons/circle-alert.svg"),
-    ),
-    (
-        "icons/key-round.svg",
-        include_bytes!("../assets/icons/key-round.svg"),
-    ),
-    ("icons/lock.svg", include_bytes!("../assets/icons/lock.svg")),
-    (
-        "icons/minus.svg",
-        include_bytes!("../assets/icons/minus.svg"),
-    ),
-    ("icons/plug.svg", include_bytes!("../assets/icons/plug.svg")),
-    (
-        "icons/unplug.svg",
-        include_bytes!("../assets/icons/unplug.svg"),
-    ),
-    (
-        "icons/loader-circle.svg",
-        include_bytes!("../assets/icons/loader-circle.svg"),
-    ),
-    (
-        "icons/file-pen.svg",
-        include_bytes!("../assets/icons/file-pen.svg"),
-    ),
-    (
-        "icons/refresh-cw.svg",
-        include_bytes!("../assets/icons/refresh-cw.svg"),
-    ),
-    (
-        "icons/circle-arrow-down.svg",
-        include_bytes!("../assets/icons/circle-arrow-down.svg"),
-    ),
-];
-
-pub struct Assets;
-
-impl AssetSource for Assets {
-    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        Ok(ICONS
-            .iter()
-            .find(|(name, _)| *name == path)
-            .map(|(_, bytes)| Cow::Borrowed(*bytes)))
-    }
-
-    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        Ok(ICONS
-            .iter()
-            .filter(|(name, _)| name.starts_with(path))
-            .map(|(name, _)| SharedString::from(*name))
-            .collect())
-    }
+/// A 16 px icon in `currentColor`; set the colour with `.color(..)`.
+pub fn icon(name: IconName) -> El {
+    sized(name, 16.)
 }
 
-/// A 16 px icon. Callers set the colour with `.text_color(...)` and may resize it with `.size(...)`.
-pub fn icon(name: IconName) -> Svg {
-    svg().path(name.path()).size(px(16.)).flex_none()
+pub fn sized(name: IconName, size: f32) -> El {
+    rune_icon(name.icon(), size)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
-    fn every_icon_loads_as_thin_svg() {
-        for &name in IconName::ALL {
-            let bytes = Assets
-                .load(name.path())
-                .unwrap()
-                .unwrap_or_else(|| panic!("{} is missing", name.path()));
-            let text = std::str::from_utf8(&bytes).unwrap();
-            // Lucide files open with a license comment before the root element.
-            let body = match text.strip_prefix("<!--") {
-                Some(rest) => rest.split_once("-->").unwrap().1.trim_start(),
-                None => text,
-            };
-            assert!(body.starts_with("<svg"), "{}", name.path());
-            assert!(text.contains("stroke-width=\"1.75\""), "{}", name.path());
+    fn every_icon_is_a_thin_lucide_svg() {
+        for (file, icon) in super::svg::FILES {
+            let body = icon.body;
+            let rest = body.strip_prefix("<!--").expect(file);
+            assert!(
+                rest.split_once("-->")
+                    .unwrap()
+                    .1
+                    .trim_start()
+                    .starts_with("<svg"),
+                "{file}"
+            );
+            assert!(body.contains("stroke=\"currentColor\""), "{file}");
+            assert!(body.contains("stroke-width=\"1.75\""), "{file}");
         }
-    }
-
-    #[test]
-    fn unknown_path_is_none() {
-        assert!(Assets.load("icons/nope.svg").unwrap().is_none());
-        assert!(Assets.load("").unwrap().is_none());
-    }
-
-    #[test]
-    fn list_filters_by_prefix() {
-        assert_eq!(Assets.list("icons/").unwrap().len(), ICONS.len());
-        assert!(Assets.list("other/").unwrap().is_empty());
     }
 }

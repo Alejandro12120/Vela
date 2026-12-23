@@ -83,6 +83,8 @@ pub struct Baseline {
     pub sha256: String,
 }
 
+// The names stored in edits.toml. They stay as they are, so that every Vela
+// reads the edits of any other.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub enum State {
     #[serde(rename = "sincronizado")]
@@ -1074,6 +1076,7 @@ mod tests {
                 auth: crate::Auth::Password,
                 initial_remote_path: None,
                 pinned: false,
+                icon: None,
             },
             Path::new("/remote").join(file),
         );

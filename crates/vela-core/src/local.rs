@@ -843,29 +843,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn known_extensions_are_text_without_reading() {
+    fn files_are_text_by_a_known_extension_or_by_their_content() {
         let dir = tempfile::tempdir().unwrap();
         // Not even created: a known extension is not read.
-        assert!(is_text(&dir.path().join("run.SH")).unwrap());
-        assert!(is_text(&dir.path().join("a.service")).unwrap());
-        assert!(is_text(&dir.path().join("notas.md")).unwrap());
-    }
-
-    #[test]
-    fn other_files_are_classified_by_content() {
-        let dir = tempfile::tempdir().unwrap();
-        let write = |name: &str, bytes: &[u8]| {
+        for name in ["run.SH", "a.service", "notas.md", "fantasma.txt"] {
+            assert!(is_text(&dir.path().join(name)).unwrap(), "{name}");
+        }
+        for (name, bytes, text) in [
+            ("Makefile", "all:\n\techo ñ\n".as_bytes(), true),
+            ("vacío", b"", true),
+            ("sin-extension", "hola ñandú".as_bytes(), true),
+            ("imagen.png", b"\x89PNG\r\n\x1a\n\0\0", false),
+            ("binario", b"abc\0def", false),
+            ("latin1", b"caf\xe9 au lait", false),
+        ] {
             let path = dir.path().join(name);
             fs::write(&path, bytes).unwrap();
-            path
-        };
-        assert!(is_text(&write("Makefile", "all:\n\techo ñ\n".as_bytes())).unwrap());
-        assert!(is_text(&write("vacío", b"")).unwrap());
-        assert!(!is_text(&write("imagen.png", b"\x89PNG\r\n\x1a\n\0\0")).unwrap());
-        assert!(!is_text(&write("binario", b"abc\0def")).unwrap());
-        assert!(!is_text(&write("latin1", b"caf\xe9 au lait")).unwrap());
-        assert!(is_text(&write("sin-extension", "hola ñandú".as_bytes())).unwrap());
-        assert!(is_text(&dir.path().join("fantasma.txt")).unwrap());
+            assert_eq!(is_text(&path).unwrap(), text, "{name}");
+        }
         assert!(is_text(&dir.path().join("inexistente")).is_err());
     }
 

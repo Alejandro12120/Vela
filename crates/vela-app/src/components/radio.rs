@@ -1,14 +1,15 @@
-use gpui::{Div, div, prelude::*, px};
+use rune::{Color, El, el};
 
 use crate::theme::Theme;
 
-/// A 13 px selection circle: a thin ring when empty, a thick accent ring when
-/// chosen. The centre stays transparent so the selected row's tint shows.
-pub fn radio_dot(selected: bool, theme: Theme) -> Div {
-    let dot = div().flex_none().size(px(13.)).rounded_full();
+/// A 13 px radio mark: a 4 px accent ring when selected, a control border
+/// otherwise. Rune rounds borders down to device pixels, so 1.6 px gives 2 at
+/// scale 1.25.
+pub fn radio_dot(selected: bool, t: &Theme) -> El {
+    let dot = el().size(13., 13.).radius(6.5).fill(Color::TRANSPARENT);
     if selected {
-        dot.border(px(4.)).border_color(theme.accent)
+        dot.border(4., t.accent)
     } else {
-        dot.border(px(1.5)).border_color(theme.control_border)
+        dot.border(1.6, t.control_border)
     }
 }

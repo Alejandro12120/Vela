@@ -6,7 +6,7 @@ final class FileSource: NSTextField, NSDraggingSource {
     init(file: URL) {
         self.file = file
         super.init(frame: .zero)
-        stringValue = "Arrastra este archivo a Finder"
+        stringValue = "Drag this file to Finder"
         alignment = .center
         isEditable = false
         isSelectable = false
@@ -20,8 +20,8 @@ final class FileSource: NSTextField, NSDraggingSource {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         window?.title = pasteboard.writeObjects([file as NSURL])
-            ? "Archivo copiado"
-            : "Error al copiar"
+            ? "File copied"
+            : "Copy failed"
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -50,7 +50,7 @@ guard CommandLine.arguments.count == 2 else {
 }
 let file = URL(fileURLWithPath: CommandLine.arguments[1]).standardizedFileURL
 guard (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
-    fputs("Se necesita un archivo local regular.\n", stderr)
+    fputs("A regular local file is required.\n", stderr)
     exit(2)
 }
 
@@ -62,12 +62,12 @@ let window = NSWindow(
     backing: .buffered,
     defer: false
 )
-window.title = "Transferencia de archivos"
+window.title = "File transfer"
 window.isReleasedWhenClosed = false
 window.center()
 
 let source = FileSource(file: file)
-let button = NSButton(title: "Copiar archivo", target: source, action: #selector(FileSource.copyFile(_:)))
+let button = NSButton(title: "Copy file", target: source, action: #selector(FileSource.copyFile(_:)))
 let stack = NSStackView(views: [source, button])
 stack.orientation = .vertical
 stack.alignment = .centerX
@@ -79,12 +79,12 @@ window.contentView = stack
 let menu = NSMenu()
 let appItem = NSMenuItem()
 let appMenu = NSMenu()
-appMenu.addItem(withTitle: "Salir", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+appMenu.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 appItem.submenu = appMenu
 menu.addItem(appItem)
 let editItem = NSMenuItem()
-let edit = NSMenu(title: "Edición")
-let copy = edit.addItem(withTitle: "Copiar", action: #selector(FileSource.copyFile(_:)), keyEquivalent: "c")
+let edit = NSMenu(title: "Edit")
+let copy = edit.addItem(withTitle: "Copy", action: #selector(FileSource.copyFile(_:)), keyEquivalent: "c")
 copy.target = source
 editItem.submenu = edit
 menu.addItem(editItem)

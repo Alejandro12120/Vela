@@ -3,6 +3,8 @@
 # OpenSSL 3+ and Python 3 are available). Runs on both Linux and macOS.
 
 set -eu
+# ssh-keygen would ask the user's own agent for the test key first.
+unset SSH_AUTH_SOCK
 
 REPO_ROOT="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
 INSTALLER="${REPO_ROOT}/install.sh"

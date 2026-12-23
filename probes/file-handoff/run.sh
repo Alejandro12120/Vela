@@ -12,10 +12,10 @@ trap 'rm -rf -- "$scratch"' EXIT
 
 file=${1:-}
 if [[ -z "$file" ]]; then
-    file="$scratch/Prueba vSCP #1.txt"
-    printf 'Prueba de transferencia de archivos vSCP\n' > "$file"
+    file="$scratch/vSCP test #1.txt"
+    printf 'vSCP file transfer test\n' > "$file"
 elif [[ ! -f "$file" ]]; then
-    printf 'Se necesita un archivo local regular.\n' >&2
+    printf 'A regular local file is required.\n' >&2
     exit 2
 fi
 
@@ -32,7 +32,7 @@ case $(uname -s) in
             "$source_dir/macos.swift" -o "$scratch/file-handoff"
         ;;
     *)
-        printf 'Esta prueba requiere Linux o macOS.\n' >&2
+        printf 'This probe needs Linux or macOS.\n' >&2
         exit 2
         ;;
 esac

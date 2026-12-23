@@ -1,7 +1,7 @@
-//! Copias de seguridad automáticas y restauración en un clic.
+//! Automatic backups and one-click restore.
 //!
-//! El almacén es privado (0700), los blobs y el índice se escriben de forma
-//! atómica con 0600, y cada alta ejecuta una poda por antigüedad y por cuota.
+//! The storage is private (0700), the blobs and the index are written
+//! atomically with 0600, and each addition prunes by age and by quota.
 
 use std::{
     fs::{self, File},
@@ -22,7 +22,7 @@ const INDEX_NAME: &str = "index.json";
 const BLOBS_DIR: &str = "blobs";
 static SNAPSHOT_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Una copia de seguridad exchangeable con el agente y con la interfaz.
+/// A backup, as exchanged with the agent and the interface.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct BackupEntry {
     pub id: String,
@@ -34,7 +34,7 @@ pub struct BackupEntry {
     pub created_at_secs: u64,
 }
 
-/// Ocupación del almacén después de las podas.
+/// How full the storage is after pruning.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct RollbackUsage {
     pub count: usize,
@@ -42,7 +42,7 @@ pub struct RollbackUsage {
     pub max_total_bytes: u64,
 }
 
-/// Almacén de copias de seguridad previas a una escritura remota.
+/// Storage of the backups taken before a remote write.
 pub struct RollbackStore {
     dir: PathBuf,
     config: RollbackConfig,
@@ -99,7 +99,7 @@ impl RollbackStore {
         atomic_write(&self.index_path(), &text)
     }
 
-    /// Guarda un snapshot si está habilitado y cabe en el límite por archivo.
+    /// Saves a snapshot if backups are on and it fits the per-file limit.
     pub fn record_snapshot(
         &self,
         server_id: impl Into<String>,
@@ -108,8 +108,8 @@ impl RollbackStore {
         mode: Option<u32>,
         now: SystemTime,
     ) -> io::Result<Option<BackupEntry>> {
-        // No se escribe un blob que `prune()` borraría de inmediato: eso
-        // dejaría un `BackupEntry` colgante en la respuesta al agente.
+        // A blob that `prune()` would delete at once isn't written: that would
+        // leave a dangling `BackupEntry` in the answer to the agent.
         if !self.config.enabled
             || self.config.retention_hours == 0
             || bytes.len() as u64 > self.config.max_file_bytes
@@ -155,7 +155,8 @@ impl RollbackStore {
             .is_ok_and(|age| age.as_secs() >= lifetime)
     }
 
-    /// Elimina caducados y evicta los más antiguos hasta cumplir la cuota total.
+    /// Removes expired backups and evicts the oldest until the total quota is
+    /// met.
     pub fn prune(&self, now: SystemTime) -> io::Result<usize> {
         let _guard = self.lock()?;
         let mut entries = self.read_index()?;
@@ -234,7 +235,7 @@ impl RollbackStore {
         })
     }
 
-    /// Vacia el almacén y devuelve el número de copias eliminadas.
+    /// Empties the storage and returns how many backups were deleted.
     pub fn clear(&self) -> io::Result<usize> {
         let _guard = self.lock()?;
         let entries = self.read_index()?;
@@ -255,7 +256,7 @@ impl RollbackStore {
     }
 }
 
-/// Reaplica los bytes y el modo exactos de una copia en la ruta remota original.
+/// Writes a backup's exact bytes and mode back to its original remote path.
 pub async fn restore_snapshot(
     session: &vela_core::Session,
     store: &RollbackStore,
@@ -356,19 +357,19 @@ mod tests {
             .record_snapshot(
                 "srv",
                 "/srv/api/app.js",
-                b"hola".to_vec(),
+                b"hello".to_vec(),
                 Some(0o640),
                 at(100),
             )
             .unwrap()
             .unwrap();
-        assert_eq!(entry.size_bytes, 4);
-        assert_eq!(entry.sha256, hex(&Sha256::digest(b"hola")));
+        assert_eq!(entry.size_bytes, 5);
+        assert_eq!(entry.sha256, hex(&Sha256::digest(b"hello")));
         let (loaded, bytes) = store.get_snapshot(&entry.id, at(100)).unwrap().unwrap();
         assert_eq!(loaded, entry);
-        assert_eq!(bytes, b"hola");
+        assert_eq!(bytes, b"hello");
         assert_eq!(store.list(at(100)).unwrap().len(), 1);
-        assert_eq!(store.usage(at(100)).unwrap().total_bytes, 4);
+        assert_eq!(store.usage(at(100)).unwrap().total_bytes, 5);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -381,67 +382,54 @@ mod tests {
     }
 
     #[test]
-    fn disabled_and_oversized_files_are_not_snapshotted() {
-        let (_dir, limited) = store(RollbackConfig {
-            max_file_bytes: 4,
-            ..RollbackConfig::default()
-        });
-        assert!(
-            limited
-                .record_snapshot("srv", "/grande", b"12345".to_vec(), None, at(100))
-                .unwrap()
-                .is_none()
-        );
-        let (_dir, disabled) = store(RollbackConfig {
-            enabled: false,
-            ..RollbackConfig::default()
-        });
-        assert!(
-            disabled
-                .record_snapshot("srv", "/x", b"x".to_vec(), None, at(100))
-                .unwrap()
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn snapshots_larger_than_the_total_quota_and_zero_retention_are_skipped() {
-        let (_dir, quota_store) = store(RollbackConfig {
-            max_total_bytes: 4,
-            ..RollbackConfig::default()
-        });
-        assert!(
-            quota_store
-                .record_snapshot("srv", "/grande", b"12345".to_vec(), None, at(100))
-                .unwrap()
-                .is_none()
-        );
-        assert!(quota_store.list(at(100)).unwrap().is_empty());
-        assert_eq!(
-            fs::read_dir(quota_store.dir().join(BLOBS_DIR))
-                .unwrap()
-                .count(),
-            0
-        );
-
-        let (_dir, no_retention) = store(RollbackConfig {
-            retention_hours: 0,
-            ..RollbackConfig::default()
-        });
-        assert!(
-            no_retention
-                .record_snapshot("srv", "/x", b"x".to_vec(), None, at(100))
-                .unwrap()
-                .is_none()
-        );
-        assert!(no_retention.list(at(100)).unwrap().is_empty());
+    fn snapshots_over_a_limit_or_switched_off_are_skipped() {
+        let defaults = RollbackConfig::default;
+        for (label, config) in [
+            (
+                "file limit",
+                RollbackConfig {
+                    max_file_bytes: 4,
+                    ..defaults()
+                },
+            ),
+            (
+                "total quota",
+                RollbackConfig {
+                    max_total_bytes: 4,
+                    ..defaults()
+                },
+            ),
+            (
+                "disabled",
+                RollbackConfig {
+                    enabled: false,
+                    ..defaults()
+                },
+            ),
+            (
+                "no retention",
+                RollbackConfig {
+                    retention_hours: 0,
+                    ..defaults()
+                },
+            ),
+        ] {
+            let (_dir, store) = store(config);
+            let skipped = store
+                .record_snapshot("srv", "/big", b"12345".to_vec(), None, at(100))
+                .unwrap();
+            assert!(skipped.is_none(), "{label}");
+            assert!(store.list(at(100)).unwrap().is_empty(), "{label}");
+            let blobs = fs::read_dir(store.dir().join(BLOBS_DIR)).unwrap().count();
+            assert_eq!(blobs, 0, "{label}");
+        }
     }
 
     #[test]
     fn expired_snapshots_are_pruned_after_twenty_four_hours() {
         let (_dir, store) = store(RollbackConfig::default());
         let old = store
-            .record_snapshot("srv", "/viejo", b"a".to_vec(), None, at(100))
+            .record_snapshot("srv", "/old", b"a".to_vec(), None, at(100))
             .unwrap()
             .unwrap();
         let recent = store

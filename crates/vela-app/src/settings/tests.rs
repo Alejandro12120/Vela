@@ -536,7 +536,12 @@ fn a_typed_agent_socket_is_saved_and_probed() {
     settle(&mut rt, |app| app.ws.settings_page.agent_probe.is_some());
     rt.click("settings/change-agent");
     rest(&mut rt);
-    assert_focused(&rt, AGENT_INPUT);
+    // Tab goes the way the row reads.
+    for key in [AGENT_INPUT, "settings/cancel-agent", "settings/save-agent"] {
+        assert_focused(&rt, key);
+        press(&mut rt, Key::Tab);
+    }
+    focus(&mut rt, AGENT_INPUT);
     // Escape only leaves the field.
     press(&mut rt, Key::Escape);
     assert!(rt.state.ws.settings_page.agent_input.is_none());

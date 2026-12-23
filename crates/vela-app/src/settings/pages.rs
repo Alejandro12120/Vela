@@ -597,12 +597,12 @@ pub fn agent(ws: &Workspace, t: &Theme) -> El {
                 }),
             )
             .child(
-                small_button("settings/save-agent", "Save", Button::Primary, t)
-                    .on_press(|s: &mut App, _: &mut Tx| s.ws.commit_agent_socket()),
-            )
-            .child(
                 small_button("settings/cancel-agent", "Cancel", Button::Secondary, t)
                     .on_press(|s: &mut App, _: &mut Tx| s.ws.settings_page.agent_input = None),
+            )
+            .child(
+                small_button("settings/save-agent", "Save", Button::Primary, t)
+                    .on_press(|s: &mut App, _: &mut Tx| s.ws.commit_agent_socket()),
             ),
         None => text(
             ws.effective_socket()

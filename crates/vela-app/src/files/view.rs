@@ -300,12 +300,18 @@ fn suggestions(pane: &Pane, t: &Theme) -> Option<El> {
         );
     Some(motion::pop(
         panel
-            // Names stay readable beside a short path field.
-            .w(pane.path_width.max(220.))
+            // Names stay readable beside a short path field, and the panel
+            // stays in the pane, which clips it.
+            .w(pane.path_width.max(220.).min(pane.width - 8.).max(0.))
             .anchored(
                 pane.path_key(),
                 rune::Side::Bottom,
-                rune::Align::Start,
+                // A panel wider than the field grows over the buttons before it.
+                if pane.path_width < 220. {
+                    rune::Align::End
+                } else {
+                    rune::Align::Start
+                },
                 dropdown::GAP,
             )
             .anchored_flip(false),
@@ -374,11 +380,7 @@ fn path_bar(pane: &Pane, t: &Theme) -> El {
         .grow(1.)
         .shrink()
         .min_w(0.)
-        .on_layout(move |s: &mut App, rect: [f32; 4]| {
-            if let Some(pane) = s.ws.file_pane_mut(id) {
-                pane.path_width = rect[2];
-            }
-        })
+        .child(measure(pane, |pane, rect| pane.path_width = rect[2]))
         .child(field)
 }
 
@@ -1272,7 +1274,8 @@ fn list(pane: &Pane, columns: Columns, active: bool, still: bool, t: &Theme) -> 
                 Some(pane) if i < pane.tree.rows.len() => row_view(pane, i, &style),
                 _ => el().h(ROW_HEIGHT),
             },
-        );
+        )
+        .virtual_rows_version((id, pane.tree.version));
     let mut list = el()
         .key(pane.list_key())
         .role("tree")
@@ -1296,11 +1299,7 @@ fn list(pane: &Pane, columns: Columns, active: bool, still: bool, t: &Theme) -> 
                 })
                 .child(rows),
         )
-        .on_layout(move |s: &mut App, rect: [f32; 4]| {
-            if let Some(pane) = s.ws.file_pane_mut(id) {
-                pane.list_height = rect[3];
-            }
-        })
+        .child(measure(pane, |pane, rect| pane.list_height = rect[3]))
         .on_focus_change(move |s: &mut App, focused, tx: &mut Tx| {
             with_pane(s, id, tx, |pane, _| pane.list_focused = focused);
         })
@@ -1401,6 +1400,21 @@ fn list(pane: &Pane, columns: Columns, active: bool, still: bool, t: &Theme) -> 
     external_drop_zone(pane, list, None, "list", t)
 }
 
+/// Reports the rect of the element it fills. Rune only tells a change, and
+/// another pane in the same place changes nothing, so each pane has its own.
+fn measure(pane: &Pane, set: fn(&mut Pane, [f32; 4])) -> El {
+    let id = pane.id;
+    el().key(format!("measure-{id}"))
+        .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+        .transition(rune::Transition::none())
+        .inert()
+        .on_layout(move |s: &mut App, rect: [f32; 4]| {
+            if let Some(pane) = s.ws.file_pane_mut(id) {
+                set(pane, rect);
+            }
+        })
+}
+
 /// One pane: toolbar, path error, column headers, the list, its filter and the
 /// footer, whose Copy button goes to `destination`.
 fn pane_view(
@@ -1420,12 +1434,10 @@ fn pane_view(
         .min_h(0.)
         .h_full()
         .clip_rounded(0.)
-        .on_layout(move |s: &mut App, rect: [f32; 4]| {
-            if let Some(pane) = s.ws.file_pane_mut(id) {
-                pane.left_x = rect[0];
-                pane.width = rect[2];
-            }
-        })
+        .child(measure(pane, |pane, rect| {
+            pane.left_x = rect[0];
+            pane.width = rect[2];
+        }))
         .on_focus_within_change(move |s: &mut App, focused, tx: &mut Tx| {
             with_pane(s, id, tx, |pane, _| pane.active = focused);
         })

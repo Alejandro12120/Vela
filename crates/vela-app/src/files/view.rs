@@ -498,6 +498,7 @@ fn handle(key: String, target: Target, pane: Option<u64>, active: bool, t: &Them
         .w(8.)
         .h_full()
         .cursor(Cursor::ResizeColumn)
+        .preserve_focus_on_press(true)
         .hover_fill(t.hover)
         .child(line)
         .on_double_press(move |s: &mut App, _: &mut Tx| s.ws.files_layout.reset(target))

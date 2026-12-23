@@ -388,6 +388,8 @@ fn divider(ws: &Workspace, t: &Theme) -> El {
         .w_full()
         .h(8.)
         .cursor(Cursor::ResizeRow)
+        // The shell keeps the keys while its height changes.
+        .preserve_focus_on_press(true)
         .on_double_press(|s: &mut App, tx: &mut Tx| {
             s.ws.files_layout.reset(TARGET);
             s.ws.save_files_layout(tx);

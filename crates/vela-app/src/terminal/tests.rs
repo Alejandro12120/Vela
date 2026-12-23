@@ -473,6 +473,8 @@ fn dragging_the_divider_resizes_the_terminal_once() {
     });
     sizes.remove(&before);
     assert!(!quick || sizes.len() <= 1, "{before}: {sizes:?}");
+    // The shell still has the keys.
+    assert_eq!(rt.focused_key().as_deref(), Some("terminal/1"));
     assert_eq!(rt.state.ws.settings.files.dock_height, 316.);
     // It is the same for every server and view, and a double click resets it.
     rt.frame(1.);

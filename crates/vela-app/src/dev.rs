@@ -5,6 +5,8 @@ use std::{io, path::PathBuf};
 
 use vela_core::{ConnectionSpec, config};
 
+use crate::activity::ServerActivity;
+
 fn value(key: &str) -> Option<String> {
     if cfg!(any(test, feature = "dev")) {
         std::env::var(key).ok()
@@ -242,6 +244,28 @@ pub fn floating_window() -> bool {
 
 pub fn row_menu() -> Option<String> {
     value("VELA_DEV_ROW_MENU")
+}
+
+/// Text that fills the server list's search.
+pub fn server_search() -> Option<String> {
+    value("VELA_DEV_SERVER_SEARCH")
+}
+
+/// `<name>:<failed|unuploaded|percentage>[,…]`: what those servers' rows show
+/// as their activity.
+pub fn server_activity() -> Vec<(String, ServerActivity)> {
+    let value = value("VELA_DEV_SERVER_ACTIVITY").unwrap_or_default();
+    let entry = |entry: &str| {
+        let (name, state) = entry.rsplit_once(':')?;
+        let mut activity = ServerActivity::default();
+        match state {
+            "failed" => activity.failed = 1,
+            "unuploaded" => activity.unuploaded = 1,
+            percent => activity.running = Some(percent.parse::<f32>().ok()? / 100.),
+        }
+        Some((name.to_owned(), activity))
+    };
+    value.split(',').filter_map(entry).collect()
 }
 
 /// `<name>:<dy>` holds that server's card dragged `dy` px from its slot.

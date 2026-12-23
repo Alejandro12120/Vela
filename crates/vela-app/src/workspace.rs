@@ -24,7 +24,7 @@ use crate::{
     form::{self, Errors, Field, Form},
     security::Security,
     settings::SettingsPage,
-    sidebar::{self, RowAction, RowMenu, ServerReorder},
+    sidebar::{self, RowAction, RowMenu, ServerList, ServerReorder},
     terminal::{self, Terminals},
     theme::Appearance,
     worker::{Inbox, block_on},
@@ -182,6 +182,7 @@ pub struct Workspace {
     pub password_attempts: HashMap<String, u32>,
     pub row_menu: Option<RowMenu>,
     pub reorder: Option<ServerReorder>,
+    pub server_list: ServerList,
     pub saving: bool,
     pub show_stderr: bool,
     pub sidebar_visible: bool,
@@ -367,6 +368,7 @@ impl Workspace {
             password_attempts: HashMap::new(),
             row_menu: None,
             reorder: None,
+            server_list: ServerList::default(),
             saving: false,
             show_stderr: false,
             sidebar_visible: !dev::hide_sidebar(),
@@ -726,11 +728,12 @@ impl Workspace {
             && let Some(id) = self.find(&name)
         {
             self.select(&id);
-            if let Some((x, y)) = sidebar::row_centre(&self.servers, &id) {
+            if let Some((x, y)) = sidebar::row_centre(self, &id) {
                 let titlebar = self.environment.get().titlebar;
                 self.open_row_menu(&id, x, y + titlebar, tx);
             }
         }
+        self.preview_server_list();
         if let Some((name, dy)) = dev::drag()
             && let Some(id) = self.find(&name)
         {
@@ -1067,93 +1070,6 @@ impl Workspace {
             RowAction::Mcp => self.open_mcp_server(id, tx),
             RowAction::Duplicate => self.open_duplicate_form(&id, tx),
             RowAction::Delete => self.open_delete(id, tx),
-        }
-    }
-
-    /// Starts moving a card. `grab_offset_y` is the cursor y within the card.
-    pub fn begin_reorder(&mut self, id: &str, grab_offset_y: f32) {
-        let (pinned, unpinned) = sidebar::split(&self.servers);
-        let Some(y) = sidebar::layout(&pinned, &unpinned, None).row_y(id) else {
-            return;
-        };
-        let is_pinned = pinned.contains(&id);
-        let group = if is_pinned { &pinned } else { &unpinned };
-        let index = group.iter().position(|other| *other == id).unwrap_or(0);
-        self.row_menu = None;
-        self.reorder = Some(ServerReorder {
-            id: id.to_owned(),
-            grab_offset_y,
-            pointer_y: y + grab_offset_y,
-            target: sidebar::Target {
-                pinned: is_pinned,
-                index,
-            },
-            held: false,
-        });
-    }
-
-    /// Follows the cursor, `pointer_y` being its y within the list content.
-    pub fn reorder_move(&mut self, pointer_y: f32) {
-        let Some(reorder) = &mut self.reorder else {
-            return;
-        };
-        let mut counts = [0, 0];
-        let mut grouped = false;
-        for server in &self.servers {
-            grouped |= server.pinned;
-            if server.id != reorder.id {
-                counts[usize::from(!server.pinned)] += 1;
-            }
-        }
-        let centre = pointer_y - reorder.grab_offset_y + sidebar::ROW_H / 2.;
-        // Moving to another group changes the layout the card is measured against,
-        // so repeat until the slot agrees with the layout it produces.
-        for _ in 0..3 {
-            let target = sidebar::target_for(
-                counts[0],
-                counts[1],
-                grouped,
-                reorder.target,
-                pointer_y,
-                centre,
-            );
-            if target == reorder.target {
-                break;
-            }
-            reorder.target = target;
-        }
-        reorder.pointer_y = pointer_y;
-    }
-
-    /// Ends the drag. A drop moves the card to its target and saves; either
-    /// way the card springs from where it was let go to its slot.
-    pub fn finish_reorder(&mut self, drop: bool) {
-        let Some(reorder) = self.reorder.take() else {
-            return;
-        };
-        if drop {
-            let (pinned, unpinned) = sidebar::split(&self.servers);
-            let group = if reorder.target.pinned {
-                pinned
-            } else {
-                unpinned
-            };
-            let before = group
-                .into_iter()
-                .filter(|id| *id != reorder.id)
-                .nth(reorder.target.index)
-                .map(str::to_owned);
-            self.drop_server(&reorder.id, reorder.target.pinned, before.as_deref());
-        }
-    }
-
-    /// Development hook: shows a card dragged `dy` px from its slot and holds it.
-    fn hold_reorder(&mut self, id: &str, dy: f32) {
-        self.begin_reorder(id, sidebar::ROW_H / 2.);
-        if let Some(reorder) = &mut self.reorder {
-            reorder.held = true;
-            let pointer = reorder.pointer_y + dy;
-            self.reorder_move(pointer);
         }
     }
 

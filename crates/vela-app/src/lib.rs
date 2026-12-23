@@ -561,6 +561,8 @@ mod header_tests;
 mod key_tests;
 #[cfg(all(test, unix))]
 mod page_tests;
+#[cfg(test)]
+mod sidebar_tests;
 #[cfg(all(test, unix))]
 pub(crate) mod test_support;
 #[cfg(test)]

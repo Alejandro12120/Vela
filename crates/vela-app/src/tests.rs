@@ -19,6 +19,11 @@ use crate::{
     workspace::{Connection, Dialog, UpdateState, Workspace, fake_release},
 };
 
+/// A row of two lines and the gap below it.
+const ROW_H: f32 = 48.;
+/// The top of the first row, below its group's header.
+const FIRST_ROW: f32 = sidebar::LIST_TOP + 24.;
+
 pub(crate) fn server(id: &str, name: &str, pinned: bool) -> Server {
     Server {
         id: id.into(),
@@ -223,7 +228,7 @@ fn the_pin_button_pins_and_saves() {
     assert_eq!(ids(&saved), ["b", "a", "c"]);
     assert!(saved[0].pinned);
     // The pinned group now has a header.
-    assert!(rt.find("sidebar/pinned-header").is_some());
+    assert!(rt.find("sidebar/header/Pinned").is_some());
 }
 
 #[test]
@@ -314,10 +319,10 @@ fn drag_rows(rt: &mut Runtime<App>, id: &str, rows: f32) -> (f32, f32) {
     frames(rt, 1);
     let steps = 12;
     for step in 1..=steps {
-        rt.pointer_move(x, y + rows * sidebar::ROW_H * step as f32 / steps as f32);
+        rt.pointer_move(x, y + rows * ROW_H * step as f32 / steps as f32);
         frames(rt, 1);
     }
-    (x, y + rows * sidebar::ROW_H)
+    (x, y + rows * ROW_H)
 }
 
 #[test]
@@ -341,7 +346,7 @@ fn a_dropped_card_takes_the_slot_under_its_centre_and_saves() {
 
 /// How far a server's row is drawn from the top of the list.
 fn row_y(rt: &Runtime<App>, id: &str) -> f32 {
-    rect(rt, &sidebar::row_key(id))[1] - sidebar::LIST_TOP
+    rect(rt, &sidebar::row_key(id))[1] - FIRST_ROW
 }
 
 /// Moves the pointer as a mouse does, several times per frame. The last move
@@ -392,7 +397,7 @@ fn a_passed_card_and_a_dropped_one_overshoot_and_settle_within_half_a_second() {
     }
     // "b" moved up to the first slot, "a" down to the second.
     let up: Vec<f32> = passed.iter().map(|at| at - top).collect();
-    let down: Vec<f32> = dropped.iter().map(|at| top + sidebar::ROW_H - at).collect();
+    let down: Vec<f32> = dropped.iter().map(|at| top + ROW_H - at).collect();
     for (name, left, past) in [("passed", up, 3.), ("dropped", down, 0.3)] {
         assert!(left[0] > 2., "{name} jumped: {left:?}");
         let low = left.iter().copied().fold(0., f32::min);

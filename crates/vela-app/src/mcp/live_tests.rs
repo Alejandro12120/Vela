@@ -252,7 +252,6 @@ fn escape_closes_the_reason_and_gives_the_focus_back() {
     rt.click(ADD_REASON);
     frames(&mut rt, 2);
     focus(&mut rt, &sidebar::select_key("srv"));
-    rt.state.ws.edits_popover = false;
     press(&mut rt, Key::Escape);
     assert!(!rt.state.ws.mcp_live.denial_open());
     waiting(&mut reply);

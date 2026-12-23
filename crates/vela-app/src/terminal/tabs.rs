@@ -225,7 +225,7 @@ impl Workspace {
     }
 
     fn blocked(&self) -> bool {
-        self.dialog.is_some() || self.settings_page.open
+        self.dialog.is_some() || self.settings_page.open || self.palette.is_some()
     }
 
     /// Cmd+T / Ctrl+Shift+T and the + buttons.

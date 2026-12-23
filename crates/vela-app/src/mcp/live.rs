@@ -722,7 +722,6 @@ pub fn agents_button(ws: &Workspace, t: &Theme) -> Option<(El, f32)> {
     .label("Agents")
     .on_press(|s: &mut App| {
         s.ws.mcp_live.popover = !s.ws.mcp_live.popover;
-        s.ws.edits_popover = false;
     });
     Some((button, width))
 }
@@ -1268,19 +1267,118 @@ fn code_box(code: &str, diff: bool, t: &Theme) -> El {
         )
 }
 
-/// The popover's layers: one that takes the clicks outside it, and its panel.
-fn activity(ws: &Workspace, state: &State, window: f32, t: &Theme) -> [El; 2] {
+/// Keys of the agents' controls in the dock's Activity, which can show with the
+/// popover.
+pub const DOCK: &str = "dock-";
+
+fn agents_summary(state: &State) -> String {
     let mut agents: Vec<_> = state
         .agents
         .values()
         .map(|agent| short(agent, 60))
         .collect();
     agents.sort();
-    let summary = if agents.is_empty() {
+    if agents.is_empty() {
         "No agents connected".into()
     } else {
         format!("{} connected · {}", agents.len(), agents.join(", "))
-    };
+    }
+}
+
+fn disconnect_agents(scope: &str, t: &Theme) -> El {
+    small_danger(&format!("{scope}{KILL}"), "Disconnect Agents", t).on_press(
+        |s: &mut App, tx: &mut Tx| {
+            s.ws.mcp_live.broker.kill();
+            s.ws.close_mcp_denial(tx);
+        },
+    )
+}
+
+/// The filter buttons and the history rows that pass.
+fn history(ws: &Workspace, state: &State, scope: &str, t: &Theme) -> (El, Vec<El>) {
+    let filters = row()
+        .key(format!("{scope}mcp-activity-filters"))
+        .gap(4.)
+        .px(12.)
+        .py(8.)
+        .children(
+            [
+                (Filter::All, "All"),
+                (Filter::Approved, "Approved"),
+                (Filter::Blocked, "Blocked"),
+                (Filter::Rollback, "With Backups"),
+            ]
+            .map(|(filter, label)| {
+                button::small_button(
+                    format!("{scope}{}", filter_key(filter)),
+                    label,
+                    if filter == ws.mcp_live.filter {
+                        Variant::Selected
+                    } else {
+                        Variant::Secondary
+                    },
+                    t,
+                )
+                .help(format!("{label} Request"))
+                .on_press(move |s: &mut App| s.ws.mcp_live.filter = filter)
+            }),
+        );
+    let mut rows: Vec<_> = state
+        .history
+        .iter()
+        .filter(|row| ws.mcp_live.filter.matches(row))
+        .map(|row| activity_row(row, scope, t))
+        .collect();
+    if rows.is_empty() {
+        rows.push(
+            text("No matching activity")
+                .key(format!("{scope}mcp-activity-none"))
+                .font(type_::BODY)
+                .color(t.secondary_text)
+                .padding(12.),
+        );
+    }
+    (filters, rows)
+}
+
+/// The agents in the dock's Activity: who is connected, the temporary
+/// approvals and what they did. `None` without anything to show.
+pub fn agents_section(ws: &Workspace, t: &Theme) -> Option<Vec<El>> {
+    let state = ws.mcp_live.broker.state();
+    let temporary = temporary_rows(ws, &state, DOCK, t);
+    if !state.config.enabled
+        || (temporary.is_empty() && state.agents.is_empty() && state.history.is_empty())
+    {
+        return None;
+    }
+    let mut heading = crate::activity::heading("Agents", t).child(
+        text(agents_summary(&state))
+            .key("summary")
+            .font(type_::META)
+            .color(t.secondary_text)
+            .shrink()
+            .min_w(0.)
+            .truncate(),
+    );
+    if !state.agents.is_empty() || !temporary.is_empty() {
+        heading = heading.child(disconnect_agents(DOCK, t));
+    }
+    let mut section = vec![heading];
+    section.extend(temporary.into_iter().map(|row| {
+        row.px(12.)
+            .border_sides([0., 0., 1., 0.], t.border)
+            .border_layout()
+    }));
+    if !state.history.is_empty() {
+        let (filters, rows) = history(ws, &state, DOCK, t);
+        section.push(filters.border_sides([0., 0., 1., 0.], t.border));
+        section.extend(rows);
+    }
+    Some(section)
+}
+
+/// The popover's layers: one that takes the clicks outside it, and its panel.
+fn activity(ws: &Workspace, state: &State, window: f32, t: &Theme) -> [El; 2] {
     let heading = row()
         .key("mcp-activity-heading")
         .items_center()
@@ -1298,58 +1396,14 @@ fn activity(ws: &Workspace, state: &State, window: f32, t: &Theme) -> [El; 2] {
                         .color(t.text),
                 )
                 .child(
-                    text(summary)
+                    text(agents_summary(state))
                         .font(type_::META)
                         .color(t.secondary_text)
                         .truncate(),
                 ),
         )
-        .child(
-            small_danger(KILL, "Disconnect Agents", t).on_press(|s: &mut App, tx: &mut Tx| {
-                s.ws.mcp_live.broker.kill();
-                s.ws.close_mcp_denial(tx);
-            }),
-        );
-    let filters = row()
-        .key("mcp-activity-filters")
-        .gap(4.)
-        .px(12.)
-        .py(8.)
-        .children(
-            [
-                (Filter::All, "All"),
-                (Filter::Approved, "Approved"),
-                (Filter::Blocked, "Blocked"),
-                (Filter::Rollback, "With Backups"),
-            ]
-            .map(|(filter, label)| {
-                button::small_button(
-                    filter_key(filter),
-                    label,
-                    if filter == ws.mcp_live.filter {
-                        Variant::Selected
-                    } else {
-                        Variant::Secondary
-                    },
-                    t,
-                )
-                .help(format!("{label} Request"))
-                .on_press(move |s: &mut App| s.ws.mcp_live.filter = filter)
-            }),
-        );
-    let rows: Vec<_> = state
-        .history
-        .iter()
-        .filter(|row| ws.mcp_live.filter.matches(row))
-        .map(|row| activity_row(row, t))
-        .collect();
-    let empty = rows.is_empty().then(|| {
-        text("No matching activity")
-            .key("mcp-activity-none")
-            .font(type_::BODY)
-            .color(t.secondary_text)
-            .padding(12.)
-    });
+        .child(disconnect_agents("", t));
+    let (filters, rows) = history(ws, state, "", t);
     let list = col()
         .key("mcp-activity-list")
         .child_exit(Transition::none())
@@ -1358,7 +1412,6 @@ fn activity(ws: &Workspace, state: &State, window: f32, t: &Theme) -> [El; 2] {
         .border_sides([1., 0., 0., 0.], t.border)
         .border_layout()
         .scroll(rune::ScrollSpec::default())
-        .children(empty)
         .children(rows);
     [
         el().key(ACTIVITY_DISMISS)
@@ -1384,13 +1437,9 @@ fn activity(ws: &Workspace, state: &State, window: f32, t: &Theme) -> [El; 2] {
     ]
 }
 
-fn temporary_approvals(ws: &Workspace, state: &State, t: &Theme) -> Option<El> {
+fn temporary_rows(ws: &Workspace, state: &State, scope: &str, t: &Theme) -> Vec<El> {
     let now = SystemTime::now();
-    let grants = state.jit.active(now);
-    if grants.is_empty() {
-        return None;
-    }
-    let rows = grants.into_iter().map(|grant| {
+    let row_of = |grant: &vela_mcp::jit::ScopedGrant| {
         let id = grant.id;
         let parts = decode_scope(&grant.scope);
         let line = operation_line(&grant.action, parts.parameter.as_deref());
@@ -1403,7 +1452,7 @@ fn temporary_approvals(ws: &Workspace, state: &State, t: &Theme) -> Option<El> {
         let server = short(server, 60);
         let remaining = countdown(grant.expires_at.duration_since(now).unwrap_or_default());
         row()
-            .key(format!("mcp-grant/{id}"))
+            .key(format!("{scope}mcp-grant/{id}"))
             .items_center()
             .gap(8.)
             .py(4.)
@@ -1435,11 +1484,19 @@ fn temporary_approvals(ws: &Workspace, state: &State, t: &Theme) -> Option<El> {
                     .label(format!("Expires in {remaining}")),
             )
             .child(
-                small(revoke_key(id), "Revoke", t)
+                small(&format!("{scope}{}", revoke_key(id)), "Revoke", t)
                     .label(format!("Revoke {}", line.text))
                     .on_press(move |s: &mut App| s.ws.mcp_live.broker.revoke_grant(id)),
             )
-    });
+    };
+    state.jit.active(now).into_iter().map(row_of).collect()
+}
+
+fn temporary_approvals(ws: &Workspace, state: &State, t: &Theme) -> Option<El> {
+    let rows = temporary_rows(ws, state, "", t);
+    if rows.is_empty() {
+        return None;
+    }
     Some(
         col()
             .key(TEMPORARY)
@@ -1464,7 +1521,7 @@ fn temporary_approvals(ws: &Workspace, state: &State, t: &Theme) -> Option<El> {
     )
 }
 
-fn activity_row(activity: &Activity, t: &Theme) -> El {
+fn activity_row(activity: &Activity, scope: &str, t: &Theme) -> El {
     let id = activity.id;
     let (status, tone, fill) = match activity.status {
         Status::Auto => ("Auto", t.success, t.hover),
@@ -1510,7 +1567,7 @@ fn activity_row(activity: &Activity, t: &Theme) -> El {
             )
         } else {
             small_icon_text_button(
-                restore_key(id),
+                format!("{scope}{}", restore_key(id)),
                 IconName::RotateCcw,
                 "Restore",
                 Variant::Secondary,
@@ -1521,7 +1578,7 @@ fn activity_row(activity: &Activity, t: &Theme) -> El {
         }
     });
     row()
-        .key(activity_key(id))
+        .key(format!("{scope}{}", activity_key(id)))
         .child_exit(Transition::none())
         .items_center()
         .gap(8.)

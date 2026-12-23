@@ -5,8 +5,10 @@ mod components;
 mod details;
 mod dev;
 mod dialogs;
+mod dock;
 mod external_terminal;
 mod files;
+mod first_run;
 mod fonts;
 mod form;
 pub mod heap;
@@ -15,6 +17,7 @@ mod keys;
 #[cfg(all(target_os = "macos", not(test)))]
 mod macos;
 mod mcp;
+mod palette;
 mod security;
 mod server_icons;
 mod server_search;
@@ -261,7 +264,6 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     {
         layers.push(security::card(security, &t));
     }
-    layers.extend(details::edits_popover(ws, &t));
     if let Some(server) = ws.selected_server()
         && let Some(Connection::Connected { files, view, .. }) = ws.connections.get(&server.id)
     {
@@ -273,12 +275,16 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
                 &t,
             ));
         }
-        layers.extend(files::transfers::dialog(&files.transfers, &server.id, &t));
         if let Some(dialog) = &files.transfers.permissions {
             layers.push(files::permissions::view(dialog, &server.id, &t));
         }
     }
+    // A question that comes up while Go to is open waits for it to close.
+    if ws.palette.is_none() {
+        layers.extend(files::transfers::dialog(ws, &t));
+    }
     layers.extend(settings::view(ws, &t));
+    layers.extend(palette::view(ws, &t));
     // Above Settings, so requests can be answered there too.
     layers.extend(mcp::live::view(ws, &t, cx));
     layers.extend(dialogs::view(ws, &t));
@@ -417,6 +423,7 @@ fn trace_key(s: &mut App, event: &KeyEvent) {
             Key::Command('2') => "workspace::ShowTerminal",
             Key::Command('s') => "workspace::ToggleSidebar",
             Key::Command(',') => "workspace::OpenSettings",
+            Key::Command('k') => "workspace::GoTo",
             _ => "none",
         }
     };
@@ -458,12 +465,16 @@ fn on_quit_cleanup(s: &mut App, cleanup: QuitCleanup, _: &mut Tx) {
 }
 
 /// Workspace shortcuts: Cmd/Ctrl+1 and +2 switch views, +S toggles the sidebar,
-/// +, opens Settings and Escape ends a drag or closes the row menu.
+/// +, opens Settings, +K opens Go to and Escape ends a drag or closes the row menu.
 fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
     if s.ws.dialog.is_some() || s.ws.mcp.is_open() {
         return false;
     }
+    if s.ws.palette.is_some() && event.key != Key::Command('k') {
+        return false;
+    }
     match &event.key {
+        Key::Command('k') if !event.mods.alt => s.ws.toggle_palette(tx),
         Key::Command('1') => s.ws.switch_session_view(SessionView::Files, tx),
         Key::Command('2') => s.ws.switch_session_view(SessionView::Terminal, tx),
         Key::Command('s') => s.ws.toggle_sidebar(),
@@ -555,12 +566,16 @@ pub fn run() {
 
 #[cfg(test)]
 mod font_tests;
+#[cfg(test)]
+mod first_run_tests;
 #[cfg(all(test, unix))]
 mod header_tests;
 #[cfg(all(test, unix))]
 mod key_tests;
 #[cfg(all(test, unix))]
 mod page_tests;
+#[cfg(all(test, unix))]
+mod palette_tests;
 #[cfg(test)]
 mod sidebar_tests;
 #[cfg(all(test, unix))]

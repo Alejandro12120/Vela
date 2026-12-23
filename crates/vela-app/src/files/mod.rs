@@ -15,6 +15,7 @@ pub mod pane;
 pub mod path_completion;
 pub mod permissions;
 pub mod places;
+pub mod queue;
 pub mod rename;
 pub mod source;
 pub mod staging;
@@ -116,7 +117,7 @@ impl Files {
             local,
             left_server: None,
             remote,
-            transfers: Transfers::new(session, inbox.clone()),
+            transfers: Transfers::new(inbox.clone()),
             initial_remote_path: remote_path,
             inbox,
             finder,
@@ -272,7 +273,6 @@ impl Files {
                 TransferOrigin::Relay {
                     source: from_session.clone(),
                     destination: to_session.clone(),
-                    label: format!("{} → {}", from.title(), to.title()),
                 },
                 Direction::Relay,
             ),

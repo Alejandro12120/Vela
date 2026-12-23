@@ -12,7 +12,7 @@ use super::{
     menu::Action,
     permissions::{PermissionsDialog, Target},
     places::{Choice, Picker},
-    transfers::Deletion,
+    transfers::{Deletion, TransferOrigin},
 };
 use crate::{
     dev,
@@ -91,6 +91,7 @@ impl Workspace {
         session: Session,
         path: PathBuf,
     ) -> Box<Files> {
+        self.queue_connected(id);
         let memory = self.pane_memory.entry(id.to_owned()).or_default().clone();
         let mut files = Files::new(
             session,
@@ -101,6 +102,7 @@ impl Workspace {
             self.finder.clone(),
         );
         files.remote.server_id = Some(id.to_owned());
+        files.transfers.attach(id, self.queue.inbox.clone());
         let sort = self.files_layout.pane(false).sort;
         files.remote.tree.set_sort(sort);
         files.local.tree.set_sort(self.files_layout.pane(true).sort);
@@ -307,6 +309,7 @@ impl Workspace {
     /// The connection `id` ended: its cut, its left-pane uses and its picker.
     pub fn files_disconnected(&mut self, id: &str, session: &Session) {
         self.finder.borrow_mut().forget_session(session);
+        self.queue_disconnected(id);
         if self.left_menu.as_deref() == Some(id) {
             self.left_menu = None;
         }
@@ -424,6 +427,7 @@ impl Workspace {
     fn pane_out(&mut self, owner: &str, id: u64, out: PaneOut, tx: &mut Tx) {
         let editor = self.settings.editor.clone();
         let external = self.terminals_shared.external.selected().cloned();
+        let asking = self.shown_question().is_some();
         let Some(files) = self.files_mut(owner) else {
             return;
         };
@@ -562,7 +566,7 @@ impl Workspace {
                 tx.focus_when_shown("cancel-delete", false);
             }
             PaneOut::Permissions => {
-                if files.transfers.has_dialog() || files.transfers.permissions.is_some() {
+                if asking || files.transfers.has_dialog() {
                     return;
                 }
                 if let Some(target) = Target::from_pane(pane) {
@@ -593,6 +597,7 @@ impl Workspace {
             }
         }
         self.dispatch_files(tx);
+        changed |= self.poll_queue(tx);
         changed |= self.poll_edits(tx);
         changed
     }
@@ -647,7 +652,10 @@ impl Files {
                         vela_core::transfer::Direction::Upload => self.remote.id,
                         _ => self.local.id,
                     };
-                    self.transfers.enqueue(spec, target);
+                    if let Source::Remote(session) = &self.remote.source {
+                        let origin = TransferOrigin::Session(session.clone());
+                        self.transfers.enqueue_using(origin, spec, target);
+                    }
                 }
             } else {
                 pending = true;

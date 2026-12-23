@@ -21,6 +21,9 @@ thread_local! {
     /// process environment.
     pub static TEST_CONFIG: std::cell::RefCell<Option<PathBuf>> =
         const { std::cell::RefCell::new(None) };
+    /// The SSH configuration whose hosts a test offers.
+    pub static TEST_SSH_CONFIG: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
     /// Draws the macOS title bar at this height.
     pub static TEST_TITLEBAR: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
     /// Shows the editor picker over this folder of fake `.app` bundles.
@@ -54,6 +57,37 @@ pub fn isolate_known_hosts(spec: &mut ConnectionSpec) {
     if let Some(dir) = config_override() {
         spec.known_hosts = Some(dir.join("known_hosts"));
     }
+    if let Some(config) = ssh_config_override() {
+        spec.ssh_config = Some(config);
+    }
+}
+
+fn ssh_config_override() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(path) = TEST_SSH_CONFIG.with(|path| path.borrow().clone()) {
+        return Some(path);
+    }
+    value("VELA_DEV_SSH_CONFIG").map(PathBuf::from)
+}
+
+/// The SSH configuration to offer hosts from and what `~` means in it:
+/// `VELA_DEV_SSH_CONFIG` with its folder, or the user's own. A run with its own
+/// configuration directory never reads the user's.
+pub fn ssh_config() -> Option<(PathBuf, PathBuf)> {
+    if let Some(config) = ssh_config_override() {
+        let folder = config.parent()?.to_owned();
+        return Some((config, folder));
+    }
+    if !uses_default_config() {
+        return None;
+    }
+    vela_core::ssh_config::default_path().zip(std::env::home_dir())
+}
+
+/// `VELA_DEV_PALETTE=<text>` opens Go to with that text, after autoconnect if
+/// there is one.
+pub fn palette() -> Option<String> {
+    value("VELA_DEV_PALETTE")
 }
 
 pub fn autoconnect() -> Option<String> {

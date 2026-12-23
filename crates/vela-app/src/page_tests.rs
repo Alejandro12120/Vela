@@ -127,7 +127,7 @@ impl Pages {
                 .into_iter()
                 // The header's terminal buttons fold away inside their cut
                 // group as its width springs, as when switching the view.
-                .filter(|e| e.exiting && !e.path.contains("/edits-group/"))
+                .filter(|e| e.exiting && !e.path.contains("/terminal-group/"))
                 .map(|e| (e.path, e.text))
                 .collect();
             assert!(leaving.is_empty(), "{change}, frame {frame}: {leaving:#?}");
@@ -208,7 +208,7 @@ fn reduce_motion_shows_the_new_page_whole() {
             p.rt.click(&select_key("b"));
             p.rt.frame(0.);
             let faint = p.page().into_iter().find(|e| {
-                let part = e.text.is_some() && !e.path.contains("/edits-group/");
+                let part = e.text.is_some() && !e.path.contains("/terminal-group/");
                 part && e.opacity < 1.
             });
             assert!(faint.is_none(), "{from} to {to}: {faint:?}");
@@ -306,7 +306,7 @@ fn typing_survives_a_change_of_the_page() {
 
 /// A control both pages of the same kind have keeps the focus.
 #[test]
-fn the_edits_button_keeps_the_focus_between_pages_of_a_kind() {
+fn the_activity_button_keeps_the_focus_between_pages_of_a_kind() {
     let Some(mut p) = Pages::new(false) else {
         return;
     };
@@ -319,14 +319,14 @@ fn the_edits_button_keeps_the_focus_between_pages_of_a_kind() {
     ] {
         p.put("b", to);
         p.put("a", from);
-        p.rt.update(|_, tx| tx.focus("edits", true));
+        p.rt.update(|_, tx| tx.focus(crate::dock::TOGGLE, true));
         frames(&mut p.rt, 2);
-        assert_eq!(p.rt.focused_key().as_deref(), Some("edits"));
+        assert_eq!(p.rt.focused_key().as_deref(), Some(crate::dock::TOGGLE));
         p.rt.update(|s, _| s.ws.select("b"));
         frames(&mut p.rt, 2);
         assert_eq!(
             p.rt.focused_key().as_deref(),
-            Some("edits"),
+            Some(crate::dock::TOGGLE),
             "{from} to {to}"
         );
     }

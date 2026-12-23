@@ -22,6 +22,7 @@ use crate::{
     components::session_switch::SessionView,
     dev,
     form::{self, Errors, Field, Form},
+    palette::Palette,
     security::Security,
     settings::SettingsPage,
     sidebar::{self, RowAction, RowMenu, ServerList, ServerReorder},
@@ -110,6 +111,8 @@ pub enum Event {
         result: Result<(), Error>,
     },
     Saved(std::io::Result<(Vec<Server>, Option<Server>, Option<String>)>),
+    SshHosts(Vec<vela_core::ssh_config::Host>),
+    SshHostsAdded(std::io::Result<crate::first_run::Added>),
     Reordered {
         servers: Vec<Server>,
         previous: Vec<Server>,
@@ -178,6 +181,9 @@ pub struct Workspace {
     /// The Bitwarden socket detected at startup, or empty.
     pub agent_socket: String,
     pub dialog: Option<Dialog>,
+    /// Go to (Ctrl+K), while it is open.
+    pub palette: Option<Palette>,
+    pub first_run: crate::first_run::FirstRun,
     pub prompts: VecDeque<askpass::Request>,
     pub password_attempts: HashMap<String, u32>,
     pub row_menu: Option<RowMenu>,
@@ -191,7 +197,8 @@ pub struct Workspace {
     /// answered.
     pub update_outcome: Option<Result<(), String>>,
     pub warnings: HashMap<String, String>,
-    pub edits_popover: bool,
+    /// The strip and the panel at the bottom of the page.
+    pub dock: crate::dock::Dock,
     pub security_hover: bool,
     pub settings_page: SettingsPage,
     pub appearance: Appearance,
@@ -219,6 +226,8 @@ pub struct Workspace {
     pub left_menu: Option<String>,
     pub finder: crate::files::finder::SharedFinder,
     pub edits: crate::files::edits::Edits,
+    /// The transfers of every server.
+    pub queue: crate::files::queue::Queue,
     pub mcp: crate::mcp::McpView,
     pub mcp_live: crate::mcp::live::Live,
     /// Where the double click being handled fell in a text field.
@@ -348,6 +357,7 @@ impl Workspace {
         let files_settings = settings.files;
         let inbox: Inbox<Event> = Inbox::default();
         let edits = crate::files::edits::Edits::new(inbox.sibling());
+        let queue = crate::files::queue::Queue::new(inbox.sibling());
         let mut terminals_shared = terminal::Shared::new(dev::terminal_font_size());
         terminals_shared.apply_saved(settings.terminal_font_size);
         terminals_shared.copy_on_select = settings.terminal_copy_on_select;
@@ -364,6 +374,8 @@ impl Workspace {
             settings,
             agent_socket: String::new(),
             dialog: None,
+            palette: None,
+            first_run: Default::default(),
             prompts: VecDeque::new(),
             password_attempts: HashMap::new(),
             row_menu: None,
@@ -375,7 +387,7 @@ impl Workspace {
             update_state: UpdateState::Idle,
             update_outcome: None,
             warnings: HashMap::new(),
-            edits_popover: false,
+            dock: Default::default(),
             security_hover: false,
             settings_page: SettingsPage::default(),
             appearance: Appearance::default(),
@@ -396,6 +408,7 @@ impl Workspace {
             left_menu: None,
             finder: Default::default(),
             edits,
+            queue,
             terminals_shared,
             mcp: Default::default(),
             mcp_live: Default::default(),
@@ -443,12 +456,20 @@ impl Workspace {
     /// Applies queued background results. True when anything changed.
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
         let events = self.inbox.take();
+        let follow = self.palette.is_some()
+            && !events
+                .iter()
+                .all(|event| matches!(event, Event::Terminal | Event::Tick));
         let mut changed = !events.is_empty();
         for event in events {
             self.apply(event, tx);
         }
         changed |= self.poll_terminals(tx);
-        changed |= self.poll_files(tx);
+        let listed = self.poll_files(tx);
+        if follow || listed {
+            self.refresh_palette();
+        }
+        changed |= listed;
         changed |= self.poll_mcp(tx);
         // Timers (the cancel delay, the agent unlock hint) only need a redraw.
         changed |= self.pending_timer();
@@ -516,6 +537,8 @@ impl Workspace {
                 }
             },
             Event::Saved(result) => self.saved(result, tx),
+            Event::SshHosts(hosts) => self.first_run.hosts = Some(hosts),
+            Event::SshHostsAdded(result) => self.ssh_hosts_added(result, tx),
             Event::Reordered {
                 servers,
                 previous,
@@ -650,6 +673,7 @@ impl Workspace {
         self.agent_socket =
             agent.map_or_else(String::new, |path| path.to_string_lossy().into_owned());
         self.migrate_default_socket();
+        self.load_ssh_hosts();
         self.apply_dev_hooks(tx);
     }
 
@@ -766,6 +790,9 @@ impl Workspace {
         self.dev_open_settings(tx);
         self.load_mcp();
         self.dev_open_mcp(tx);
+        if dev::autoconnect().is_none() {
+            self.dev_open_palette(tx);
+        }
     }
 
     pub fn spec_for(&self, server: &Server) -> ConnectionSpec {
@@ -788,7 +815,6 @@ impl Workspace {
     pub fn select(&mut self, id: &str) {
         if self.selected.as_deref() != Some(id) {
             self.show_stderr = false;
-            self.edits_popover = false;
             if let Some(Connection::Connected { terminals, .. }) = self.connections.get_mut(id) {
                 terminals.switched = false;
             }
@@ -965,6 +991,7 @@ impl Workspace {
             if self.selected.as_deref() == Some(id.as_str())
                 && self.dialog.is_none()
                 && self.row_menu.is_none()
+                && self.palette.is_none()
                 && !self.searching_servers()
             {
                 self.focus_session(tx);
@@ -974,6 +1001,9 @@ impl Workspace {
         }
         if connected && dev::terminal_view() {
             self.open_dev_terminals(&id, tx);
+        }
+        if connected {
+            self.dev_open_palette(tx);
         }
     }
 
@@ -1205,7 +1235,6 @@ impl Workspace {
 
     pub fn open_dialog(&mut self, dialog: Dialog, tx: &mut Tx) {
         self.row_menu = None;
-        self.edits_popover = false;
         let focus = match &dialog {
             Dialog::Form(_) => form::input_key(Field::Name),
             Dialog::Prompt(prompt) if prompt.input.is_some() => crate::dialogs::PROMPT_INPUT.into(),
@@ -1221,7 +1250,8 @@ impl Workspace {
     }
 
     pub(crate) fn show_next_prompt(&mut self, tx: &mut Tx) {
-        if self.dialog.is_some() || self.mcp.is_open() {
+        // Go to keeps its keys: the prompt waits for it to close.
+        if self.dialog.is_some() || self.mcp.is_open() || self.palette.is_some() {
             return;
         }
         while let Some(request) = self.prompts.pop_front() {
@@ -1446,6 +1476,7 @@ impl Workspace {
             self.show_stderr = false;
         }
         self.selected = selected;
+        self.load_ssh_hosts();
         self.finish_dialog(tx);
         if let Some(server) = server.filter(|server| matches!(server.auth, Auth::Agent { .. }))
             && let Some(client) = self.client.clone()
@@ -1623,6 +1654,7 @@ impl Workspace {
         }
         self.quitting = true;
         self.dialog = None;
+        self.palette = None;
         self.prompts.clear();
         let mcp = self.mcp_live.stop();
         let terminals = self
@@ -1674,7 +1706,7 @@ impl Workspace {
     // ----- Keys -----
 
     /// Escape outside dialogs: closes the denial reason, ends a drag, then
-    /// closes the row menu and the Edits and Agents popovers.
+    /// closes the row menu and the Agents popover.
     pub fn escape(&mut self, tx: &mut Tx) -> bool {
         if self.close_mcp_denial(tx) {
             return true;
@@ -1687,7 +1719,6 @@ impl Workspace {
             self.dismiss_row_menu();
             return true;
         }
-        let edits = std::mem::take(&mut self.edits_popover);
-        self.dismiss_mcp_activity() || edits
+        self.dismiss_mcp_activity()
     }
 }

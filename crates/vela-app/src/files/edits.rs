@@ -1,6 +1,6 @@
 //! Remote edits: a remote file opens as a local copy in the editor; saves
 //! upload after a debounce, a changed remote file asks before it is
-//! overwritten, and the Edits popover lists every copy.
+//! overwritten, and Activity lists every copy.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use rune::{Align, El, Side, Transition, Tx, col, row, text};
+use rune::{Color, El, Transition, Tx, row, text};
 use vela_core::{
     Session,
     edit::{
@@ -23,15 +23,18 @@ use vela_core::{
 use crate::{
     App,
     components::{
-        button::{Variant, button, danger, icon_text_button},
-        modal, motion,
+        button::{Variant, button, danger, small_icon_text_button},
+        modal,
     },
-    dev,
-    icons::{IconName, sized},
+    dev, dock,
+    icons::{IconName, icon},
     theme::{Theme, type_},
     worker::{Inbox, block_on},
     workspace::{Connection, Dialog, Workspace},
 };
+
+/// How long "Uploaded" stays in the dock.
+const UPLOADED_TIME: Duration = Duration::from_secs(5);
 
 /// Work coming back to the workspace from an edit's thread.
 pub type EditJob = Box<dyn FnOnce(&mut Workspace, &mut Tx) + Send>;
@@ -46,7 +49,9 @@ pub struct Edits {
     pub removing: HashSet<Target>,
     watch: Option<DirectoryWatch>,
     activity: HashMap<Target, Activity>,
-    banner: HashSet<String>,
+    /// Uploads asked for in Activity: their conflict opens its dialog whichever
+    /// server is selected.
+    asked: HashSet<Target>,
     pub error: Option<String>,
     pub inbox: Inbox<EditJob>,
 }
@@ -112,6 +117,27 @@ impl Edits {
             .iter()
             .filter(|row| row.target.server_id == id && row.state != State::Synced)
             .count()
+    }
+
+    /// The edits that wait for the user: changes that nothing is uploading,
+    /// conflicts and what failed.
+    pub fn attention(&self) -> usize {
+        let error = |target: &Target| {
+            self.activity
+                .get(target)
+                .is_some_and(|activity| matches!(activity.notice, Some((_, Notice::Error(_)))))
+        };
+        let rows = self.rows.iter().filter(|row| {
+            row.state == State::Conflict
+                || error(&row.target)
+                || (row.state == State::Pending && !self.has_active_session(&row.target))
+        });
+        // A file that couldn't be opened has no copy yet.
+        let unopened = self
+            .activity
+            .keys()
+            .filter(|target| error(target) && self.row(target).is_none());
+        rows.count() + unopened.count()
     }
 
     fn row(&self, target: &Target) -> Option<&Edit> {
@@ -299,8 +325,7 @@ impl Workspace {
         }
     }
 
-    /// A connection came up: offer to review its unuploaded copies and send
-    /// the pending ones.
+    /// A connection came up: sends its pending copies.
     pub fn edits_connected(&mut self, id: &str, tx: &mut Tx) {
         let Some(server) = self.servers.iter().find(|server| server.id == id).cloned() else {
             return;
@@ -312,16 +337,10 @@ impl Workspace {
             .filter(|row| row.target.matches(&server) && row.state != State::Synced)
             .map(|row| (row.target.clone(), row.state))
             .collect::<Vec<_>>();
-        if !rows.is_empty() {
-            self.edits.banner.insert(server.id.clone());
-            for (target, state) in rows {
-                if state == State::Pending {
-                    self.request_upload(target, None, tx);
-                }
+        for (target, state) in rows {
+            if state == State::Pending {
+                self.request_upload(target, None, tx);
             }
-        }
-        if dev::edit_view().as_deref() == Some("popover") {
-            self.edits_popover = true;
         }
         if let Some(path) = dev::edit_path() {
             self.open_edit(id, path, tx);
@@ -477,27 +496,12 @@ impl Workspace {
 
     fn finish_edit_save(&mut self, target: &Target, saved: Option<IndexResult<()>>) -> bool {
         match saved.map(|result| self.edits.apply_write(result)) {
-            Some(Ok(())) => {
-                self.clear_resolved_banner(&target.server_id);
-                true
-            }
+            Some(Ok(())) => true,
             Some(Err(error)) => {
                 self.edit_error(target, format!("Couldn't save edits.toml: {error}"));
                 false
             }
             None => false,
-        }
-    }
-
-    fn clear_resolved_banner(&mut self, id: &str) {
-        if self.edits.banner.contains(id)
-            && !self
-                .edits
-                .rows
-                .iter()
-                .any(|row| row.target.server_id == id && row.state != State::Synced)
-        {
-            self.edits.banner.remove(id);
         }
     }
 
@@ -563,7 +567,17 @@ impl Workspace {
             changed = true;
             self.scan_edit(target, false, None, tx);
         }
-        // "Uploaded" fades back to the plain caption.
+        for activity in self.edits.activity.values_mut() {
+            if let Some((shown, Notice::Uploaded(_))) = &activity.notice {
+                match UPLOADED_TIME.checked_sub(shown.elapsed()) {
+                    Some(left) if !left.is_zero() => tx.wake_after(left),
+                    _ => {
+                        activity.notice = None;
+                        changed = true;
+                    }
+                }
+            }
+        }
         changed
     }
 
@@ -697,7 +711,9 @@ impl Workspace {
                     if ws.finish_edit_save(&key, Some(saved)) {
                         if let Some(stamp) = conflict {
                             ws.edit_notice(&key, None);
-                            if ws.dialog.is_none() && ws.selected.as_deref() == Some(&key.server_id)
+                            let asked = ws.edits.asked.contains(&key);
+                            if ws.dialog.is_none()
+                                && (asked || ws.selected.as_deref() == Some(&key.server_id))
                             {
                                 ws.open_dialog(
                                     Dialog::Edit(EditDialog::Conflict(key.clone(), stamp)),
@@ -718,6 +734,7 @@ impl Workspace {
     }
 
     fn finish_edit_job(&mut self, target: Target, tx: &mut Tx) {
+        self.edits.asked.remove(&target);
         let activity = activity(self, &target);
         activity.schedule.finish();
         if std::mem::take(&mut activity.resume) {
@@ -795,7 +812,6 @@ impl Workspace {
 
     fn edit_removed(&mut self, row: &Edit) {
         self.edits.activity.remove(&row.target);
-        self.clear_resolved_banner(&row.target.server_id);
         if let Some(watcher) = &mut self.edits.watch {
             let _ = watcher.remove(&row.local_path);
         }
@@ -853,12 +869,27 @@ impl Workspace {
         }
     }
 
-    pub fn edit_header_count(&self, id: &str) -> usize {
-        self.edits
-            .rows
-            .iter()
-            .filter(|row| row.target.server_id == id)
-            .count()
+    /// Upload Now and the Retry of an edit: sends the copy's changes, or opens
+    /// the file again.
+    fn retry_edit(&mut self, target: Target, tx: &mut Tx) {
+        let pending = self
+            .edits
+            .row(&target)
+            .is_some_and(|row| row.state != State::Synced);
+        if pending {
+            self.edits.asked.insert(target.clone());
+            self.request_upload(target, None, tx);
+        } else {
+            self.open_edit_target(target, tx);
+        }
+    }
+
+    fn dismiss_edit_error(&mut self, target: &Target) {
+        if self.edits.row(target).is_some() {
+            self.edit_notice(target, None);
+        } else {
+            self.edits.activity.remove(target);
+        }
     }
 
     fn reveal_edit(&mut self, target: Target) {
@@ -875,10 +906,6 @@ impl Workspace {
             })
         });
     }
-}
-
-pub fn show_edit_count(count: usize) -> bool {
-    count > 0
 }
 
 /// The edit dialogs: the download confirmation, discarding changes and the
@@ -963,346 +990,307 @@ pub fn dialog(dialog: &EditDialog, t: &Theme) -> El {
     )
 }
 
-/// The count chip beside the Edits label.
-pub fn header_count(count: usize, t: &Theme) -> Option<El> {
-    show_edit_count(count).then(|| {
-        text(count.to_string())
-            .key("edits-count")
-            .font(type_::META)
-            .color(t.secondary_text)
-            .px(4.)
-            .radius(4.)
-            .fill(t.hover)
-    })
-}
-
-/// The Edits popover: every copy of the selected server with its state and
-/// actions, under the header's Edits button.
-pub fn popover(ws: &Workspace, t: &Theme) -> Option<El> {
-    if !ws.edits_popover || ws.dialog.is_some() {
-        return None;
-    }
-    let id = ws.selected.as_ref()?;
-    let rows: Vec<_> = ws
-        .edits
-        .rows
+fn server_name(ws: &Workspace, target: &Target) -> String {
+    ws.servers
         .iter()
-        .filter(|row| &row.target.server_id == id)
-        .collect();
-    let mut list = col()
-        .key("edit-list")
-        .child_exit(Transition::none())
-        .max_h(360.)
-        .scroll(rune::ScrollSpec::default());
-    if rows.is_empty() {
-        list = list.child(
-            text("No files being edited")
-                .key("edit-none")
-                .font(type_::BODY)
-                .color(t.secondary_text)
-                .padding(12.),
-        );
-    }
-    for (i, row) in rows.into_iter().enumerate() {
-        list = list.child(edit_row(ws, row, i, t));
-    }
-    Some(motion::pop(
-        col()
-            .key("edit-popover")
-            .anchored("edits", Side::Bottom, Align::End, 4.)
-            .modal_tx(true, |s: &mut App, _: &mut Tx| s.ws.edits_popover = false)
-            .w(380.)
-            .radius(8.)
-            .fill(t.raised)
-            .border(1., t.border)
-            .shadow(4., 16., t.overlay)
-            .child(
-                text("Edits")
-                    .font(type_::BODY_MEDIUM)
-                    .color(t.text)
-                    .px(12.)
-                    .py(8.),
-            )
-            .child(list),
-        -4.,
-        t.still,
-    ))
+        .find(|server| server.id == target.server_id)
+        .map_or_else(
+            || "Removed server".to_owned(),
+            |server| server.display_name().to_owned(),
+        )
 }
 
-fn edit_row(ws: &Workspace, edit: &Edit, i: usize, t: &Theme) -> El {
-    let target = &edit.target;
-    let (state, color, glyph) = match edit.state {
-        State::Synced => ("Synced", t.success, Some(IconName::Check)),
-        State::Pending => ("Unuploaded Changes", t.warning, None),
-        State::Conflict => ("Conflict", t.danger, Some(IconName::Warning)),
-    };
-    let busy = ws
+/// The edits in Activity: every copy with its server, state and actions, those
+/// with something to upload first.
+pub fn rows(ws: &Workspace, t: &Theme) -> Vec<El> {
+    let mut rows: Vec<&Edit> = ws.edits.rows.iter().collect();
+    rows.sort_by_key(|row| row.state == State::Synced);
+    let mut unopened: Vec<_> = ws
         .edits
         .activity
-        .get(target)
-        .is_some_and(|a| a.schedule.busy());
-    let action = |key: &str,
-                  name: IconName,
-                  label: &str,
-                  tone: Option<rune::Color>,
-                  run: fn(&mut Workspace, Target, &mut Tx)| {
-        let target = target.clone();
-        icon_text_button(
-            format!("{key}/{i}"),
-            name,
-            label,
-            Variant::Secondary,
-            tone,
+        .iter()
+        .filter(|(target, _)| ws.edits.row(target).is_none())
+        .filter_map(|(target, activity)| match &activity.notice {
+            Some((when, Notice::Error(error))) => Some((when, target, error)),
+            _ => None,
+        })
+        .collect();
+    unopened.sort_by_key(|(when, ..)| **when);
+    let failed = ws.edits.error.iter().map(|error| {
+        dock::activity_row(
+            "edit-error",
+            icon(IconName::Error).color(t.danger),
+            "Edits",
+            "",
             t,
         )
-        .h(24.)
-        .font(type_::META)
-        .on_press(move |s: &mut App, tx: &mut Tx| run(&mut s.ws, target.clone(), tx))
+        .child(dock::activity_line("line", error, t.danger))
+    });
+    failed
+        .chain(
+            unopened
+                .into_iter()
+                .map(|(_, target, error)| unopened_row(ws, target, error, t)),
+        )
+        .chain(rows.into_iter().map(|edit| edit_row(ws, edit, t)))
+        .collect()
+}
+
+fn key(part: &str, target: &Target) -> String {
+    format!("{part}/{}{}", target.server_id, remote(target))
+}
+
+/// A file that couldn't be opened for editing.
+fn unopened_row(ws: &Workspace, target: &Target, error: &str, t: &Theme) -> El {
+    let (retry, dismiss) = (target.clone(), target.clone());
+    let actions = dock::row_actions()
+        .children(ws.edit_session(target).map(|_| {
+            small_icon_text_button(
+                key("edit-retry", target),
+                IconName::RotateCcw,
+                "Retry",
+                Variant::Secondary,
+                t,
+            )
+            .on_press(move |s: &mut App, tx: &mut Tx| s.ws.retry_edit(retry.clone(), tx))
+        }))
+        .child(
+            dock::row_button(
+                key("edit-dismiss", target),
+                "Dismiss",
+                IconName::Close,
+                None,
+                t,
+            )
+            .on_press(move |s: &mut App| s.ws.dismiss_edit_error(&dismiss)),
+        );
+    dock::activity_row_with(
+        key("edit-row", target),
+        icon(IconName::Edits).color(t.secondary_text),
+        &name(target),
+        &server_name(ws, target),
+        actions,
+        t,
+    )
+    .child(dock::activity_line("line", error, t.danger))
+}
+
+fn edit_row(ws: &Workspace, edit: &Edit, t: &Theme) -> El {
+    let target = &edit.target;
+    let activity = ws.edits.activity.get(target);
+    let busy = activity.is_some_and(|activity| activity.schedule.busy());
+    let notice = activity.and_then(|activity| activity.notice.as_ref());
+    let (state, color) = match (edit.state, notice) {
+        (_, Some((_, Notice::Error(error)))) => (error.clone(), t.danger),
+        (_, Some((_, Notice::Uploading))) => ("Uploading changes…".to_owned(), t.secondary_text),
+        (_, Some((_, Notice::Opening))) => ("Opening…".to_owned(), t.secondary_text),
+        (State::Synced, _) => ("Synced".to_owned(), t.success),
+        (State::Pending, _) => ("Unuploaded Changes".to_owned(), t.warning),
+        (State::Conflict, _) => ("Conflict".to_owned(), t.danger),
     };
-    let path = visible(&remote(target)).into_owned();
-    let mut first = row_bar().child(action(
-        "edit-open",
-        IconName::ExternalLink,
-        "Open",
-        None,
-        |ws, target, tx| ws.open_edit_target(target, tx),
-    ));
+    let action = |part: &str,
+                  glyph: IconName,
+                  label: &str,
+                  tone: Option<Color>,
+                  run: fn(&mut Workspace, Target, &mut Tx)| {
+        let target = target.clone();
+        dock::row_button(key(part, &target), label, glyph, tone, t)
+            .on_press(move |s: &mut App, tx: &mut Tx| run(&mut s.ws, target.clone(), tx))
+    };
+    let mut actions = dock::row_actions();
     if !busy && ws.edit_session(target).is_some() {
-        first = first.child(action(
-            "edit-upload",
-            IconName::Upload,
-            "Upload Now",
-            None,
-            |ws, target, tx| ws.request_upload(target, None, tx),
-        ));
-    }
-    let mut second = row_bar().child(action(
-        "edit-reveal",
-        IconName::FolderOpen,
-        if cfg!(target_os = "macos") {
-            "Show in Finder"
-        } else {
-            "Show in Folder"
-        },
-        None,
-        |ws, target, _| ws.reveal_edit(target),
-    ));
-    if !busy && edit.state == State::Synced {
-        second = second.child(action(
-            "edit-stop",
-            IconName::Close,
-            "Stop Editing",
-            None,
-            |ws, target, _| ws.remove_edit(target, false),
-        ));
-    }
-    if !busy && edit.state != State::Synced {
-        second = second.child(action(
-            "edit-discard",
-            IconName::Undo,
-            "Discard Changes…",
-            Some(t.danger),
-            |ws, target, tx| ws.open_dialog(Dialog::Edit(EditDialog::Discard(target)), tx),
-        ));
-    }
-    col()
-        .key(format!("edit-row/{i}"))
-        .gap(4.)
-        .border_sides([1., 0., 0., 0.], t.border)
-        .padding(12.)
-        .child(
-            row()
-                .gap(8.)
-                .justify_between()
-                .child(
-                    text(name(target))
-                        .font(type_::BODY_MEDIUM)
-                        .color(t.text)
-                        .shrink()
-                        .min_w(0.)
-                        .truncate(),
-                )
-                .child(
-                    row()
-                        .child_exit(Transition::none())
-                        .items_center()
-                        .gap(4.)
-                        .children(glyph.map(|glyph| sized(glyph, 14.).key("icon").color(color)))
-                        .child(text(state).key("label").font(type_::META).color(color)),
-                ),
-        )
-        .child(
-            text(path.clone())
-                .key(format!("edit-remote-path/{i}"))
-                .font(type_::META)
-                .color(t.secondary_text)
-                .truncate()
-                .help(path),
-        )
-        .child(first.mt(4.))
-        .child(second)
-}
-
-fn row_bar() -> El {
-    row().child_exit(Transition::none()).flex_wrap().gap(4.)
-}
-
-/// The strip under the session body: watcher errors, the unuploaded-changes
-/// banner and the latest edit notice.
-pub fn status(ws: &Workspace, id: &str, t: &Theme) -> El {
-    let mut strip = col().key("edit-status").child_exit(Transition::none());
-    if let Some(error) = &ws.edits.error {
-        strip = strip.child(
-            row()
-                .key("edit-error")
-                .items_start()
-                .gap(8.)
-                .px(8.)
-                .py(4.)
-                .child(sized(IconName::Error, 14.).color(t.danger).mt(2.))
-                .child(
-                    text(error.as_str())
-                        .font(type_::BODY)
-                        .color(t.danger)
-                        .shrink()
-                        .min_w(0.)
-                        .wrap(),
-                ),
+        let upload = target.clone();
+        actions = actions.child(
+            small_icon_text_button(
+                key("edit-upload", target),
+                IconName::Upload,
+                if edit.state == State::Conflict {
+                    "Resolve…"
+                } else {
+                    "Upload Now"
+                },
+                Variant::Secondary,
+                t,
+            )
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                s.ws.edits.asked.insert(upload.clone());
+                s.ws.request_upload(upload.clone(), None, tx);
+            }),
         );
     }
-    let pending = ws
-        .edits
-        .rows
-        .iter()
-        .filter(|row| row.target.server_id == id && row.state != State::Synced)
-        .count();
-    if pending > 0 && ws.edits.banner.contains(id) {
-        let id = id.to_owned();
-        strip = strip.child(motion::appear(
-            row()
-                .key("edit-banner")
-                .items_center()
-                .gap(8.)
-                .px(8.)
-                .py(4.)
-                .fill(t.warning_bg)
-                .child(sized(IconName::Warning, 14.).color(t.warning))
-                .child(
-                    text(if pending == 1 {
-                        "1 file with unuploaded changes".to_owned()
-                    } else {
-                        format!("{pending} files with unuploaded changes")
-                    })
-                    .font(type_::BODY)
-                    .color(t.warning),
-                )
-                .child(
-                    button("edit-review", "Review", Variant::Secondary, t)
-                        .h(24.)
-                        .on_press(move |s: &mut App| {
-                            s.ws.edits.banner.remove(&id);
-                            s.ws.edits_popover = true;
-                        }),
-                ),
-            -4.,
-            t.still,
+    actions = actions
+        .child(action(
+            "edit-open",
+            IconName::ExternalLink,
+            "Open",
+            None,
+            |ws, target, tx| ws.open_edit_target(target, tx),
+        ))
+        .child(action(
+            "edit-reveal",
+            IconName::FolderOpen,
+            if cfg!(target_os = "macos") {
+                "Show in Finder"
+            } else {
+                "Show in Folder"
+            },
+            None,
+            |ws, target, _| ws.reveal_edit(target),
         ));
-    }
-    if let Some((target, (_, notice))) = ws
-        .edits
-        .activity
-        .iter()
-        .filter(|(target, _)| target.server_id == id)
-        .filter_map(|(target, row)| row.notice.as_ref().map(|notice| (target, notice)))
-        .max_by_key(|(_, (when, notice))| (matches!(notice, Notice::Uploading), *when))
-    {
-        let (caption, color, glyph) = match notice {
-            Notice::Opening => (
-                format!("Opening {}…", name(target)),
-                t.secondary_text,
-                IconName::Spinner,
-            ),
-            Notice::Uploading => (
-                format!("Uploading changes to {}…", name(target)),
-                t.secondary_text,
-                IconName::Upload,
-            ),
-            Notice::Pending => (
-                format!("{} · Unuploaded changes", name(target)),
-                t.warning,
-                IconName::Warning,
-            ),
-            Notice::Uploaded(time) => (
-                format!(
-                    "{} uploaded · {}",
-                    name(target),
-                    super::metadata::clock(*time)
-                ),
-                t.success,
-                IconName::Check,
-            ),
-            Notice::Error(error) => (
-                format!("{} · {error}", name(target)),
-                t.danger,
-                IconName::Error,
-            ),
-        };
-        let glyph_icon = sized(glyph, 14.).color(color);
-        let glyph_icon = if glyph == IconName::Spinner {
-            motion::spin(glyph_icon)
+    if !busy {
+        actions = actions.child(if edit.state == State::Synced {
+            action(
+                "edit-stop",
+                IconName::Close,
+                "Stop Editing",
+                None,
+                |ws, target, _| ws.remove_edit(target, false),
+            )
         } else {
-            glyph_icon
-        };
-        let mut bar = row()
-            .key("edit-notice")
+            action(
+                "edit-discard",
+                IconName::Undo,
+                "Discard Changes…",
+                Some(t.danger),
+                |ws, target, tx| ws.open_dialog(Dialog::Edit(EditDialog::Discard(target)), tx),
+            )
+        });
+    }
+    let path = visible(&remote(target)).into_owned();
+    dock::activity_row_with(
+        key("edit-row", target),
+        icon(IconName::Edits).color(t.secondary_text),
+        &name(target),
+        &server_name(ws, target),
+        actions,
+        t,
+    )
+    .child(
+        row()
+            .key("line")
             .child_exit(Transition::none())
-            .items_center()
             .gap(8.)
-            .border_sides([1., 0., 0., 0.], t.border)
-            .px(8.)
-            .py(4.)
-            .child(glyph_icon)
+            .min_w(0.)
+            .help(path.clone())
             .child(
-                text(caption.clone())
-                    .key("edit-caption")
-                    .label(caption)
+                text(state)
+                    .key("state")
                     .font(type_::META)
                     .color(color)
                     .shrink()
                     .min_w(0.)
                     .truncate(),
-            );
-        if matches!(notice, Notice::Error(_)) && ws.edit_session(target).is_some() {
-            let target = target.clone();
-            bar = bar.child(
-                button("edit-retry", "Retry", Variant::Secondary, t)
-                    .h(24.)
-                    .on_press(move |s: &mut App, tx: &mut Tx| {
-                        if s.ws
-                            .edits
-                            .row(&target)
-                            .is_some_and(|row| row.state != State::Synced)
-                        {
-                            s.ws.request_upload(target.clone(), None, tx);
-                        } else {
-                            s.ws.open_edit_target(target.clone(), tx);
-                        }
-                    }),
-            );
-        }
-        strip = strip.child(bar);
-    }
-    strip
+            )
+            .child(
+                text(path)
+                    .key("path")
+                    .font(type_::META)
+                    .color(t.secondary_text)
+                    .shrink()
+                    .min_w(0.)
+                    .truncate(),
+            ),
+    )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::show_edit_count;
+/// The latest thing an edit has to say for which `wanted` holds.
+fn latest(ws: &Workspace, wanted: impl Fn(&Notice) -> bool) -> Option<(&Target, &Notice)> {
+    ws.edits
+        .activity
+        .iter()
+        .filter_map(|(target, row)| {
+            let (when, notice) = row.notice.as_ref()?;
+            wanted(notice).then_some((target, notice, when))
+        })
+        .max_by_key(|(_, notice, when)| (matches!(notice, Notice::Uploading), **when))
+        .map(|(target, notice, _)| (target, notice))
+}
 
-    #[test]
-    fn edit_header_hides_the_count_until_there_is_an_edit() {
-        assert!(!show_edit_count(0));
-        assert!(show_edit_count(1));
-        assert!(show_edit_count(4));
+/// What failed, for the dock's strip.
+pub fn failure(ws: &Workspace, t: &Theme) -> Option<dock::Note> {
+    if let Some((target, Notice::Error(error))) =
+        latest(ws, |notice| matches!(notice, Notice::Error(_)))
+    {
+        let (retry, dismiss) = (target.clone(), target.clone());
+        let mut note = dock::Note::new(IconName::Error, t.danger, name(target), error.clone());
+        note.route = Some(server_name(ws, target));
+        note.tone = Some(t.danger);
+        if ws.edit_session(target).is_some() {
+            note = note.action(
+                small_icon_text_button(
+                    "edit-retry",
+                    IconName::RotateCcw,
+                    "Retry",
+                    Variant::Secondary,
+                    t,
+                )
+                .on_press(move |s: &mut App, tx: &mut Tx| s.ws.retry_edit(retry.clone(), tx)),
+            );
+        }
+        return Some(
+            note.action(
+                dock::row_button("edit-dismiss", "Dismiss", IconName::Close, None, t)
+                    .on_press(move |s: &mut App| s.ws.dismiss_edit_error(&dismiss)),
+            ),
+        );
     }
+    let error = ws.edits.error.as_ref()?;
+    let mut note = dock::Note::new(IconName::Error, t.danger, String::new(), error.clone());
+    note.tone = Some(t.danger);
+    Some(note)
+}
+
+/// What an edit is doing, or what was just uploaded, for the dock's strip.
+pub fn progress(ws: &Workspace, t: &Theme) -> Option<dock::Note> {
+    let (target, notice) = latest(ws, |notice| {
+        !matches!(notice, Notice::Error(_) | Notice::Pending)
+    })?;
+    let (glyph, color, caption) = match notice {
+        Notice::Opening => (IconName::Spinner, t.secondary_text, "Opening…".to_owned()),
+        Notice::Uploading => (
+            IconName::Upload,
+            t.secondary_text,
+            "Uploading changes…".to_owned(),
+        ),
+        Notice::Uploaded(time) => (
+            IconName::Check,
+            t.success,
+            format!("Uploaded · {}", super::metadata::clock(*time)),
+        ),
+        Notice::Pending | Notice::Error(_) => return None,
+    };
+    let mut note = dock::Note::new(glyph, color, name(target), caption);
+    note.route = Some(server_name(ws, target));
+    Some(note)
+}
+
+/// Changes that nothing is uploading, for the dock's strip.
+pub fn unuploaded(ws: &Workspace, t: &Theme) -> Option<dock::Note> {
+    let waiting: Vec<_> = ws
+        .edits
+        .rows
+        .iter()
+        .filter(|row| {
+            row.state == State::Conflict
+                || (row.state == State::Pending && !ws.edits.has_active_session(&row.target))
+        })
+        .collect();
+    let (name, caption) = match waiting.as_slice() {
+        [] => return None,
+        [edit] => (name(&edit.target), "Unuploaded changes".to_owned()),
+        edits => (
+            String::new(),
+            format!("{} files with unuploaded changes", edits.len()),
+        ),
+    };
+    let mut note = dock::Note::new(IconName::Warning, t.warning, name, caption);
+    note.tone = Some(t.warning);
+    Some(
+        note.action(
+            button("edit-review", "Review", Variant::Secondary, t)
+                .h(24.)
+                .font(type_::META)
+                .on_press(|s: &mut App, tx: &mut Tx| s.ws.show_activity(tx)),
+        ),
+    )
 }

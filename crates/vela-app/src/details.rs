@@ -1,7 +1,7 @@
 //! The content pane: the selected server before connecting (name, endpoint,
 //! connecting spinner, error banner and actions) and the connected header with
-//! the Files/Terminal switch, the key exchange indicator, Edits, the terminal
-//! buttons and Disconnect, then the terminal tabs and the session body.
+//! the Files/Terminal switch, the key exchange indicator, the terminal buttons
+//! and Disconnect, then the terminal tabs, the session body and the dock.
 
 use rune::{Color, Cx, El, Transition, Tx, col, el, row, text};
 use vela_core::{Error, config::Server};
@@ -24,7 +24,7 @@ use crate::{
 /// Icon, label gap, horizontal padding and borders of a header button.
 pub const HEADER_BUTTON_CHROME: f32 = 16. + 6. + 8. + 2.;
 const ICON_BUTTON_WIDTH: f32 = button::HEADER_HEIGHT;
-const EDITS_GROUP_ROOM: f32 = 4.;
+const GROUP_ROOM: f32 = 4.;
 const COMPACT_BELOW: f32 = 708.;
 const MCP_LABEL_MAX: f32 = 160.;
 
@@ -64,13 +64,12 @@ impl SessionHeaderLayout {
         security: SecurityWidths,
         agents: Option<f32>,
         mcp_label: Option<f32>,
-        edits: f32,
         terminal: (Option<f32>, bool),
         disconnect: f32,
     ) -> Self {
         // Header padding.
         let available = pane_width - 16.;
-        let mut actions = edits + disconnect;
+        let mut actions = disconnect;
         if let Some(label) = mcp_label {
             actions += 24. + HEADER_BUTTON_CHROME + label;
         }
@@ -164,33 +163,6 @@ fn sidebar_button(ws: &Workspace, t: &Theme) -> El {
     button::ghost(toggle, t)
         .child(icon(IconName::Sidebar).color(t.text))
         .on_press(|s: &mut App| s.ws.toggle_sidebar())
-}
-
-fn edits_button(ws: &Workspace, t: &Theme) -> El {
-    let variant = if ws.edits_popover {
-        Variant::Selected
-    } else {
-        Variant::Secondary
-    };
-    let count = ws
-        .selected
-        .as_ref()
-        .and_then(|id| crate::files::edits::header_count(ws.edit_header_count(id), t));
-    button::header(
-        "edits",
-        variant,
-        button::header_label(IconName::Edits, "Edits", variant, t)
-            .into_iter()
-            .chain(count),
-        t,
-    )
-    .label("Edits")
-    .on_press(|s: &mut App| s.ws.edits_popover = !s.ws.edits_popover)
-}
-
-/// The Edits popover.
-pub fn edits_popover(ws: &Workspace, t: &Theme) -> Option<El> {
-    crate::files::edits::popover(ws, t)
 }
 
 /// The Agents button and the server's MCP button, while MCP is on.
@@ -407,15 +379,28 @@ pub fn view(ws: &Workspace, t: &Theme, cx: &mut Cx<App>) -> El {
         }
         _ => ("page/details", unconnected(ws, t)),
     };
-    let mut main = el().key("main").grow(1.).shrink().min_w(0.).h_full();
+    let mut main = col()
+        .key("main")
+        .child_exit(Transition::none())
+        .grow(1.)
+        .shrink()
+        .min_w(0.)
+        .h_full();
     if !t.glassy {
         main = main.fill(t.panel);
     }
-    main.child(motion::replace(
-        key,
-        page.w_full().h_full(),
-        ws.environment.get().reduced_motion || t.glassy,
-    ))
+    // The dock is about every server, so it stays as the page above changes.
+    main.child(
+        motion::replace(
+            key,
+            page.w_full().h_full(),
+            ws.environment.get().reduced_motion || t.glassy,
+        )
+        .grow(1.)
+        .shrink()
+        .min_h(0.),
+    )
+    .children(crate::dock::view(ws, t).map(|dock| motion::fade_in(dock, 0., true)))
 }
 
 /// The server before connecting, or the hint while none is selected. Its parts
@@ -456,6 +441,9 @@ fn unconnected(ws: &Workspace, t: &Theme) -> El {
     let agents = crate::mcp::live::agents_button(ws, t).map(|(button, _)| button);
     let Some(server) = ws.selected_server() else {
         panel = panel.children(agents.map(El::self_start));
+        if let Some(page) = crate::first_run::view(ws, t) {
+            return panel.child(part(page));
+        }
         let hint = if ws.loading {
             "Loading servers…"
         } else if ws.servers.is_empty() {
@@ -499,14 +487,7 @@ fn unconnected(ws: &Workspace, t: &Theme) -> El {
                         .truncate(),
                 ),
         )
-        .child(
-            row()
-                .items_center()
-                .gap(12.)
-                .child_exit(Transition::none())
-                .children(mcp_actions(ws, id, agents, MCP_LABEL_MAX, t))
-                .child(edits_button(ws, t)),
-        );
+        .children(mcp_actions(ws, id, agents, MCP_LABEL_MAX, t));
     let mut details = col()
         .key("details")
         .child_exit(Transition::none())
@@ -616,10 +597,6 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
     .iter()
     .map(|security| security::label_width(label_width(security.label(), 12.)))
     .fold(0., f32::max);
-    let edits_badge = match ws.edit_header_count(&server.id) {
-        0 => 0.,
-        count => 8. + 6. + label_width(&count.to_string(), 12.),
-    };
     let mcp_status = ws.mcp_header_status(&server.id);
     let (agents, agents_width) = crate::mcp::live::agents_button(ws, t).unzip();
     let layout = SessionHeaderLayout::new(
@@ -640,7 +617,6 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
         agents_width,
         ws.shows_mcp(&mcp_status)
             .then(|| label_width(&mcp_status.button_label(), 13.).min(MCP_LABEL_MAX)),
-        HEADER_BUTTON_CHROME + label_width("Edits", 13.) - 4. + edits_badge,
         (
             terminal_label
                 .as_deref()
@@ -711,15 +687,13 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
     // Its width springs as the terminal buttons come and go, in from the right
     // edge, which is cut so they never slide over Disconnect. The padding
     // leaves room for the buttons' focus rings and shadows.
-    let mut edits_group = row()
-        .key("edits-group")
+    let mut terminal_group = row()
+        .key("terminal-group")
         .items_center()
-        .gap(4.)
-        .padding(EDITS_GROUP_ROOM)
-        .mx(-EDITS_GROUP_ROOM)
-        .my(-EDITS_GROUP_ROOM)
-        .clip_rounded(0.)
-        .child(edits_button(ws, t));
+        .padding(GROUP_ROOM)
+        .mx(-GROUP_ROOM)
+        .my(-GROUP_ROOM)
+        .clip_rounded(0.);
     if let Some(label) = terminal_label {
         let mut group = row()
             .key("terminal-actions")
@@ -757,7 +731,7 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
         if still {
             group = group.mount_whole().transition(Transition::none());
         }
-        edits_group = edits_group.child(group);
+        terminal_group = terminal_group.child(group);
     }
     let mut actions = row()
         .key("session-actions")
@@ -765,7 +739,7 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
         .items_center()
         .gap(12.)
         .children(mcp_actions(ws, &server.id, agents, layout.mcp_label_max, t))
-        .child(edits_group)
+        .child(terminal_group)
         .child(disconnect);
     if layout.compact {
         actions = actions.justify_end().pb(8.);
@@ -805,11 +779,9 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
     };
     content = content
         .child(body(&server.id, current, terminals, files_view, still, t))
-        .child(crate::files::edits::status(ws, &server.id, t))
-        .child(crate::files::transfers::strip(
+        .children(crate::files::transfers::banner(
             &files.transfers,
             &server.id,
-            files.width,
             t,
         ));
     col()
@@ -889,16 +861,7 @@ mod tests {
     #[test]
     fn security_label_drops_before_the_identity_truncates() {
         let layout = |pane_width| {
-            SessionHeaderLayout::new(
-                pane_width,
-                380.,
-                SECURITY,
-                None,
-                None,
-                83.,
-                (None, false),
-                98.,
-            )
+            SessionHeaderLayout::new(pane_width, 380., SECURITY, None, None, (None, false), 98.)
         };
         // Wide: the label fits beside the actions.
         let wide = layout(1048.);
@@ -911,17 +874,15 @@ mod tests {
         let narrow = layout(450.);
         assert!(narrow.security_icon_only);
         assert_eq!(narrow.security_width, security::ICON_ONLY_WIDTH);
-        // Beside the actions: room left after Edits and Disconnect.
+        // Beside the actions: room left after Disconnect.
         assert!(!layout(708.).security_icon_only);
     }
 
     #[test]
     fn disconnect_keeps_its_label_while_it_fits() {
-        let layout =
-            SessionHeaderLayout::new(504., 380., SECURITY, None, None, 83., (None, false), 98.);
+        let layout = SessionHeaderLayout::new(504., 380., SECURITY, None, None, (None, false), 98.);
         assert!(layout.compact && !layout.disconnect_icon_only);
-        let narrow =
-            SessionHeaderLayout::new(150., 380., SECURITY, None, None, 83., (None, false), 98.);
+        let narrow = SessionHeaderLayout::new(110., 380., SECURITY, None, None, (None, false), 98.);
         assert!(narrow.disconnect_icon_only);
     }
 
@@ -934,7 +895,6 @@ mod tests {
                 SECURITY,
                 Some(130.),
                 Some(mcp_label),
-                83.,
                 (Some(110.), true),
                 98.,
             )
@@ -944,12 +904,12 @@ mod tests {
         assert!(!ample.terminal_icon_only);
         assert!(!ample.disconnect_icon_only);
 
-        let narrow = layout(550., 60.);
+        let narrow = layout(500., 60.);
         assert!(narrow.terminal_icon_only);
         assert!(!narrow.disconnect_icon_only);
         assert_eq!(narrow.mcp_label_max, MCP_LABEL_MAX);
 
-        let minimum = layout(408., MCP_LABEL_MAX);
+        let minimum = layout(325., MCP_LABEL_MAX);
         assert!(minimum.terminal_icon_only);
         assert!(minimum.disconnect_icon_only);
         assert_eq!(minimum.mcp_label_max, 33.);
@@ -959,12 +919,11 @@ mod tests {
     fn hidden_mcp_button_reserves_no_width() {
         let layout = |mcp| {
             SessionHeaderLayout::new(
-                550.,
+                500.,
                 380.,
                 SECURITY,
                 Some(130.),
                 mcp,
-                83.,
                 (Some(110.), true),
                 98.,
             )

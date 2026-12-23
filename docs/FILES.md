@@ -73,4 +73,22 @@ Selected files always change. Recursion uses the same changed-bits rule, so clea
 
 Symbolic links are never changed or followed, since SFTP SETSTAT changes a link's target. Selected links and links found inside are skipped; the footer counts selected links, and a notice reports how many were skipped in total.
 
-Apply runs on the session's worker. During a long run the button counts the items examined, and Cancel (or Esc) stops between items. Failures, such as "Operation not permitted" on items owned by someone else, do not stop the run; they appear afterwards in the transfer strip's error banner with one `path · error` line per item (the first 20, then "…and N more"). A stopped run and skipped links are reported as a short notice. Affected listings refresh, so the Permissions column shows the new modes. Esc or a click on the backdrop closes the dialog without applying; Enter applies when Apply is available. The dialog has no keyboard shortcut.
+Apply runs on the session's worker. During a long run the button counts the items examined, and Cancel (or Esc) stops between items. Failures, such as "Operation not permitted" on items owned by someone else, do not stop the run; they appear afterwards in the banner below the panes with one `path · error` line per item (the first 20, then "…and N more"). A stopped run and skipped links are reported as a short notice. Affected listings refresh, so the Permissions column shows the new modes. Esc or a click on the backdrop closes the dialog without applying; Enter applies when Apply is available. The dialog has no keyboard shortcut.
+
+## Activity
+
+The strip at the bottom of a connected server's page shows what needs attention first: a transfer waiting for an answer, a failed one with its reason and **Retry**, a running one, then remote edits. It covers every server, so each entry names its route, such as `This computer → web-1`. **Activity** opens the whole list: transfers, remote edits and what the agents did. Its badge counts what needs you: transfers waiting or failed, edits in conflict or not uploaded, and pending agent approvals.
+
+Transfers stay in Activity after their server disconnects, until **Clear** or until Vela quits. Past 50 that finished without errors, the oldest go; failed ones stay.
+
+### Retry
+
+A failed or canceled transfer can be retried with its original source and destination:
+
+- Only what did not finish is sent again. If a single item of several failed, the others are left alone.
+- Existing destinations are asked about again. An earlier "apply to all" answer is not reused.
+- A file that the earlier attempt may have left half-written is asked about on its own and says so, even after applying Skip or Rename to all.
+- Partial files of the earlier attempt are removed before the retry writes.
+- It needs a live session with the same host, port and user. Without one the row says which server to connect, and offers no Retry. A copy between two servers needs both.
+
+Moves inside a server or between local folders are not transfers, so they have no Retry.

@@ -219,7 +219,6 @@ impl Workspace {
             return;
         }
         self.row_menu = None;
-        self.edits_popover = false;
         let page = &mut self.settings_page;
         page.open = true;
         page.switches = 0;

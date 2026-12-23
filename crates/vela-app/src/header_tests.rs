@@ -66,7 +66,7 @@ fn select(rt: &mut Runtime<App>, id: &str) {
     rt.frame(0.);
 }
 
-const BUTTONS: [&str; 4] = [AGENTS, MCP, "edits", "disconnect"];
+const BUTTONS: [&str; 3] = [AGENTS, MCP, "disconnect"];
 
 fn keyed<'a>(elements: &'a [ElementInfo], key: &str) -> Option<&'a ElementInfo> {
     elements

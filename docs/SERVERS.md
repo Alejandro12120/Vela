@@ -30,3 +30,22 @@ Return or Space on a focused row does the same as a double click: it selects the
 ## Order
 
 Drag a row within Pinned or Servers to move it, or across to pin or unpin it. Without a Pinned group, drop it on the top of the sidebar to pin it. Alt+Up and Alt+Down (Option on macOS) move the focused row one place within its group. Rows in Open and search results do not move.
+
+## Go to
+
+Ctrl+K (Cmd+K on macOS) opens one field for servers, files and actions. With a terminal focused on Linux and Windows it is Ctrl+Shift+K, because Ctrl+K cuts to the end of the line in the shell. Up and Down choose, Return goes there, and Esc, the same shortcut or a click outside closes it and gives the focus back.
+
+- **Servers**: an open one is shown and a closed one is connected. The same words as in **Find Server** find them. Open servers come first, then pinned ones.
+- **Listed Files**: the files and folders in the two panes of the selected server whose name holds every word. Return selects the file in its pane. Only folders you have opened are searched: Vela lists nothing for this, on your disk or on the server. It looks at up to 20,000 items per pane and shows five.
+- **Actions**: what can be done now, such as a new terminal, disconnecting, the MCP access of the server or Settings, with its shortcut. Each one does the same as its button, with the same confirmations.
+
+It does not open over a dialog, Settings, a menu or an MCP request, and it never answers one. A question from SSH or about a transfer that comes up while it is open shows when it closes. An MCP request shows over it, without taking the keys.
+
+## First server
+
+Without saved servers, the window lists the hosts of `~/.ssh/config`. **Connect** saves a host and connects to it, **Add All** saves them all, and **Add Server** opens the form.
+
+- Vela lists the names in `Host` lines without wildcards, also from included files. It only reads: it never writes to `~/.ssh`, never copies a key and never runs a command, so hosts inside `Match` blocks are left out.
+- A server saved this way connects with its alias, so OpenSSH applies all that the configuration says about it: `HostName`, `User`, `Port`, `ProxyJump`, `IdentityFile` and the rest. Later changes to the configuration apply too. `RemoteCommand` and `RequestTTY` are turned off for the connection.
+- `servers.toml` keeps the alias as the host and `kind = "ssh_config"` as the way to sign in. In the form, **SSH Config** is the third way to sign in for these servers. Choose another to stop using the configuration.
+- The file is read once at startup, and again when you delete the last server, never while there are servers.

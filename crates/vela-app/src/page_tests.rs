@@ -4,18 +4,20 @@
 
 use std::time::Instant;
 
-use rune::{ElementInfo, Runtime};
-use vela_core::{ConnectCancel, Error, askpass};
+use rune::{ElementInfo, Key, Mods, Runtime};
+use vela_core::{ConnectCancel, Error, askpass, edit};
 
 use crate::{
     App,
     components::session_switch::SessionView,
-    dialogs, form,
+    dialogs,
+    files::edits::EditDialog,
+    form,
     mcp::tests::private_dir,
     sidebar::select_key,
     test_support::{SftpServer, connected},
     tests::{frames, press, runtime_sized, server},
-    workspace::{Connection, Event},
+    workspace::{Connection, Dialog, Event},
 };
 
 /// What the selected server may show, and no server at all.
@@ -125,9 +127,7 @@ impl Pages {
             let leaving: Vec<_> = self
                 .page()
                 .into_iter()
-                // The header's terminal buttons fold away inside their cut
-                // group as its width springs, as when switching the view.
-                .filter(|e| e.exiting && !e.path.contains("/edits-group/"))
+                .filter(|e| e.exiting)
                 .map(|e| (e.path, e.text))
                 .collect();
             assert!(leaving.is_empty(), "{change}, frame {frame}: {leaving:#?}");
@@ -208,7 +208,7 @@ fn reduce_motion_shows_the_new_page_whole() {
             p.rt.click(&select_key("b"));
             p.rt.frame(0.);
             let faint = p.page().into_iter().find(|e| {
-                let part = e.text.is_some() && !e.path.contains("/edits-group/");
+                let part = e.text.is_some();
                 part && e.opacity < 1.
             });
             assert!(faint.is_none(), "{from} to {to}: {faint:?}");
@@ -306,7 +306,7 @@ fn typing_survives_a_change_of_the_page() {
 
 /// A control both pages of the same kind have keeps the focus.
 #[test]
-fn the_edits_button_keeps_the_focus_between_pages_of_a_kind() {
+fn the_activity_button_keeps_the_focus_between_pages_of_a_kind() {
     let Some(mut p) = Pages::new(false) else {
         return;
     };
@@ -319,14 +319,14 @@ fn the_edits_button_keeps_the_focus_between_pages_of_a_kind() {
     ] {
         p.put("b", to);
         p.put("a", from);
-        p.rt.update(|_, tx| tx.focus("edits", true));
+        p.rt.update(|_, tx| tx.focus(crate::dock::TOGGLE, true));
         frames(&mut p.rt, 2);
-        assert_eq!(p.rt.focused_key().as_deref(), Some("edits"));
+        assert_eq!(p.rt.focused_key().as_deref(), Some(crate::dock::TOGGLE));
         p.rt.update(|s, _| s.ws.select("b"));
         frames(&mut p.rt, 2);
         assert_eq!(
             p.rt.focused_key().as_deref(),
-            Some("edits"),
+            Some(crate::dock::TOGGLE),
             "{from} to {to}"
         );
     }
@@ -360,6 +360,19 @@ fn a_dialog_replaces_the_one_before_it_at_once() {
         prompt(&mut p.rt, askpass::Kind::Password);
         assert!(p.rt.find(dialogs::PROMPT_INPUT).is_none(), "{first}");
         if first == "host key" {
+            // Return was meant for something else when it comes this early. The
+            // time is set, so a slow machine can't end the guard.
+            let asked = |p: &mut Pages, since: Instant| {
+                p.rt.update(move |s, _| match &mut s.ws.dialog {
+                    Some(Dialog::Prompt(prompt)) if prompt.input.is_none() => prompt.since = since,
+                    _ => panic!("trusted at once"),
+                });
+            };
+            let guard = crate::mcp::live::APPROVAL_GUARD;
+            asked(&mut p, Instant::now() + 1000 * guard);
+            press(&mut p.rt, Key::Enter, Mods::NONE);
+            p.rt.click(dialogs::CONFIRM);
+            asked(&mut p, Instant::now() - guard);
             p.rt.click(dialogs::CONFIRM);
         } else {
             p.rt.click(dialogs::CANCEL);
@@ -374,4 +387,28 @@ fn a_dialog_replaces_the_one_before_it_at_once() {
         p.rt.frame(1.);
         p.rt.frame(1.);
     }
+}
+
+/// The conflict of an edit comes up on its own, while the user may be typing.
+#[test]
+fn return_leaves_an_edited_file_that_changed_on_the_server() {
+    let Some(mut p) = Pages::new(false) else {
+        return;
+    };
+    p.rt.update(|s, tx| {
+        let target = edit::Target::new(&s.ws.servers[0], "/srv/notes.txt".into());
+        let stamp = edit::Stamp {
+            size: 1,
+            mtime: std::time::SystemTime::UNIX_EPOCH,
+        };
+        let conflict = EditDialog::Conflict(target, Some(stamp));
+        s.ws.open_dialog(Dialog::Edit(conflict), tx);
+    });
+    frames(&mut p.rt, 2);
+    assert_eq!(
+        p.rt.focused_key().as_deref(),
+        Some(crate::files::edits::CANCEL)
+    );
+    press(&mut p.rt, Key::Enter, Mods::NONE);
+    assert!(p.rt.state.ws.dialog.is_none());
 }

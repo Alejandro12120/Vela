@@ -153,10 +153,10 @@ pub fn view(ws: &Workspace, t: &Theme) -> Option<El> {
                     let (kind_name, label, secure) = match kind {
                         askpass::Kind::Password => ("Server Password", "Password", true),
                         askpass::Kind::Passphrase => ("Key Passphrase", "Passphrase", true),
-                        _ => (
+                        kind => (
                             "Authentication Request",
                             prompt.request.prompt.as_str(),
-                            false,
+                            *kind == askpass::Kind::Secret,
                         ),
                     };
                     // The destination appears in the title only.

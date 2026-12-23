@@ -27,6 +27,20 @@ pub fn reorder_spring() -> Spring {
     Spring::from_stiffness_damping(520., 26., 1.)
 }
 
+/// How long a view takes to reach its place on [`spring`]: 98 % of the way.
+pub const MOVE: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// The way out of what a moving edge covers, for the parent's `child_exit`: it
+/// stays whole until the edge, on the same [`spring`], has passed over it.
+pub fn covered(still: bool) -> Transition {
+    if still {
+        return Transition::none();
+    }
+    Transition::opacity()
+        .fade_last(0.02)
+        .springs(SpringPair::new(spring(), spring()))
+}
+
 /// The element and its contents without any transition of their own.
 fn whole(el: El) -> El {
     el.mount_whole().transition(Transition::none())

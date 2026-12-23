@@ -4,7 +4,10 @@ use std::path::{Path, PathBuf};
 
 use rune::{Key, Tx, col};
 
-use super::{pane::Pane, tree::Row};
+use super::{
+    pane::Pane,
+    tree::{Navigation, Row},
+};
 use crate::{
     App,
     components::{
@@ -27,6 +30,8 @@ pub enum Action {
     Permissions,
     Delete,
     Copy,
+    Forward,
+    ToggleHidden,
     Refresh,
 }
 
@@ -115,6 +120,19 @@ pub enum TerminalHere {
     Shown,
 }
 
+/// What the menu needs to know of the pane beside its selection.
+struct Around<'a> {
+    copy_icon: IconName,
+    /// Where a copy goes, by name. None while nothing can be copied there.
+    destination: Option<&'a str>,
+    /// There is no other pane: the server isn't connected.
+    alone: bool,
+    hidden_shown: bool,
+    /// Whether there is somewhere to go forward to, in a pane too narrow for
+    /// that button.
+    forward: Option<bool>,
+}
+
 /// The menu's groups, split by a line: what the folder takes, what is done to
 /// the selection, running, the listing, and Delete alone at the end.
 fn groups(
@@ -123,7 +141,7 @@ fn groups(
     run: RunState,
     terminal: TerminalHere,
     permissions: PermissionsItem,
-    copy_icon: IconName,
+    around: Around,
     external: Option<&crate::external_terminal::Installed>,
 ) -> Vec<Vec<Item>> {
     let create = vec![
@@ -158,13 +176,18 @@ fn groups(
             on_row && permissions == PermissionsItem::Enabled,
         ));
     }
-    selection.push(Item::new(
-        Action::Copy,
-        copy_icon,
-        "Copy to Other Pane",
-        "F5",
-        on_row && selected > 0,
-    ));
+    if !around.alone {
+        selection.push(Item::new(
+            Action::Copy,
+            around.copy_icon,
+            around.destination.map_or_else(
+                || "Copy to Other Pane".to_owned(),
+                |name| format!("Copy to {name}"),
+            ),
+            "F5",
+            on_row && selected > 0 && around.destination.is_some(),
+        ));
+    }
     let mut start = Vec::new();
     if run != RunState::Hidden {
         start.push(Item::new(
@@ -193,13 +216,34 @@ fn groups(
             true,
         ));
     }
-    let listing = vec![Item::new(
+    let mut listing = Vec::from_iter(around.forward.map(|enabled| {
+        Item::new(
+            Action::Forward,
+            IconName::Forward,
+            "Forward",
+            shortcut("⌘]", "Ctrl+]"),
+            enabled,
+        )
+    }));
+    let (icon, label) = if around.hidden_shown {
+        (IconName::EyeOff, "Hide Hidden Files")
+    } else {
+        (IconName::Eye, "Show Hidden Files")
+    };
+    listing.push(Item::new(
+        Action::ToggleHidden,
+        icon,
+        label,
+        shortcut("⌘⇧.", "Ctrl+⇧."),
+        true,
+    ));
+    listing.push(Item::new(
         Action::Refresh,
         IconName::Refresh,
         "Refresh",
         shortcut("⌘R", "Ctrl+R"),
         true,
-    )];
+    ));
     let delete = vec![
         Item::new(
             Action::Delete,
@@ -224,6 +268,7 @@ pub fn item_key(pane: &str, index: usize) -> String {
 pub fn view(
     pane: &Pane,
     menu: &Menu,
+    destination: Option<&str>,
     external: Option<&crate::external_terminal::Installed>,
     t: &Theme,
 ) -> rune::El {
@@ -233,7 +278,14 @@ pub fn view(
         pane.run_state(),
         pane.terminal_here(),
         pane.permissions_item(),
-        pane.copy_icon(),
+        Around {
+            copy_icon: pane.copy_icon(),
+            destination,
+            alone: pane.alone,
+            hidden_shown: pane.tree.show_hidden,
+            forward: (pane.width < super::view::WIDE)
+                .then(|| pane.target(Navigation::Forward).is_some()),
+        },
         external,
     );
     let id = pane.id;
@@ -339,7 +391,13 @@ mod tests {
             run,
             terminal,
             permissions,
-            IconName::Copy,
+            Around {
+                copy_icon: IconName::Copy,
+                destination: Some("web-2"),
+                alone: false,
+                hidden_shown: false,
+                forward: None,
+            },
             None,
         )
         .into_iter()
@@ -352,14 +410,14 @@ mod tests {
         use PermissionsItem as P;
         use TerminalHere as T;
         let create = &["New Folder", "New Text File"][..];
-        let refresh = &["Refresh"][..];
+        let refresh = &["Show Hidden Files", "Refresh"][..];
         let delete = &["Delete…"][..];
         let external = crate::external_terminal::action_label("Run", None);
         assert_eq!(
             shown(true, 1, RunState::Remote, T::Shown, P::Enabled),
             [
                 create,
-                &["Rename", "Permissions…", "Copy to Other Pane"],
+                &["Rename", "Permissions…", "Copy to web-2"],
                 &["Run", &external, "Open Terminal Here"],
                 refresh,
                 delete,
@@ -370,7 +428,7 @@ mod tests {
             shown(true, 3, RunState::Hidden, T::Shown, P::Disabled),
             [
                 create,
-                &["[Rename]", "[Permissions…]", "Copy to Other Pane"],
+                &["[Rename]", "[Permissions…]", "Copy to web-2"],
                 &["Open Terminal Here"],
                 refresh,
                 delete,
@@ -381,7 +439,7 @@ mod tests {
             shown(true, 1, RunState::Disabled, T::Hidden, P::Hidden),
             [
                 create,
-                &["Rename", "Copy to Other Pane"],
+                &["Rename", "Copy to web-2"],
                 &["[Run]"],
                 refresh,
                 delete,
@@ -391,7 +449,7 @@ mod tests {
             shown(false, 1, RunState::Hidden, T::Hidden, P::Hidden),
             [
                 create,
-                &["[Rename]", "[Copy to Other Pane]"],
+                &["[Rename]", "[Copy to web-2]"],
                 refresh,
                 &["[Delete…]"],
             ]
@@ -421,6 +479,7 @@ mod tests {
         Row {
             depth: 1,
             expanded: false,
+            context: false,
             state,
         }
     }

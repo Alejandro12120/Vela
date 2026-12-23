@@ -50,8 +50,13 @@ pub const MODE_ENV: &str = "VELA_ASKPASS_MODE";
 #[derive(Debug, PartialEq, Eq)]
 pub enum Kind {
     Password,
-    HostKeyConfirm { fingerprint: String },
+    HostKeyConfirm {
+        fingerprint: String,
+    },
     Passphrase,
+    /// A password or passphrase that may be for a jump host or for any key of
+    /// the user's SSH configuration: only the prompt says which.
+    Secret,
     Other,
 }
 
@@ -95,12 +100,14 @@ pub(crate) enum AuthContext {
     Password,
     Agent,
     PrivateKey(PathBuf),
+    SshConfig,
 }
 
 impl From<&Auth> for AuthContext {
     fn from(auth: &Auth) -> Self {
         match auth {
             Auth::Password => Self::Password,
+            Auth::SshConfig { .. } => Self::SshConfig,
             Auth::Agent { identity_pub, .. } => {
                 crate::ssh::private_identity(identity_pub).map_or(Self::Agent, Self::PrivateKey)
             }
@@ -147,6 +154,15 @@ impl PromptContext {
                     .ends_with("password:") =>
             {
                 Kind::Password
+            }
+            AuthContext::SshConfig
+                if prompt.starts_with("Enter passphrase for ")
+                    || prompt
+                        .trim_end()
+                        .to_ascii_lowercase()
+                        .ends_with("password:") =>
+            {
+                Kind::Secret
             }
             _ => Kind::Other,
         }
@@ -703,7 +719,7 @@ fn classify_copy(kind: &Kind) -> Kind {
     match kind {
         Kind::Password => Kind::Password,
         Kind::Passphrase => Kind::Passphrase,
-        Kind::HostKeyConfirm { .. } | Kind::Other => Kind::Other,
+        Kind::HostKeyConfirm { .. } | Kind::Secret | Kind::Other => Kind::Other,
     }
 }
 
@@ -828,6 +844,10 @@ mod tests {
         let password = PromptContext::new(AuthContext::Password);
         assert_eq!(password.classify("user@host's password: "), Kind::Password);
         assert_eq!(password.classify("Verification code: "), Kind::Other);
+        let config = PromptContext::new(AuthContext::SshConfig);
+        assert_eq!(config.classify(prompt), Kind::Secret);
+        assert_eq!(config.classify("ana@jump's password: "), Kind::Secret);
+        assert_eq!(config.classify("Verification code: "), Kind::Other);
     }
 
     #[test]

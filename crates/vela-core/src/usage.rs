@@ -7,8 +7,8 @@
 //!
 //! CPU is a percentage of one logical core, so 100 % means one fully used core
 //! and several busy threads can exceed 100 %, as in `top` and Activity
-//! Monitor. Memory is [`MEMORY_KIND`]: resident memory on Linux, the memory
-//! footprint on macOS and the working set on Windows.
+//! Monitor. Memory is resident memory on Linux, the memory footprint on macOS
+//! and the working set on Windows.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -29,16 +29,6 @@ mod platform;
 #[path = "usage/unsupported.rs"]
 mod platform;
 
-/// What the memory figures measure on this platform.
-#[cfg(target_os = "linux")]
-pub const MEMORY_KIND: &str = "resident memory (RSS)";
-#[cfg(target_os = "macos")]
-pub const MEMORY_KIND: &str = "memory footprint, as in Activity Monitor";
-#[cfg(windows)]
-pub const MEMORY_KIND: &str = "working set";
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-pub const MEMORY_KIND: &str = "resident memory";
-
 /// Processes below one `ssh` child that a sample follows at most. It only
 /// guards against a malformed process table.
 const MAX_DESCENDANTS: usize = 256;
@@ -49,7 +39,7 @@ pub(crate) struct Raw {
     pub(crate) name: String,
     /// User plus system CPU time, in nanoseconds.
     pub(crate) cpu_ns: u64,
-    /// Bytes of [`MEMORY_KIND`].
+    /// Bytes of memory, as the platform measures it (see the module).
     pub(crate) memory: u64,
     /// Start time in the platform's own monotonic units. It tells a reused PID
     /// apart and rules out children that are older than their parent.
@@ -69,7 +59,7 @@ pub(crate) trait Probe {
 pub struct Usage {
     /// Percentage of one logical core over the last interval.
     pub cpu: f32,
-    /// Bytes of [`MEMORY_KIND`].
+    /// Bytes of memory, as the platform measures it (see the module).
     pub memory: u64,
 }
 

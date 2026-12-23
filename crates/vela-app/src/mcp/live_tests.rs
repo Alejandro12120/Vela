@@ -252,10 +252,54 @@ fn escape_closes_the_reason_and_gives_the_focus_back() {
     rt.click(ADD_REASON);
     frames(&mut rt, 2);
     focus(&mut rt, &sidebar::select_key("srv"));
-    rt.state.ws.edits_popover = false;
     press(&mut rt, Key::Escape);
     assert!(!rt.state.ws.mcp_live.denial_open());
     waiting(&mut reply);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_server_that_connects_leaves_the_keys_to_the_reason() {
+    use crate::{
+        test_support::SftpServer,
+        workspace::{Connection, Event},
+    };
+    use vela_core::ConnectCancel;
+
+    let Some(sftp) = SftpServer::start() else {
+        return;
+    };
+    let dir = private_dir();
+    let (mut rt, broker) = open(dir.path());
+    let cancel = ConnectCancel::new();
+    let connecting = Connection::Connecting {
+        attempt: 7,
+        cancel: cancel.clone(),
+        since: Instant::now(),
+    };
+    rt.update(move |s, _| {
+        s.ws.select("srv");
+        s.ws.connections.insert("srv".into(), connecting);
+    });
+    let (_, _reply) = request(&broker, "/tmp/deny");
+    show(&mut rt);
+    rt.click(ADD_REASON);
+    frames(&mut rt, 2);
+    let connected = Event::Connected {
+        id: "srv".into(),
+        attempt: 7,
+        cancel,
+        destination: String::new(),
+        socket: None,
+        result: Ok((sftp.session.clone(), dir.path().to_owned())),
+    };
+    rt.update(move |s, tx| s.ws.apply(connected, tx));
+    frames(&mut rt, 2);
+    assert!(matches!(
+        rt.state.ws.connections["srv"],
+        Connection::Connected { .. }
+    ));
+    assert_eq!(rt.focused_key().as_deref(), Some(REASON));
 }
 
 #[test]

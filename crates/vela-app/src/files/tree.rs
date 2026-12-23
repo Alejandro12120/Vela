@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-use super::SharedString;
+use super::{SharedString, filter::Filter};
 use vela_core::{
     Entry,
     path::join_remote,
@@ -33,6 +33,25 @@ pub struct ChildNode {
     pub mtime_parts: Option<Modified>,
 }
 
+impl ChildNode {
+    /// Whether the name holds `needle`, which is in lower case.
+    pub fn matches(&self, needle: &str) -> bool {
+        match &self.lowercase {
+            Some(name) => name.contains(needle),
+            // The name is ASCII without upper case.
+            None => self
+                .entry
+                .name
+                .to_str()
+                .is_some_and(|name| name.contains(needle)),
+        }
+    }
+
+    fn hidden(&self) -> bool {
+        self.entry.name.as_encoded_bytes().starts_with(b".")
+    }
+}
+
 enum Children {
     NotLoaded,
     Loading,
@@ -51,6 +70,10 @@ pub type Listing = (Arc<Path>, Result<Vec<Child>, String>);
 pub struct Row {
     pub depth: usize,
     pub expanded: bool,
+    /// A folder the filter keeps only because of what it holds. Select All,
+    /// ranges and the selection box pass over it: taking it would take all its
+    /// contents, the hidden ones too.
+    pub context: bool,
     pub state: RowState,
 }
 
@@ -67,6 +90,11 @@ impl Row {
             RowState::Entry(child) => Some(&child.entry),
             _ => None,
         }
+    }
+
+    /// Whether a selection of several rows takes this one.
+    fn selectable(&self) -> bool {
+        self.entry().is_some() && !self.context
     }
 }
 
@@ -91,6 +119,9 @@ pub struct Tree {
     anchor: Option<Arc<Path>>,
     directories: HashMap<Arc<Path>, Children>,
     pub count: usize,
+    filter: Option<Filter>,
+    /// Rows whose name holds the filter's text.
+    matches: usize,
 }
 
 impl Tree {
@@ -109,7 +140,93 @@ impl Tree {
             anchor: None,
             directories: HashMap::new(),
             count: 0,
+            filter: None,
+            matches: 0,
         }
+    }
+
+    /// What the rows are filtered by, as it was typed.
+    pub fn filter(&self) -> Option<&Filter> {
+        self.filter.as_ref()
+    }
+
+    pub fn matches(&self) -> usize {
+        self.matches
+    }
+
+    /// Shows only the names that hold `text`, inside every listed folder, with
+    /// the folders they are in. What it hides is no longer selected, nor are
+    /// those folders. When that leaves nothing selected, the first match is.
+    pub fn set_filter(&mut self, text: &str) {
+        self.filter = Filter::new(text);
+        self.rebuild();
+        for row in self.rows.iter().filter(|row| row.context) {
+            self.selected.remove(row.path());
+        }
+        self.selected_paths.take();
+        if self.filter.is_some()
+            && self.selected.is_empty()
+            && let Some(index) = self.rows.iter().position(Row::selectable)
+        {
+            self.select(index, Selection::Single);
+        }
+    }
+
+    /// Everything in the folders listed so far, in the order of the rows and
+    /// whether or not their folders are open. Hidden files only when shown.
+    pub fn loaded_entries(&self) -> impl Iterator<Item = &Child> {
+        let mut open = Vec::from_iter(self.children(&self.root).map(<[Child]>::iter));
+        std::iter::from_fn(move || {
+            loop {
+                let Some(child) = open.last_mut()?.next() else {
+                    open.pop();
+                    continue;
+                };
+                if !self.shows(child) {
+                    continue;
+                }
+                if child.entry.is_directory() {
+                    open.extend(self.children(&child.path).map(<[Child]>::iter));
+                }
+                return Some(child);
+            }
+        })
+    }
+
+    fn children(&self, path: &Path) -> Option<&[Child]> {
+        match self.directories.get(path) {
+            Some(Children::Loaded(children)) => Some(children),
+            _ => None,
+        }
+    }
+
+    fn shows(&self, child: &ChildNode) -> bool {
+        self.show_hidden || !child.hidden()
+    }
+
+    /// Opens the folders `path` is in and selects it. False when it is not
+    /// among [`Self::loaded_entries`], and then nothing changes.
+    pub fn reveal(&mut self, path: &Path) -> bool {
+        let Some(child) = self
+            .loaded_entries()
+            .find(|child| child.path.as_ref() == path)
+        else {
+            return false;
+        };
+        let path = child.path.clone();
+        self.filter = None;
+        self.expanded.extend(
+            path.ancestors()
+                .skip(1)
+                .take_while(|folder| *folder != self.root)
+                .map(Arc::from),
+        );
+        self.rebuild();
+        let index = self.rows.iter().position(|row| *row.path() == path);
+        if let Some(index) = index {
+            self.select(index, Selection::Single);
+        }
+        index.is_some()
     }
 
     /// The root folder's contents are known.
@@ -234,13 +351,25 @@ impl Tree {
     // Claim reachable loads together, so restoring many expanded folders needs
     // one flatten pass and never starts a second request for the same path.
     pub fn claim_loads(&mut self) -> Vec<Arc<Path>> {
-        let pending: Vec<_> = self
-            .rows
-            .iter()
-            .filter(|row| row.expanded && matches!(row.state, RowState::Entry(_)))
-            .filter(|row| !self.directories.contains_key(row.path()))
-            .map(|row| row.path().clone())
-            .collect();
+        // From the listings and not from the rows, so that a filter neither
+        // delays a load nor starts one when it goes.
+        let mut pending = Vec::new();
+        let mut open = vec![self.root.as_path()];
+        while let Some(path) = open.pop() {
+            for child in self
+                .children(path)
+                .unwrap_or_default()
+                .iter()
+                .take_while(|child| child.entry.is_directory())
+                .filter(|child| self.shows(child) && self.expanded.contains(&child.path))
+            {
+                if self.directories.contains_key(&child.path) {
+                    open.push(&child.path);
+                } else {
+                    pending.push(child.path.clone());
+                }
+            }
+        }
         for path in &pending {
             self.directories.insert(path.clone(), Children::Loading);
         }
@@ -251,6 +380,9 @@ impl Tree {
     }
 
     pub fn set_expanded(&mut self, path: Arc<Path>, expanded: bool) {
+        if let Some(filter) = &mut self.filter {
+            filter.folders.insert(path.clone(), expanded);
+        }
         if expanded {
             self.expanded.insert(path.clone());
             if matches!(self.directories.get(&path), Some(Children::Error(_))) {
@@ -308,7 +440,7 @@ impl Tree {
                     .unwrap_or(index);
                 self.selected = self.rows[start.min(index)..=start.max(index)]
                     .iter()
-                    .filter(|row| row.entry().is_some())
+                    .filter(|row| row.selectable())
                     .map(|row| row.path().clone())
                     .collect();
                 self.anchor = Some(anchor);
@@ -330,7 +462,7 @@ impl Tree {
         let range = edges.map(|(a, b)| a.min(b)..=a.max(b));
         let mut changed = false;
         for (index, row) in self.rows.iter().enumerate() {
-            if row.entry().is_none() {
+            if !row.selectable() {
                 continue;
             }
             let hit = range.as_ref().is_some_and(|range| range.contains(&index));
@@ -347,8 +479,7 @@ impl Tree {
         }
         if let Some((a, b)) = edges {
             let indices = a.min(b)..=a.max(b).min(self.rows.len().saturating_sub(1));
-            let mut entries =
-                indices.filter(|&i| self.rows.get(i).is_some_and(|r| r.entry().is_some()));
+            let mut entries = indices.filter(|&i| self.rows.get(i).is_some_and(Row::selectable));
             let first = entries.next();
             let last = entries.next_back().or(first);
             let (start, end) = if a <= b { (first, last) } else { (last, first) };
@@ -389,11 +520,11 @@ impl Tree {
         self.selected = self
             .rows
             .iter()
-            .filter(|row| row.entry().is_some())
+            .filter(|row| row.selectable())
             .map(|row| row.path().clone())
             .collect();
         if self.cursor.is_none() {
-            self.cursor_index = self.rows.iter().position(|row| row.entry().is_some());
+            self.cursor_index = self.rows.iter().position(Row::selectable);
             self.cursor = self
                 .cursor_index
                 .map(|index| self.rows[index].path().clone());
@@ -404,6 +535,16 @@ impl Tree {
 
     pub fn replace_selection(&mut self, selected: PathSet) {
         self.selected = selected;
+        if self.filter.is_some() {
+            // Not what the filter hides.
+            self.selected = self
+                .rows
+                .iter()
+                .map(Row::path)
+                .filter(|path| self.selected.contains(*path))
+                .cloned()
+                .collect();
+        }
         self.selected_paths.take();
     }
 
@@ -432,16 +573,17 @@ impl Tree {
     fn rebuild(&mut self) {
         self.version = self.version.wrapping_add(1);
         self.rows.clear();
-        self.count = 0;
-        flatten(
-            &self.directories,
-            &self.expanded,
-            self.show_hidden,
-            &self.root,
-            0,
-            &mut self.rows,
-            &mut self.count,
-        );
+        let mut flatten = Flatten {
+            directories: &self.directories,
+            expanded: &self.expanded,
+            show_hidden: self.show_hidden,
+            filter: self.filter.as_ref(),
+            rows: &mut self.rows,
+            count: 0,
+            matches: 0,
+        };
+        flatten.folder(&self.root, 0, false);
+        (self.count, self.matches) = (flatten.count, flatten.matches);
         self.cursor_index = None;
         if self.selected.is_empty() && self.cursor.is_none() && self.anchor.is_none() {
             return;
@@ -474,51 +616,93 @@ impl Tree {
     }
 }
 
-fn flatten(
-    directories: &HashMap<Arc<Path>, Children>,
-    expanded: &PathSet,
+struct Flatten<'a> {
+    directories: &'a HashMap<Arc<Path>, Children>,
+    expanded: &'a PathSet,
     show_hidden: bool,
-    path: &Path,
-    depth: usize,
-    rows: &mut Vec<Row>,
-    count: &mut usize,
-) {
-    let state = match directories.get(path).unwrap_or(&Children::NotLoaded) {
-        Children::Loaded(children) => {
-            for child in children {
-                if !show_hidden && child.entry.name.as_encoded_bytes().starts_with(b".") {
-                    continue;
+    filter: Option<&'a Filter>,
+    rows: &'a mut Vec<Row>,
+    count: usize,
+    matches: usize,
+}
+
+impl Flatten<'_> {
+    /// Adds the rows of a folder's contents. `whole` leaves the filter out: it
+    /// is in a folder opened by hand while filtering.
+    fn folder(&mut self, path: &Path, depth: usize, whole: bool) {
+        let filter = self.filter.filter(|_| !whole);
+        let state = match self.directories.get(path).unwrap_or(&Children::NotLoaded) {
+            Children::Loaded(children) => {
+                for child in children {
+                    if !self.show_hidden && child.hidden() {
+                        continue;
+                    }
+                    match filter {
+                        Some(filter) => self.filtered(child, filter, depth),
+                        None => {
+                            let open =
+                                child.entry.is_directory() && self.expanded.contains(&child.path);
+                            self.push(child, depth, open);
+                            if open {
+                                self.folder(&child.path, depth + 1, whole);
+                            }
+                        }
+                    }
                 }
-                let open = child.entry.is_directory() && expanded.contains(&child.path);
-                rows.push(Row {
-                    depth,
-                    expanded: open,
-                    state: RowState::Entry(child.clone()),
-                });
-                *count += 1;
-                if open {
-                    flatten(
-                        directories,
-                        expanded,
-                        show_hidden,
-                        &child.path,
-                        depth + 1,
-                        rows,
-                        count,
-                    );
-                }
+                return;
             }
+            Children::NotLoaded => return,
+            // Only the whole pane's own state matters while filtering.
+            _ if filter.is_some() && depth > 0 => return,
+            Children::Loading => RowState::Loading(path.into()),
+            Children::Error(error) => RowState::Error(path.into(), error.clone()),
+        };
+        self.rows.push(Row {
+            depth,
+            expanded: false,
+            context: false,
+            state,
+        });
+    }
+
+    fn push(&mut self, child: &Child, depth: usize, expanded: bool) {
+        self.rows.push(Row {
+            depth,
+            expanded,
+            context: false,
+            state: RowState::Entry(child.clone()),
+        });
+        self.count += 1;
+    }
+
+    /// Adds `child` when its name matches, when something inside it does or
+    /// when it was opened or closed by hand since the text changed.
+    fn filtered(&mut self, child: &Child, filter: &Filter, depth: usize) {
+        let hit = child.matches(filter.needle());
+        let folder = child.entry.is_directory();
+        if !hit && !folder {
             return;
         }
-        Children::NotLoaded => return,
-        Children::Loading => RowState::Loading(path.into()),
-        Children::Error(error) => RowState::Error(path.into(), error.clone()),
-    };
-    rows.push(Row {
-        depth,
-        expanded: false,
-        state,
-    });
+        let index = self.rows.len();
+        self.push(child, depth, false);
+        self.matches += usize::from(hit);
+        let mut keep = hit;
+        if folder {
+            let choice = filter.folders.get(&child.path).copied();
+            if choice != Some(false) {
+                self.folder(&child.path, depth + 1, choice == Some(true));
+            }
+            let open = choice == Some(true) || self.rows.len() > index + 1;
+            keep |= open || choice.is_some();
+            self.rows[index].expanded = open;
+        }
+        if keep {
+            self.rows[index].context = !hit;
+        } else {
+            self.rows.pop();
+            self.count -= 1;
+        }
+    }
 }
 
 // Prepare the entries off the UI thread. Keep filesystem names intact in paths.
@@ -1188,6 +1372,134 @@ mod tests {
         history.commit(a.into(), Navigation::Up);
         assert_eq!(history.target(Path::new("/"), Navigation::Forward), None);
         assert_eq!(history.target(Path::new("/"), Navigation::Up), None);
+    }
+
+    /// `config/` listed and closed, `src/` listed and open, `var/` never listed.
+    fn project() -> Tree {
+        let mut tree = tree(vec![
+            entry("config", Directory),
+            entry("src", Directory),
+            entry("var", Directory),
+            entry("Engine.md", File),
+            entry("notes.txt", File),
+            entry(".nginx-old", File),
+        ]);
+        for (dir, contents) in [
+            listing(
+                "config",
+                vec![
+                    entry("sites", Directory),
+                    entry("nginx.conf", File),
+                    entry("tls.toml", File),
+                ],
+            ),
+            listing("config/sites", vec![entry("shop", File)]),
+            listing("src", vec![entry("main.rs", File), entry("ring.rs", File)]),
+        ] {
+            tree.finish(dir, contents);
+        }
+        tree.set_expanded(path("src"), true);
+        tree
+    }
+
+    #[test]
+    fn a_filter_shows_matches_in_listed_folders_and_what_they_are_in() {
+        let mut tree = project();
+        let before = names(&tree).len();
+        tree.set_filter("NG");
+        assert_eq!(
+            names(&tree),
+            [
+                ("config", 0),
+                ("nginx.conf", 1),
+                ("src", 0),
+                ("ring.rs", 1),
+                ("Engine.md", 0)
+            ]
+        );
+        assert_eq!(tree.matches(), 3);
+        assert_eq!(tree.selected, PathSet::from([path("config/nginx.conf")]));
+        assert!(tree.claim_loads().is_empty());
+        tree.toggle_hidden();
+        assert_eq!(tree.matches(), 4);
+        tree.toggle_hidden();
+        // A folder opened by hand shows all it holds, until the text changes.
+        tree.set_expanded(path("config"), false);
+        assert!(!names(&tree).contains(&("nginx.conf", 1)));
+        assert_eq!(names(&tree)[0], ("config", 0));
+        tree.set_expanded(path("config"), true);
+        assert!(names(&tree).contains(&("tls.toml", 1)));
+        tree.set_filter("ngi");
+        assert_eq!(
+            names(&tree),
+            [("config", 0), ("nginx.conf", 1), ("Engine.md", 0)]
+        );
+        tree.set_filter("nothing here");
+        assert!(tree.rows.is_empty() && tree.selected.is_empty());
+        tree.set_filter("");
+        // Closing it by hand and opening it again left it open.
+        assert_eq!(names(&tree).len(), before + 3);
+    }
+
+    #[test]
+    fn what_a_filter_hides_is_no_longer_selected() {
+        let mut tree = project();
+        tree.select_all();
+        tree.set_filter("rs");
+        assert_eq!(
+            *tree.selected_paths(),
+            ["src/main.rs", "src/ring.rs"].map(|name| path(name).to_path_buf())
+        );
+        tree.set_filter("");
+        assert_eq!(tree.selected.len(), 2, "what was hidden stays out");
+        // Folders kept for what they hold are not taken with a range, a box or
+        // Select All, since they would take everything in them.
+        tree.set_filter("ng");
+        let matches = PathSet::from(["config/nginx.conf", "src/ring.rs", "Engine.md"].map(path));
+        tree.select_all();
+        assert_eq!(tree.selected, matches);
+        tree.select(1, Selection::Single);
+        tree.select(4, Selection::Range);
+        assert_eq!(tree.selected, matches);
+        tree.select_rows(Some((0, 4)), &PathSet::new(), Selection::Single);
+        assert_eq!(tree.selected, matches);
+        tree.replace_selection(PathSet::from(["notes.txt", "Engine.md"].map(path)));
+        assert_eq!(tree.selected, PathSet::from([path("Engine.md")]));
+        // One of them can still be chosen.
+        tree.select(0, Selection::Single);
+        assert_eq!(tree.selected, PathSet::from([path("config")]));
+    }
+
+    #[test]
+    fn loaded_entries_can_be_revealed() {
+        let mut tree = project();
+        let found: Vec<_> = tree
+            .loaded_entries()
+            .map(|child| &*child.display_name)
+            .collect();
+        assert_eq!(
+            found,
+            [
+                "config",
+                "sites",
+                "shop",
+                "nginx.conf",
+                "tls.toml",
+                "src",
+                "main.rs",
+                "ring.rs",
+                "var",
+                "Engine.md",
+                "notes.txt"
+            ]
+        );
+        tree.set_filter("main");
+        assert!(!tree.reveal(&path("var/log")));
+        assert!(tree.filter().is_some());
+        assert!(tree.reveal(&path("config/sites/shop")));
+        assert!(tree.filter().is_none());
+        assert_eq!(tree.selected, PathSet::from([path("config/sites/shop")]));
+        assert_eq!(tree.cursor_index(), Some(2));
     }
 
     #[test]

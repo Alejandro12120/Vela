@@ -114,6 +114,19 @@ the GPUI app is `15fb4c4`. The go/no-go spike is on `spike/rune-ui`.
       modal does this). A file being renamed stays open while the menu is up,
       and an action that leaves it commits the name, like any other click.
     - `VELA_DEV_ROW_MENU` still selects the server.
+  - **j. Workbench** (user decision 2026-12-23) redesigns the window and
+    replaces these rules where they differ:
+    - The connected header is one row at every width, and no longer has
+      Edits, "Open in …" or Disconnect (e, g). Edits are in Activity. The
+      other two are in the server's menu, which the header's ⋯ button and a
+      right click open alike. See [Server header](SERVERS.md#server-header).
+    - The name, the sidebar button and ⋯ are unfilled at rest, as toolbar
+      icons are (e). The open ⋯ is raised.
+    - The switch has Both between Files and Terminal (c).
+    - "New Terminal" in a server's menu selects the server, as "Connect"
+      does, because the terminal shows on its page (i).
+    - "MCP Access…" is in the menu while MCP is off too.
+    - Compact server rows have one line (a), and no pin button (h).
 
   Anything the spike added that GPUI does not have is out: no "This
   Computer" sidebar card, no "This Computer / Local shell · 142×64" header,
@@ -317,15 +330,20 @@ pin name.
   - `[keys]` lines come from a window key-capture hook that only logs: the
     Rune key and modifiers, GPUI's action name (or `none`) and the contexts
     GPUI would have (`Workspace`, plus `Terminal` when one has focus).
-  - On a Files/Terminal switch the old view goes at once and the new one fades
-    in over `motion::FAST`, or is whole at once with glass on. GPUI fades the
-    new view in over the old one, but on glass neither has a fill, so both
-    showed through each other, and a fade alone lets the bare backdrop flash.
-    The old view was also dropped only by a later rebuild that nothing asked
-    for: `wake_after` runs `poll`, and the view is rebuilt only if `poll`
-    returns true. Views no longer read a clock while building; Rune's
-    transitions end on their own. What a view holds has Rune's default fade
-    too, so an instant entrance also needs `El::mount_whole`.
+  - A change between Files, Both and Terminal is one edge moving: the top of
+    the dock. The files keep their place and are clipped above it, the
+    terminal goes with it, and what it covers stays whole until it has passed
+    (`motion::covered`), so no frame shows both views, not even on glass, nor
+    a gap. Everything runs on `motion::spring`, which `Workspace::move_dock`
+    sets for that commit (`Tx::motion`). Rune reports a layout's final size
+    once, not one per frame, so `TermPane::move_to` announces it to the
+    program right away: a larger grid is taken at once and a smaller one after
+    `motion::MOVE`, one resize per change. A resize moves rows between the grid
+    and its history, so the grid is drawn that much higher on a sheet that
+    moves with the pane, and the text does not jump.
+  - Views don't read a clock while building; Rune's transitions end on their
+    own. What a view holds has Rune's default fade too, so an instant entrance
+    also needs `El::mount_whole`.
   - A file row's drop highlight and its contents have keys. Rune matches
     children without one by position, so inserting the highlight ahead of the
     name made every column look new, and the old ones faded out where they no
@@ -883,8 +901,8 @@ texts, order, focus rules and guard are the same.
 - **Transfers.** The closed strip shows why a transfer failed. Errors carry the
   server's message instead of the library's debug text. Conflicts have Cancel
   Job on the left and the three answers on the right, in one row.
-- **Header.** In a narrow or crowded header the buttons give up their labels
-  before the server's name shrinks.
+- **Header.** In a narrow or crowded header the labels go before the server's
+  name shrinks, in the order that `SessionHeaderLayout` sets.
 - **Terminal tabs.** The active tab stays in view, the last one together with
   the + button, and tabs beyond an edge fade.
 - **Terminal colours.** The built-in themes no longer leave the terminal black:
@@ -1112,5 +1130,24 @@ Use a test server with files you can lose. In order of risk:
 13. **Update.** On a copy of an installed release, not on your own: with a
     prerelease published, update from the GPUI version, which replaces
     `Vela.app` or `vela.exe` and restarts. Only Linux has run this.
+14. **Workbench.** Its layout was only used on Linux:
+    - Without saved servers the window offers the hosts of `~/.ssh/config`
+      (`%USERPROFILE%\.ssh\config` on Windows). These steps set
+      `VELA_CONFIG_DIR`, so point `VELA_DEV_SSH_CONFIG` at a test file. Connect
+      and Add All work, and a host with a `ProxyJump` or its own key connects.
+    - Go to opens with ⌘K on macOS, also from the terminal. On Windows it is
+      Ctrl+K, and Ctrl+Shift+K in the terminal, where Ctrl+K reaches the shell.
+    - Files, Terminal and Both with ⌘1 to ⌘3 or Ctrl+1 to Ctrl+3, and F6
+      between the files and the terminal in Both. Drag the edge above the
+      terminal with `htop` open: it redraws once, and the keys stay in it.
+    - Type over a file list to filter it: accents by dead key, Option characters
+      on macOS and AltGr ones on Windows. Escape clears the filter.
+    - Drag servers in both row styles (Settings → Interface). On macOS the
+      search and its button are below the traffic lights, and dragging a server
+      does not move the window.
+    - ⋯ and a right click on a server open the same menu, which also works with
+      the arrows, Return and Escape.
+    - Lose the network during an upload. Activity keeps it as failed, on every
+      server's page, and Retry works after connecting again.
 
 Remove the `vela-check` directory and the target directory afterwards.

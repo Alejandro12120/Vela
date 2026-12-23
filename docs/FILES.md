@@ -6,9 +6,33 @@ Click Name, Size, Modified, Permissions or Owner to sort a pane. Clicking its ac
 
 Drag the left edge of a metadata header to resize its column: dragging left widens it, and dragging right narrows it. Double-click that handle to reset the column. Name fills the remaining space. Owner, Permissions, Modified and Size hide in that order as space runs out, preserving their saved widths. Name reserves 120 pixels of filename space plus its icon/indent area. Deeply nested names still truncate normally. During a column drag, visible columns stay fixed and growth stops when Name reaches its reserved space. A release without a width change does not save preferences.
 
-`settings.toml` stores these preferences under `[files]` (`split_ratio`, default `0.5`), `[files.left]` and `[files.right]`. Each pane has a `sort` table (`column`, default `"name"`; also `"size"`, `"modified"`, `"permissions"` and `"owner"`; `descending`, default `false`) and a `widths` table (`size = 65`, `modified = 122`, `permissions = 79`, `owner = 128`). Widths use logical pixels. Allowed ranges are 48–240, 80–300, 72–240 and 64–240 respectively; the saved split ratio is limited to 0.15–0.85. Non-finite values fall back to defaults. Existing settings without these tables or keys retain defaults.
+`settings.toml` stores these preferences under `[files]` (`split_ratio`, default `0.5`, and `dock_height`, the height of the terminal or Activity under the files), `[files.left]` and `[files.right]`. Each pane has a `sort` table (`column`, default `"name"`; also `"size"`, `"modified"`, `"permissions"` and `"owner"`; `descending`, default `false`) and a `widths` table (`size = 65`, `modified = 122`, `permissions = 79`, `owner = 128`). Widths use logical pixels. Allowed ranges are 48–240, 80–300, 72–240 and 64–240 respectively; the saved split ratio is limited to 0.15–0.85. Non-finite values fall back to defaults. Existing settings without these tables or keys retain defaults.
 
 Preferences belong to the left/right positions across server views. Changes save after a header click, handle double-click or pointer release. Sorting cached roots and subdirectories does not contact the server. Incoming listings use the current sort, including when a request completes after a header click. Sort comparisons use raw metadata and prepared name keys, with in-place unstable sorting and deterministic name ties.
+
+## Source, copy button and toolbar
+
+Each pane names its source beside its path, with its icon. Click the left one, or press Alt+L, to show this computer or another saved server there. The right pane is always the server selected in the sidebar: its menu lists the other servers with an open connection, and choosing one selects it. With no other open server it is only a label.
+
+### Without a connection
+
+A server that isn't connected keeps your files on the left. Its name and what can be done about it are on the right: **Connect**, the progress with **Cancel**, or the error with **Retry**. Connecting, disconnecting and losing the connection leave the left pane as it is: its folder, selection, scroll, filter and any name being typed. If the keyboard focus was in that pane it stays there, and Tab goes from its list to the button on the right.
+
+All the servers that aren't connected show the same left pane. It starts in the folder of the page you came from. The server on screen takes it when it connects, and from then on the server has a left pane of its own; one that connects in the background starts its own and leaves this one alone. Without a connection its source menu lists this computer and the open servers, and never connects to one. If the server it shows closes, it goes back to this computer.
+
+Opening, renaming, new folders, Trash, the clipboard and moving inside the pane work as usual. There is no copy to the other side: the **Copy to** button and item are not there and `F5` does nothing.
+
+While a pane has a selection, its footer offers **Copy to <name>** (`F5`), named after the other pane's source and with an arrow toward it. It runs the usual transfer queue and conflict dialog, and is not there while the other pane has no folder to copy into. The key applies to the active pane, so only its button shows it. The footer also counts the items, or the selection.
+
+A narrow pane leaves buttons out: Forward and Show Hidden Files under 420 pixels, and Refresh under 300. They stay in the context menu with their shortcuts, as New Folder does. The source keeps only its icon under 240 pixels.
+
+## Filter by typing
+
+Type over a file list to show only the names that contain the text, in any case. "Find:" shows the text under the list, the footer counts the matches and each match is highlighted. Backspace removes the last letter. Escape, the × button and opening another folder clear it. Escape clears the filter first and a cut after that. Letters that need an input method or a dead key work too. Space and Delete keep what they do in a list, so a space cannot start or join the text, and shortcuts with Ctrl, Cmd or Alt stay shortcuts.
+
+The filter covers what is already loaded and never asks the server for a listing. A match inside a folder that was opened before shows under its folders, which are dimmed when their own name does not match. Opening a folder by hand shows everything in it until the text changes. Hidden files count only while they are shown.
+
+Only what the filter shows can be selected. An item it hides leaves the selection, so Copy, Cut, Move, Delete and Permissions never reach something out of sight, and Select All, ranges and the selection box skip the dimmed folders. Clearing the filter keeps the selection made with it. With nothing selected, the first match is.
 
 ## Owner column
 
@@ -16,7 +40,7 @@ Remote panes show an Owner column as `owner:group`; local panes do not have it. 
 
 ## Selection
 
-Click a row to select it. Shift+click selects a range; Ctrl+click (Cmd+click on macOS) toggles an item. Shift+Up/Down extends the range and Ctrl/Cmd+A selects all entries.
+Click a row to select it. Shift+click selects a range; Ctrl+click (Cmd+click on macOS) toggles an item. Shift+Up/Down extends the range and Ctrl/Cmd+A selects all entries, or all matches while a filter is on.
 
 Drag in blank list space, including metadata and the space beside a name on unselected rows, to draw a selection box. Movement under 4 pixels remains a click. A click below the rows clears selection. The box selects intersecting rows, including rows reached by scrolling. Hold Shift to add to the selection at mouse-down, or Ctrl/Cmd to toggle against it. The list scrolls while the pointer stays near its top or bottom edge. Escape cancels the box and restores the original selection. Disclosure-arrow clicks only expand or collapse folders and never start a selection box. If the list misses a mouse release, the next pointer movement without the left button held ends the box.
 
@@ -57,4 +81,22 @@ Selected files always change. Recursion uses the same changed-bits rule, so clea
 
 Symbolic links are never changed or followed, since SFTP SETSTAT changes a link's target. Selected links and links found inside are skipped; the footer counts selected links, and a notice reports how many were skipped in total.
 
-Apply runs on the session's worker. During a long run the button counts the items examined, and Cancel (or Esc) stops between items. Failures, such as "Operation not permitted" on items owned by someone else, do not stop the run; they appear afterwards in the transfer strip's error banner with one `path · error` line per item (the first 20, then "…and N more"). A stopped run and skipped links are reported as a short notice. Affected listings refresh, so the Permissions column shows the new modes. Esc or a click on the backdrop closes the dialog without applying; Enter applies when Apply is available. The dialog has no keyboard shortcut.
+Apply runs on the session's worker. During a long run the button counts the items examined, and Cancel (or Esc) stops between items. Failures, such as "Operation not permitted" on items owned by someone else, do not stop the run; they appear afterwards in the banner below the panes with one `path · error` line per item (the first 20, then "…and N more"). A stopped run and skipped links are reported as a short notice. Affected listings refresh, so the Permissions column shows the new modes. Esc or a click on the backdrop closes the dialog without applying; Enter applies when Apply is available. The dialog has no keyboard shortcut.
+
+## Activity
+
+The strip at the bottom of a server's page, connected or not, shows what needs attention first: a transfer waiting for an answer, a failed one with its reason and **Retry**, a running one, then remote edits. It covers every server, so each entry names its route, such as `This computer → web-1`. **Activity** opens the whole list: transfers, remote edits and what the agents did. Its badge counts what needs you: transfers waiting or failed, edits in conflict or not uploaded, and pending agent approvals.
+
+Transfers stay in Activity after their server disconnects, until **Clear** or until Vela quits. Past 50 that finished without errors, the oldest go; failed ones stay.
+
+### Retry
+
+A failed or canceled transfer can be retried with its original source and destination:
+
+- Only what did not finish is sent again. If a single item of several failed, the others are left alone.
+- Existing destinations are asked about again. An earlier "apply to all" answer is not reused.
+- A file that the earlier attempt may have left half-written is asked about on its own and says so, even after applying Skip or Rename to all.
+- Partial files of the earlier attempt are removed before the retry writes.
+- It needs a live session with the same host, port and user. Without one the row says which server to connect, and offers no Retry. A copy between two servers needs both.
+
+Moves inside a server or between local folders are not transfers, so they have no Retry.

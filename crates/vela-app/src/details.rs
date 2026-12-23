@@ -1,7 +1,7 @@
-//! The content pane: the selected server before connecting (name, endpoint,
-//! connecting spinner, error banner and actions) and the connected header with
-//! the Files/Terminal switch, the key exchange indicator, Edits, the terminal
-//! buttons and Disconnect, then the terminal tabs and the session body.
+//! The content pane: the window without a server, and the server's header, one
+//! row with the server's name, its address, the key exchange, MCP access,
+//! Agents, the switch between Files, Both and Terminal and the ⋯ menu, then the
+//! files and the dock.
 
 use rune::{Color, Cx, El, Transition, Tx, col, el, row, text};
 use vela_core::{Error, config::Server};
@@ -9,121 +9,118 @@ use vela_core::{Error, config::Server};
 use crate::{
     App,
     components::{
-        button::{self, ButtonStyle, Variant, icon_button, icon_text_button},
+        button::{self, ButtonStyle, Variant, icon_text_button},
         motion,
-        session_switch::{SessionView, session_switch},
+        session_switch::{self, SessionView, session_switch},
     },
     dialogs::technical_text,
     icons::{IconName, icon, sized},
     security::{self, Security},
-    terminal::Terminals,
     theme::{Theme, type_},
     workspace::{Connection, Workspace},
 };
 
+/// The server's name in the header.
+pub const GO_TO: &str = "header/go-to";
 /// Icon, label gap, horizontal padding and borders of a header button.
 pub const HEADER_BUTTON_CHROME: f32 = 16. + 6. + 8. + 2.;
-const ICON_BUTTON_WIDTH: f32 = button::HEADER_HEIGHT;
-const EDITS_GROUP_ROOM: f32 = 4.;
-const COMPACT_BELOW: f32 = 708.;
-const MCP_LABEL_MAX: f32 = 160.;
+pub const HEADER_HEIGHT: f32 = 41.;
+const SIDEBAR_BUTTON: f32 = 24.;
+const CHEVRON: f32 = 12.;
+/// Between two parts of the header, and before the view switch.
+const HEADER_GAP: f32 = 4.;
+const SWITCH_GAP: f32 = 8.;
+/// The room the header makes for the server's name before anything is cut from
+/// it, and for its address before and after the other labels go.
+const NAME_ROOM: f32 = 120.;
+const ADDRESS_ROOM: f32 = 160.;
+const ADDRESS_MIN: f32 = 96.;
 
-/// Widths that decide whether the key exchange indicator keeps its label.
+/// The natural widths of what the connected header shows. The pairs are with
+/// the label and without it.
 #[derive(Clone, Copy)]
-pub struct SecurityWidths {
-    /// Sidebar toggle, view switch, name and destination at their natural width.
-    pub identity: f32,
-    /// The longest state label, so every server drops its label at the same
-    /// window width.
-    pub widest: f32,
-    /// This state's labelled width.
-    pub label: f32,
+pub struct HeaderWidths {
+    pub name: f32,
+    pub address: f32,
+    pub security: [f32; 2],
+    pub mcp: Option<[f32; 2]>,
+    pub agents: Option<[f32; 2]>,
+    pub switch: [f32; 2],
 }
 
+/// What the connected header has room for in its single row. The name is what
+/// says where a command runs, so it is the last to be cut.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SessionHeaderLayout {
-    pub compact: bool,
-    pub terminal_icon_only: bool,
-    pub disconnect_icon_only: bool,
-    /// How wide the MCP button's label may be.
-    pub mcp_label_max: f32,
-    /// The key exchange indicator drops its label before the name or
-    /// destination would truncate.
-    pub security_icon_only: bool,
-    /// Width of the indicator as laid out.
-    pub security_width: f32,
+    pub security_label: bool,
+    pub switch_labels: bool,
+    pub agents_label: bool,
+    pub mcp_label: bool,
+    /// How narrow the address may get; 0 leaves it out.
+    pub address: f32,
+    pub server_icon: bool,
+    /// The most the name can take.
+    pub name: f32,
 }
 
 impl SessionHeaderLayout {
-    /// `identity_width` is the room the identity asks for beside the actions.
-    /// They give up their labels for it, and with the Agents button they move to
-    /// a row of their own.
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        pane_width: f32,
-        identity_width: f32,
-        security: SecurityWidths,
-        agents: Option<f32>,
-        mcp_label: Option<f32>,
-        edits: f32,
-        terminal: (Option<f32>, bool),
-        disconnect: f32,
-    ) -> Self {
-        // Header padding.
-        let available = pane_width - 16.;
-        let mut actions = edits + disconnect;
-        if let Some(label) = mcp_label {
-            actions += 24. + HEADER_BUTTON_CHROME + label;
-        }
-        if let Some(agents) = agents {
-            actions += agents + 4.;
-        }
-        let (terminal, show_new_terminal) = terminal;
-        if let Some(terminal) = terminal {
-            actions += terminal + 4.;
-        }
-        if show_new_terminal {
-            actions += ICON_BUTTON_WIDTH + 4.;
-        }
-        let compact = pane_width < COMPACT_BELOW
-            || (agents.is_some() && available < identity_width + 4. + actions);
-        // On one row the actions leave the identity its room.
-        let room = if compact {
-            available
-        } else {
-            available - identity_width - 4.
+    /// What gives way, in order: the labels whose icon says the same, part of
+    /// the address, the MCP profile, the rest of the address, the server's icon.
+    const STEPS: [fn(&mut Self); 7] = [
+        |l| l.security_label = false,
+        |l| l.switch_labels = false,
+        |l| l.agents_label = false,
+        |l| l.address = l.address.min(ADDRESS_MIN),
+        |l| l.mcp_label = false,
+        |l| l.address = 0.,
+        |l| l.server_icon = false,
+    ];
+
+    pub fn new(pane_width: f32, widths: &HeaderWidths) -> Self {
+        let mut layout = Self {
+            security_label: true,
+            switch_labels: true,
+            agents_label: true,
+            mcp_label: true,
+            address: widths.address.min(ADDRESS_ROOM),
+            server_icon: true,
+            name: 0.,
         };
-        let terminal_icon_only = actions > room && terminal.is_some();
-        if terminal_icon_only {
-            actions -= terminal.unwrap_or_default() - ICON_BUTTON_WIDTH;
+        let room = |layout: &Self| pane_width - layout.around_the_name(widths);
+        for step in Self::STEPS {
+            if room(&layout) >= widths.name.min(NAME_ROOM) {
+                break;
+            }
+            step(&mut layout);
         }
-        let disconnect_icon_only = actions > room;
-        if disconnect_icon_only {
-            actions -= disconnect - ICON_BUTTON_WIDTH;
-        }
-        let mcp_label_max = if actions > room {
-            (mcp_label.unwrap_or_default() - (actions - room)).max(0.)
-        } else {
-            MCP_LABEL_MAX
+        layout.name = room(&layout).max(0.);
+        layout
+    }
+
+    /// The width of everything but the name's text.
+    fn around_the_name(&self, widths: &HeaderWidths) -> f32 {
+        let of = |[labelled, icon]: [f32; 2], label| if label { labelled } else { icon };
+        let optional = |widths: Option<[f32; 2]>, label| {
+            widths.map_or(0., |widths| HEADER_GAP + of(widths, label))
         };
-        // Compact headers give the identity its own row.
-        let identity_room = if compact {
-            available
-        } else {
-            available - actions - 4.
-        };
-        let security_icon_only = identity_room < security.identity + 8. + security.widest;
-        Self {
-            compact,
-            terminal_icon_only,
-            disconnect_icon_only,
-            mcp_label_max,
-            security_icon_only,
-            security_width: if security_icon_only {
-                security::ICON_ONLY_WIDTH
-            } else {
-                security.label
-            },
-        }
+        // The header's padding, the sidebar button, then the name's button
+        // without its server icon, which ends in the chevron.
+        16. + SIDEBAR_BUTTON
+            + HEADER_GAP
+            + (HEADER_BUTTON_CHROME - 16. - 6.)
+            + 6.
+            + CHEVRON
+            + if self.server_icon { 16. + 6. } else { 0. }
+            + HEADER_GAP
+            + self.address
+            + HEADER_GAP
+            + of(widths.security, self.security_label)
+            + optional(widths.mcp, self.mcp_label)
+            + optional(widths.agents, self.agents_label)
+            + SWITCH_GAP
+            + of(widths.switch, self.switch_labels)
+            + HEADER_GAP
+            + button::HEADER_HEIGHT
     }
 }
 
@@ -166,57 +163,7 @@ fn sidebar_button(ws: &Workspace, t: &Theme) -> El {
         .on_press(|s: &mut App| s.ws.toggle_sidebar())
 }
 
-fn edits_button(ws: &Workspace, t: &Theme) -> El {
-    let variant = if ws.edits_popover {
-        Variant::Selected
-    } else {
-        Variant::Secondary
-    };
-    let count = ws
-        .selected
-        .as_ref()
-        .and_then(|id| crate::files::edits::header_count(ws.edit_header_count(id), t));
-    button::header(
-        "edits",
-        variant,
-        button::header_label(IconName::Edits, "Edits", variant, t)
-            .into_iter()
-            .chain(count),
-        t,
-    )
-    .label("Edits")
-    .on_press(|s: &mut App| s.ws.edits_popover = !s.ws.edits_popover)
-}
-
-/// The Edits popover.
-pub fn edits_popover(ws: &Workspace, t: &Theme) -> Option<El> {
-    crate::files::edits::popover(ws, t)
-}
-
-/// The Agents button and the server's MCP button, while MCP is on.
-fn mcp_actions(
-    ws: &Workspace,
-    id: &str,
-    agents: Option<El>,
-    label_max: f32,
-    t: &Theme,
-) -> Option<El> {
-    let status = ws.mcp_header_status(id);
-    let access = status
-        .is_visible()
-        .then(|| crate::mcp::header_button(id, &status, label_max, t));
-    (agents.is_some() || access.is_some()).then(|| {
-        row()
-            .key("mcp-actions")
-            .child_exit(Transition::none())
-            .items_center()
-            .gap(4.)
-            .children(agents)
-            .children(access)
-    })
-}
-
-fn action(id: &str, label: &'static str, t: &Theme) -> El {
+pub fn action(id: &str, label: &'static str, t: &Theme) -> El {
     let id = id.to_owned();
     icon_text_button(
         "connect",
@@ -233,7 +180,7 @@ fn action(id: &str, label: &'static str, t: &Theme) -> El {
     .on_press(move |s: &mut App, tx: &mut Tx| s.ws.connect(&id, tx))
 }
 
-fn spinner_row(key: &'static str, label: &str, t: &Theme) -> El {
+pub fn spinner_row(key: &'static str, label: &str, t: &Theme) -> El {
     row()
         .key(format!("{key}/row"))
         .items_center()
@@ -279,7 +226,7 @@ pub fn error_message(error: &Error) -> (&'static str, Option<&str>, bool, bool) 
     }
 }
 
-fn error_banner(ws: &Workspace, id: &str, error: &Error, t: &Theme) -> El {
+pub fn error_banner(ws: &Workspace, id: &str, error: &Error, t: &Theme) -> El {
     let (message, extra, changed, can_edit) = error_message(error);
     let mut banner = col()
         .key("error-banner")
@@ -380,21 +327,17 @@ fn error_banner(ws: &Workspace, id: &str, error: &Error, t: &Theme) -> El {
 
 /// The panel behind the details, which also fills their part of the title bar.
 pub fn background(ws: &Workspace, t: &Theme) -> Color {
-    let connected = ws
-        .selected
-        .as_ref()
-        .is_some_and(|id| matches!(ws.connections.get(id), Some(Connection::Connected { .. })));
-    if t.glassy && !connected {
+    if t.glassy && ws.selected_server().is_none() {
         t.chrome(t.background)
     } else {
         t.chrome(t.panel)
     }
 }
 
-/// The page of the selected server. The connected page and the one before
-/// connecting have a key each, so a change between them drops the old page at
-/// once. The new one fades in over the panel or, on glass, is whole from the
-/// first frame, for the reasons given in [`body`].
+/// The page of the selected server, or the one without any. They have a key
+/// each, so a change between them drops the old page at once. The new one fades
+/// in over the panel or, on glass, is whole from the first frame, for the
+/// reasons given in [`body`].
 pub fn view(ws: &Workspace, t: &Theme, cx: &mut Cx<App>) -> El {
     let (key, page) = match ws.selected_server() {
         Some(server)
@@ -405,25 +348,50 @@ pub fn view(ws: &Workspace, t: &Theme, cx: &mut Cx<App>) -> El {
         {
             ("page/session", connected(ws, server, t, cx))
         }
-        _ => ("page/details", unconnected(ws, t)),
+        // The same page, for the left pane to stay as the server connects.
+        Some(server) => ("page/session", crate::disconnected::view(ws, server, t, cx)),
+        None => ("page/details", empty(ws, t)),
     };
-    let mut main = el().key("main").grow(1.).shrink().min_w(0.).h_full();
+    let mut main = col()
+        .key("main")
+        .child_exit(Transition::none())
+        .grow(1.)
+        .shrink()
+        .min_w(0.)
+        .h_full();
     if !t.glassy {
         main = main.fill(t.panel);
     }
-    main.child(motion::replace(
-        key,
-        page.w_full().h_full(),
-        ws.environment.get().reduced_motion || t.glassy,
-    ))
+    // In the Terminal view the page is the header, and the dock has the rest.
+    let whole = shows_files(ws);
+    let still = ws.environment.get().reduced_motion || t.glassy;
+    let place = if whole {
+        motion::replace(key, page.w_full().h_full(), still)
+            .grow(1.)
+            .shrink()
+            .min_h(0.)
+    } else {
+        let place = el().key(key).w_full();
+        motion::fade_in(
+            place.child(motion::fade_in(page.w_full(), 0., true)),
+            motion::FAST,
+            still,
+        )
+    };
+    // The dock is about every server, so it stays as the page above changes.
+    main.child(place)
+        .children(crate::dock::view(ws, t).map(|dock| motion::fade_in(dock, 0., true)))
 }
 
-/// The server before connecting, or the hint while none is selected. Its parts
-/// have keys and go at once, so one that comes or goes above another never
-/// leaves a fading copy where the other now is.
+/// Whether the page has more than its header: all but the Terminal view.
+pub fn shows_files(ws: &Workspace) -> bool {
+    let session = ws.selected.as_ref().and_then(|id| ws.connections.get(id));
+    !matches!(session, Some(Connection::Connected { view, .. }) if !view.shows_files())
+}
+
 /// A part of the page before connecting. It fades in, except under Reduce
 /// Motion, where Rune would still fade it.
-fn arriving(ws: &Workspace, el: El) -> El {
+pub fn arriving(ws: &Workspace, el: El) -> El {
     if ws.environment.get().reduced_motion {
         motion::fade_in(el, 0., true)
     } else {
@@ -431,7 +399,25 @@ fn arriving(ws: &Workspace, el: El) -> El {
     }
 }
 
-fn unconnected(ws: &Workspace, t: &Theme) -> El {
+/// The problem with `servers.toml`, where there is no other place for it.
+pub fn config_error(ws: &Workspace, t: &Theme) -> Option<El> {
+    ws.config_error.map(|error| {
+        text(error)
+            .key("config-error")
+            .font(type_::BODY)
+            .color(t.danger)
+            .wrap()
+            .w_full()
+            .padding(12.)
+            .radius(8.)
+            .fill(t.danger_bg)
+    })
+}
+
+/// What a window without a server says. Its parts have keys and go at once, so
+/// one that comes or goes above another never leaves a fading copy where the
+/// other now is.
+fn empty(ws: &Workspace, t: &Theme) -> El {
     let part = |el| arriving(ws, el);
     let mut panel = col().padding(24.).child_exit(Transition::none());
     if t.glassy {
@@ -440,377 +426,195 @@ fn unconnected(ws: &Workspace, t: &Theme) -> El {
     if !ws.sidebar_visible {
         panel = panel.child(sidebar_button(ws, t));
     }
-    if let Some(error) = ws.config_error {
-        panel = panel.child(
-            text(error)
-                .key("config-error")
-                .font(type_::BODY)
-                .color(t.danger)
-                .wrap()
-                .w_full()
-                .padding(12.)
-                .radius(8.)
-                .fill(t.danger_bg),
-        );
+    panel = panel.children(config_error(ws, t));
+    let agents = crate::mcp::live::agents_button(ws, true, t);
+    panel = panel.children(agents.map(El::self_start));
+    if let Some(page) = crate::first_run::view(ws, t) {
+        return panel.child(part(page));
     }
-    let agents = crate::mcp::live::agents_button(ws, t).map(|(button, _)| button);
-    let Some(server) = ws.selected_server() else {
-        panel = panel.children(agents.map(El::self_start));
-        let hint = if ws.loading {
-            "Loading servers…"
-        } else if ws.servers.is_empty() {
-            "Add a server to get started"
-        } else {
-            "Connect to a server to get started"
-        };
-        if ws.config_error.is_none() {
-            panel = panel.child(part(
-                el().key("details-hint")
-                    .grow(1.)
-                    .w_full()
-                    .center()
-                    .child(text(hint).font(type_::BODY).color(t.secondary_text)),
-            ));
-        }
-        return panel;
+    let hint = if ws.loading {
+        "Loading servers…"
+    } else if ws.servers.is_empty() {
+        "Add a server to get started"
+    } else {
+        "Connect to a server to get started"
     };
-    let id = &server.id;
-    let header = row()
-        .key("details-header")
-        .w_full()
-        .items_start()
-        .justify_between()
-        .gap(12.)
-        .child(
-            col()
+    if ws.config_error.is_none() {
+        panel = panel.child(part(
+            el().key("details-hint")
                 .grow(1.)
-                .shrink()
-                .min_w(0.)
-                .child(
-                    text(server.display_name())
-                        .font(type_::HEADING)
-                        .color(t.text)
-                        .truncate(),
-                )
-                .child(
-                    text(format!("{}@{}", server.user, server.host))
-                        .font(type_::BODY)
-                        .color(t.secondary_text)
-                        .truncate(),
-                ),
-        )
-        .child(
-            row()
-                .items_center()
-                .gap(12.)
-                .child_exit(Transition::none())
-                .children(mcp_actions(ws, id, agents, MCP_LABEL_MAX, t))
-                .child(edits_button(ws, t)),
-        );
-    let mut details = col()
-        .key("details")
-        .child_exit(Transition::none())
-        .w_full()
-        .mt(8.)
-        .gap(12.)
-        .items_start()
-        .child(header);
-    if let Some(warning) = ws.warnings.get(id) {
-        details = details.child(part(motion::appear(
-            text(warning.clone())
-                .key("ssh-warning")
-                .font(type_::BODY)
-                .color(t.warning)
-                .wrap()
                 .w_full()
-                .padding(12.)
-                .radius(8.)
-                .fill(t.warning_bg),
-            -4.,
-            t.still,
-        )));
+                .center()
+                .child(text(hint).font(type_::BODY).color(t.secondary_text)),
+        ));
     }
-    details = match ws.connections.get(id) {
-        Some(connection @ Connection::Connecting { attempt, .. }) => {
-            let mut state =
-                details.child(part(spinner_row("connecting-spinner", "Connecting…", t)));
-            if connection.can_cancel() {
-                let server_id = id.clone();
-                state = state.child(part(motion::appear(
-                    icon_text_button(
-                        "cancel-connect",
-                        IconName::Close,
-                        "Cancel",
-                        Variant::Secondary,
-                        None,
-                        t,
-                    )
-                    .key(format!("cancel-connect/{attempt}"))
-                    .on_press(move |s: &mut App, tx: &mut Tx| s.ws.cancel_connect(&server_id, tx)),
-                    4.,
-                    t.still,
-                )));
-            }
-            state
-        }
-        Some(Connection::Disconnecting) => details.child(part(spinner_row(
-            "disconnecting-spinner",
-            "Disconnecting…",
-            t,
-        ))),
-        Some(Connection::Connected { .. }) => details,
-        Some(Connection::Error(error)) => details.child(part(error_banner(ws, id, error, t))),
-        None if ws.client.is_some() => details.child(part(action(id, "Connect", t))),
-        None => details.child(part(
-            text("Couldn't start the SSH client.")
-                .key("client-error")
+    panel
+}
+
+/// The key of what is under the header, for as long as the page shows `files`.
+pub fn content_key(files: &crate::files::Files) -> String {
+    format!("session-content/{}", files.local.id)
+}
+
+/// The server's icon and name, which open Go to.
+fn name_button(server: &Server, address: &str, layout: &SessionHeaderLayout, t: &Theme) -> El {
+    let name = server.display_name();
+    let mut help = Vec::new();
+    if label_width(name, 13.) > layout.name {
+        help.push(name.to_owned());
+    }
+    if layout.address == 0. {
+        help.push(address.to_owned());
+    }
+    help.push(format!("Go to · {}", crate::keys::shortcut("⌘K", "Ctrl+K")));
+    let icon = layout.server_icon.then(|| {
+        crate::server_icons::view(server.icon.as_deref(), 16.)
+            .key("icon")
+            .color(t.text)
+    });
+    let content = icon.into_iter().chain([
+        text(name)
+            .key("session-name")
+            .font(type_::BODY_MEDIUM)
+            .color(t.text)
+            .max_w(layout.name)
+            .shrink()
+            .truncate()
+            .a11y_hidden(),
+        sized(IconName::ChevronsUpDown, CHEVRON)
+            .key("chevron")
+            .color(t.secondary_text),
+    ]);
+    button::header(GO_TO, Variant::Secondary, content, t)
+        .fill(Color::TRANSPARENT)
+        .shrink()
+        .min_w(0.)
+        .label(format!("{name}, Go to"))
+        .help(help.join("\n"))
+        .on_press(|s: &mut App, tx: &mut Tx| s.ws.open_palette(tx))
+}
+
+/// The server's header, with its connection's key exchange and view switch
+/// while it has one.
+pub fn session_header(
+    ws: &Workspace,
+    server: &Server,
+    session: Option<(&Security, SessionView)>,
+    pane_width: f32,
+    t: &Theme,
+) -> El {
+    let address = format!("{}@{}", server.user, server.host);
+    let mcp = Some(ws.mcp_header_status(&server.id)).filter(|status| ws.shows_mcp(status));
+    let layout = SessionHeaderLayout::new(
+        pane_width,
+        &HeaderWidths {
+            name: label_width(server.display_name(), 13.),
+            address: label_width(&address, 13.),
+            security: session.map_or([0.; 2], |(security, _)| security.widths()),
+            mcp: mcp.as_ref().map(crate::mcp::header_widths),
+            agents: crate::mcp::live::agents_widths(ws),
+            switch: session.map_or([0.; 2], |_| [false, true].map(session_switch::width)),
+        },
+    );
+    // Whatever the name leaves. It is cut at its own edge, which springs.
+    let place = row()
+        .key("session-address")
+        .child_exit(Transition::none())
+        .grow(1.)
+        .w(0.)
+        .min_w(layout.address)
+        .children((layout.address > 0.).then(|| {
+            text(address.clone())
+                .key("session-destination")
                 .font(type_::BODY)
-                .color(t.danger),
-        )),
+                .color(t.secondary_text)
+                .shrink()
+                .truncate()
+                .clip_rounded(0.)
+                .help_when_truncated(address.clone())
+        }));
+    let mut header = row()
+        .key("session-header")
+        .w_full()
+        .h(HEADER_HEIGHT)
+        .px(8.)
+        .items_center()
+        .gap(HEADER_GAP)
+        .border_sides([0., 0., 1., 0.], t.border)
+        .child_exit(Transition::none())
+        .child(sidebar_button(ws, t))
+        .child(name_button(server, &address, &layout, t))
+        .child(place)
+        .children(session.map(|(security, _)| {
+            let indicator = security::indicator(
+                security,
+                layout.security_label,
+                t,
+                |s: &mut App, hovered, _: &mut Tx| s.ws.security_hover = hovered,
+            );
+            arriving(ws, indicator)
+        }))
+        .children(
+            mcp.map(|status| crate::mcp::header_button(&server.id, &status, layout.mcp_label, t)),
+        )
+        .children(crate::mcp::live::agents_button(ws, layout.agents_label, t))
+        .children(session.map(|(_, view)| {
+            let switch = session_switch(
+                view,
+                !layout.switch_labels,
+                t,
+                |s: &mut App, view, tx: &mut Tx| s.ws.switch_session_view(view, tx),
+            );
+            arriving(ws, switch.ml(SWITCH_GAP - HEADER_GAP))
+        }))
+        .child(crate::server_menu::header_button(ws, t));
+    if t.glassy {
+        header = header.fill(t.chrome(t.panel));
+    }
+    header
+}
+
+/// The width right of the sidebar.
+pub fn page_width(ws: &Workspace, cx: &mut Cx<App>) -> f32 {
+    let sidebar = if ws.sidebar_visible {
+        crate::sidebar::WIDTH
+    } else {
+        0.
     };
-    panel.child(part(details))
+    cx.window_width() - sidebar
 }
 
 fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El {
     let Some(Connection::Connected {
         security,
         view,
-        terminals,
         files,
         ..
     }) = ws.connections.get(&server.id)
     else {
         return el();
     };
-    let terminal_label = (*view == SessionView::Terminal).then(|| {
-        crate::external_terminal::action_label("Open", ws.terminals_shared.external.selected())
-    });
-    let show_new_terminal = *view == SessionView::Terminal && terminals.tabs.len() == 1;
-    let sidebar_width = if ws.sidebar_visible {
-        crate::sidebar::WIDTH
-    } else {
-        0.
-    };
-    let pane_width = cx.window_width() - sidebar_width;
-    // The label drops before the name or destination truncates.
-    let switch_width = cx.layout_size("session-switch").map_or(
-        4. + 2.
-            + 2. * (16. + 14. + 6. + 2.)
-            + label_width("Files", 13.)
-            + label_width("Terminal", 13.),
-        |size| size[0],
-    );
-    // The width the session's identity needs: sidebar toggle, gaps, the view
-    // switch, the name and `user@host` (at least its 80 px minimum).
-    let destination = format!("{}@{}", server.user, server.host);
-    let identity = 24.
-        + 16.
-        + switch_width
-        + label_width(server.display_name(), 13.)
-        + label_width(&destination, 13.).max(80.);
-    let widest = [
-        Security::PostQuantum(Default::default()),
-        Security::Classical(Default::default()),
-        Security::Unknown,
-    ]
-    .iter()
-    .map(|security| security::label_width(label_width(security.label(), 12.)))
-    .fold(0., f32::max);
-    let edits_badge = match ws.edit_header_count(&server.id) {
-        0 => 0.,
-        count => 8. + 6. + label_width(&count.to_string(), 12.),
-    };
-    let mcp_status = ws.mcp_header_status(&server.id);
-    let (agents, agents_width) = crate::mcp::live::agents_button(ws, t).unzip();
-    let layout = SessionHeaderLayout::new(
-        pane_width,
-        // Room for up to 120 px of the name and of the destination, and for
-        // the key exchange icon.
-        24. + 16.
-            + switch_width
-            + label_width(server.display_name(), 13.).min(120.)
-            + label_width(&destination, 13.).clamp(80., 120.)
-            + 8.
-            + security::ICON_ONLY_WIDTH,
-        SecurityWidths {
-            identity,
-            widest,
-            label: security::label_width(label_width(security.label(), 12.)),
-        },
-        agents_width,
-        mcp_status
-            .is_visible()
-            .then(|| label_width(&mcp_status.button_label(), 13.).min(MCP_LABEL_MAX)),
-        HEADER_BUTTON_CHROME + label_width("Edits", 13.) - 4. + edits_badge,
-        (
-            terminal_label
-                .as_deref()
-                .map(|label| HEADER_BUTTON_CHROME + label_width(label, 13.) - 4.),
-            show_new_terminal,
-        ),
-        HEADER_BUTTON_CHROME + label_width("Disconnect", 13.) - 4.,
-    );
     let current = *view;
-    let identity_row = row()
-        .key("session-identity")
-        .grow(1.)
-        .shrink()
-        .min_w(0.)
-        .h(40.)
-        .items_center()
-        .gap(4.)
-        .child(sidebar_button(ws, t))
-        .child(session_switch(
-            current,
-            t,
-            |s: &mut App, view, tx: &mut Tx| s.ws.switch_session_view(view, tx),
-        ))
-        .child(
-            // Cut at its own edge, which springs to the new name's width.
-            text(server.display_name())
-                .key("session-name")
-                .font(type_::BODY_MEDIUM)
-                .color(t.text)
-                .shrink()
-                .truncate()
-                .clip_rounded(0.),
-        )
-        .child(
-            row()
-                .grow(1.)
-                .shrink()
-                .min_w(80. + 8. + layout.security_width)
-                .items_center()
-                .gap(8.)
-                .child(
-                    text(format!("{}@{}", server.user, server.host))
-                        .font(type_::BODY)
-                        .color(t.secondary_text)
-                        .key("session-destination")
-                        .min_w(80.)
-                        .shrink()
-                        .truncate()
-                        .clip_rounded(0.),
-                )
-                .child(security::indicator(
-                    security,
-                    layout.security_icon_only,
-                    t,
-                    |s: &mut App, hovered, _: &mut Tx| s.ws.security_hover = hovered,
-                )),
-        );
-    let id = server.id.clone();
-    let disconnect = session_action_button(
-        "disconnect",
-        IconName::Unplug,
-        "Disconnect",
-        layout.disconnect_icon_only,
-        t,
-    )
-    .on_press(move |s: &mut App| s.ws.disconnect(&id));
     let still = ws.environment.get().reduced_motion;
-    // Its width springs as the terminal buttons come and go, in from the right
-    // edge, which is cut so they never slide over Disconnect. The padding
-    // leaves room for the buttons' focus rings and shadows.
-    let mut edits_group = row()
-        .key("edits-group")
-        .items_center()
-        .gap(4.)
-        .padding(EDITS_GROUP_ROOM)
-        .mx(-EDITS_GROUP_ROOM)
-        .my(-EDITS_GROUP_ROOM)
-        .clip_rounded(0.)
-        .child(edits_button(ws, t));
-    if let Some(label) = terminal_label {
-        let mut group = row()
-            .key("terminal-actions")
-            .child_exit(Transition::none())
-            .items_center()
-            .gap(4.);
-        if show_new_terminal {
-            group = group.child(
-                icon_button(
-                    "new-terminal",
-                    "New Terminal",
-                    IconName::Plus,
-                    Variant::Secondary,
-                    t,
-                )
-                .help(format!(
-                    "New Terminal · {}",
-                    crate::keys::shortcut("⌘T", "Ctrl+⇧T")
-                ))
-                .size(ICON_BUTTON_WIDTH, ICON_BUTTON_WIDTH)
-                .px(0.)
-                .on_press(|s: &mut App, tx: &mut Tx| s.ws.new_terminal(tx)),
-            );
-        }
-        group = group.child(
-            session_action_button(
-                "open-external-terminal",
-                IconName::ExternalLink,
-                &label,
-                layout.terminal_icon_only,
-                t,
-            )
-            .on_press(|s: &mut App| s.ws.open_in_external_terminal()),
-        );
-        if still {
-            group = group.mount_whole().transition(Transition::none());
-        }
-        edits_group = edits_group.child(group);
-    }
-    let mut actions = row()
-        .key("session-actions")
-        .child_exit(Transition::none())
-        .items_center()
-        .gap(12.)
-        .children(mcp_actions(ws, &server.id, agents, layout.mcp_label_max, t))
-        .child(edits_group)
-        .child(disconnect);
-    if layout.compact {
-        actions = actions.justify_end().pb(8.);
-    }
-    let mut header = if layout.compact { col() } else { row().gap(4.) }
-        .key("session-header")
-        .w_full()
-        .px(8.)
-        .border_sides([0., 0., 1., 0.], t.border)
-        .child(identity_row)
-        .child(actions);
-    if t.glassy {
-        header = header.fill(t.chrome(t.panel));
-    }
-    // What is under the header belongs to this server: another server's rows
-    // and tabs replace it at once. The header stays, for its widths to spring
-    // to the new names.
+    let header = session_header(ws, server, Some((security, current)), page_width(ws, cx), t);
+    // What is under the header belongs to these files: another server's rows
+    // and tabs replace it at once, and the files stay as their server connects
+    // or goes. The header stays, for its widths to spring to the new names.
     let mut content = col()
-        .key(format!("session-content/{}", server.id))
+        .key(content_key(files))
         .child_exit(Transition::none())
-        .grow(1.)
-        .shrink()
-        .min_h(0.)
         .w_full();
-    if current == SessionView::Terminal {
-        content = content.children(crate::terminal::tabs::strip(&server.id, terminals, t));
+    let view = current.shows_files().then(|| {
+        crate::files::view::view(files, &ws.files_layout, &ws.pickers(&server.id), still, t)
+    });
+    if view.is_some() {
+        content = content.grow(1.).shrink().min_h(0.);
     }
-    let files_view = || {
-        crate::files::view::view(
-            files,
-            &server.id,
-            &ws.files_layout,
-            &ws.left_picker(&server.id),
-            still,
-            t,
-        )
-    };
     content = content
-        .child(body(&server.id, current, terminals, files_view, still, t))
-        .child(crate::files::edits::status(ws, &server.id, t))
-        .child(crate::files::transfers::strip(
+        .child(body(view, still || !ws.dock.moves, t))
+        .children(crate::files::transfers::banner(
             &files.transfers,
             &server.id,
-            files.width,
             t,
         ));
     col()
@@ -818,160 +622,96 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
         .child(motion::fade_in(content, motion::FAST, true))
 }
 
-/// A labelled header button that becomes a 26 px icon button with a tooltip
-/// when the header runs out of room.
-fn session_action_button(key: &str, name: IconName, label: &str, icon_only: bool, t: &Theme) -> El {
-    let variant = Variant::Secondary;
-    let content = button::header_label(name, label, variant, t);
-    let shown = if icon_only { 1 } else { 2 };
-    let button = button::header(key, variant, content.into_iter().take(shown), t).label(label);
-    if icon_only {
-        button.help(label)
-    } else {
-        button
-    }
-}
-
-/// The Files or Terminal view. After a switch the old view goes at once and the
-/// new one fades in over the panel. Frosted glass has no panel behind the view:
-/// two views would show through each other and a lone one would let the bare
-/// backdrop flash, so there the new view is whole from the first frame.
-fn body(
-    server: &str,
-    current: SessionView,
-    terminals: &Terminals,
-    files_view: impl FnOnce() -> El,
-    still: bool,
-    t: &Theme,
-) -> El {
-    let (key, mut view) = match current {
-        SessionView::Files => ("files-view", files_view()),
-        SessionView::Terminal => (
-            "terminal-view",
-            row()
-                .key("session-terminal")
-                .w_full()
-                .h_full()
-                // One tab replaces another at once, as one view the other.
-                .children(
-                    terminals
-                        .active()
-                        .map(|pane| motion::fade_in(pane.view(server, t), motion::FAST, true)),
-                ),
-        ),
+/// The files, or the empty place above the dock while the terminal has the
+/// page. The dock's top edge uncovers and covers them where they are, so they
+/// stay until it has passed, or go at once when `still`.
+pub fn body(view: Option<El>, still: bool, t: &Theme) -> El {
+    let place = el().key("session-body").min_w(0.).w_full().clip_rounded(0.);
+    let place = motion::fade_in(place, 0., true);
+    let Some(mut view) = view else {
+        return place.h(0.).child_exit(motion::covered(still));
     };
     if !t.glassy {
         view = view.fill(t.panel);
     }
-    el().key("session-body")
+    place
         .grow(1.)
         .shrink()
         .min_h(0.)
-        .min_w(0.)
-        .w_full()
-        .clip_rounded(0.)
-        .child(motion::replace(
-            key,
-            view,
-            still || t.glassy || !terminals.switched,
-        ))
+        .child(motion::replace("files-view", view, true))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const SECURITY: SecurityWidths = SecurityWidths {
-        identity: 330.,
-        widest: 102.,
-        label: 90.,
+    const WIDTHS: HeaderWidths = HeaderWidths {
+        name: 70.,
+        address: 150.,
+        security: [86., 32.],
+        mcp: Some([190., 26.]),
+        agents: Some([93., 45.]),
+        switch: [212., 104.],
     };
 
-    #[test]
-    fn security_label_drops_before_the_identity_truncates() {
-        let layout = |pane_width| {
-            SessionHeaderLayout::new(
-                pane_width,
-                380.,
-                SECURITY,
-                None,
-                None,
-                83.,
-                (None, false),
-                98.,
-            )
-        };
-        // Wide: the label fits beside the actions.
-        let wide = layout(1048.);
-        assert!(!wide.compact && !wide.security_icon_only);
-        assert_eq!(wide.security_width, 90.);
-        // Compact rows give the identity the full width: 504 - 16 >= 440.
-        let compact = layout(504.);
-        assert!(compact.compact && !compact.security_icon_only);
-        // Too narrow for the widest label, even if this one would fit.
-        let narrow = layout(450.);
-        assert!(narrow.security_icon_only);
-        assert_eq!(narrow.security_width, security::ICON_ONLY_WIDTH);
-        // Beside the actions: room left after Edits and Disconnect.
-        assert!(!layout(708.).security_icon_only);
+    /// What the header has given up, in the order it does.
+    fn given_up(layout: &SessionHeaderLayout) -> [bool; 7] {
+        [
+            !layout.security_label,
+            !layout.switch_labels,
+            !layout.agents_label,
+            layout.address < ADDRESS_ROOM.min(WIDTHS.address),
+            !layout.mcp_label,
+            layout.address == 0.,
+            !layout.server_icon,
+        ]
     }
 
     #[test]
-    fn disconnect_keeps_its_label_while_it_fits() {
-        let layout =
-            SessionHeaderLayout::new(504., 380., SECURITY, None, None, 83., (None, false), 98.);
-        assert!(layout.compact && !layout.disconnect_icon_only);
-        let narrow =
-            SessionHeaderLayout::new(150., 380., SECURITY, None, None, 83., (None, false), 98.);
-        assert!(narrow.disconnect_icon_only);
+    fn a_narrower_header_gives_things_up_in_order_and_the_name_last() {
+        let mut before = given_up(&SessionHeaderLayout::new(1100., &WIDTHS));
+        assert_eq!(before, [false; 7]);
+        for width in (240..1100).rev() {
+            let layout = SessionHeaderLayout::new(width as f32, &WIDTHS);
+            let now = given_up(&layout);
+            // One thing at a time, never one before its turn.
+            assert!(now.is_sorted_by(|a, b| a >= b), "{width}: {now:?}");
+            let count = |list: [bool; 7]| list.into_iter().filter(|given| *given).count();
+            assert!(count(now) - count(before) <= 1, "{width}: {now:?}");
+            assert!(
+                layout.name >= WIDTHS.name || now == [true; 7],
+                "{width}: the name is cut while {now:?}"
+            );
+            before = now;
+        }
+        assert_eq!(before, [true; 7]);
+    }
+
+    /// The narrowest window with the sidebar shown, and everything there is.
+    #[test]
+    fn the_smallest_window_keeps_a_readable_name() {
+        let pane = crate::MIN_WINDOW.0 - crate::sidebar::WIDTH;
+        let long = HeaderWidths {
+            name: 400.,
+            ..WIDTHS
+        };
+        assert!(SessionHeaderLayout::new(pane, &long).name >= 60.);
+        let quiet = HeaderWidths {
+            agents: None,
+            ..long
+        };
+        let layout = SessionHeaderLayout::new(pane, &quiet);
+        assert!(layout.name >= 100., "{layout:?}");
     }
 
     #[test]
-    fn compact_actions_reduce_labels_only_as_needed() {
-        let layout = |pane_width, mcp_label| {
-            SessionHeaderLayout::new(
-                pane_width,
-                380.,
-                SECURITY,
-                Some(130.),
-                Some(mcp_label),
-                83.,
-                (Some(110.), true),
-                98.,
-            )
+    fn a_hidden_mcp_button_takes_no_room() {
+        let without = HeaderWidths {
+            mcp: None,
+            ..WIDTHS
         };
-        let ample = layout(700., MCP_LABEL_MAX);
-        assert!(ample.compact);
-        assert!(!ample.terminal_icon_only);
-        assert!(!ample.disconnect_icon_only);
-
-        let narrow = layout(550., 60.);
-        assert!(narrow.terminal_icon_only);
-        assert!(!narrow.disconnect_icon_only);
-        assert_eq!(narrow.mcp_label_max, MCP_LABEL_MAX);
-
-        let minimum = layout(408., MCP_LABEL_MAX);
-        assert!(minimum.terminal_icon_only);
-        assert!(minimum.disconnect_icon_only);
-        assert_eq!(minimum.mcp_label_max, 33.);
-    }
-
-    #[test]
-    fn hidden_mcp_button_reserves_no_width() {
-        let layout = |mcp| {
-            SessionHeaderLayout::new(
-                550.,
-                380.,
-                SECURITY,
-                Some(130.),
-                mcp,
-                83.,
-                (Some(110.), true),
-                98.,
-            )
-        };
-        assert!(layout(Some(60.)).terminal_icon_only);
-        assert!(!layout(None).terminal_icon_only);
-        assert!(!layout(None).disconnect_icon_only);
+        let width = 760.;
+        assert!(!SessionHeaderLayout::new(width, &WIDTHS).switch_labels);
+        assert!(SessionHeaderLayout::new(width, &without).switch_labels);
     }
 }

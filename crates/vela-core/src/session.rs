@@ -866,7 +866,29 @@ impl Session {
             )
             .into());
         }
-        self.queue_transfer(spec, None, None).await
+        self.queue_transfer(spec, None, None, Default::default())
+            .await
+    }
+
+    /// Runs an unfinished transfer again: the same operation, asking about
+    /// conflicts as usual, after removing the partial files that its earlier
+    /// attempts could not (`leftovers` comes from their job). A relay needs its
+    /// source session.
+    pub async fn retry_transfer(
+        &self,
+        spec: transfer::Spec,
+        relay_source: Option<Session>,
+        leftovers: transfer::Leftovers,
+    ) -> Result<transfer::Job, Error> {
+        if (spec.direction == transfer::Direction::Relay) != relay_source.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Only a relay takes a source session",
+            )
+            .into());
+        }
+        self.queue_transfer(spec, None, relay_source, leftovers)
+            .await
     }
 
     /// Stream files from another SFTP session through this session's transfer queue.
@@ -884,6 +906,7 @@ impl Session {
             },
             None,
             Some(source),
+            Default::default(),
         )
         .await
     }
@@ -907,6 +930,7 @@ impl Session {
             },
             Some(limit),
             None,
+            Default::default(),
         )
         .await
     }
@@ -916,8 +940,9 @@ impl Session {
         spec: transfer::Spec,
         staging_limit: Option<u64>,
         relay_source: Option<Session>,
+        leftovers: transfer::Leftovers,
     ) -> Result<transfer::Job, Error> {
-        let (job, work) = transfer::Work::new(spec, staging_limit, relay_source);
+        let (job, work) = transfer::Work::new(spec, staging_limit, relay_source, leftovers);
         self.commands
             .send(Command::Transfer(work))
             .await

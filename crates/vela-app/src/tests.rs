@@ -19,6 +19,11 @@ use crate::{
     workspace::{Connection, Dialog, UpdateState, Workspace, fake_release},
 };
 
+/// A row of two lines and the gap below it.
+const ROW_H: f32 = 48.;
+/// The top of the first row, below its group's header.
+const FIRST_ROW: f32 = sidebar::LIST_TOP + 24.;
+
 pub(crate) fn server(id: &str, name: &str, pinned: bool) -> Server {
     Server {
         id: id.into(),
@@ -223,7 +228,7 @@ fn the_pin_button_pins_and_saves() {
     assert_eq!(ids(&saved), ["b", "a", "c"]);
     assert!(saved[0].pinned);
     // The pinned group now has a header.
-    assert!(rt.find("sidebar/pinned-header").is_some());
+    assert!(rt.find("sidebar/header/Pinned").is_some());
 }
 
 #[test]
@@ -238,8 +243,8 @@ fn right_click_opens_the_row_menu_and_escape_closes_it() {
         Some("c")
     );
     assert_eq!(rt.state.ws.selected, selected);
-    assert!(rt.find(sidebar::MENU_KEY).is_some());
-    for label in ["Connect", "Pin", "Edit…", "Duplicate…", "Delete…"] {
+    assert!(rt.find(crate::server_menu::KEY).is_some());
+    for label in ["Connect", "Pin", "Edit Server…", "Duplicate…", "Delete…"] {
         assert!(rt.find_by_role("menuitem", label).is_ok(), "{label}");
     }
     key(&mut rt, Key::Escape);
@@ -314,10 +319,10 @@ fn drag_rows(rt: &mut Runtime<App>, id: &str, rows: f32) -> (f32, f32) {
     frames(rt, 1);
     let steps = 12;
     for step in 1..=steps {
-        rt.pointer_move(x, y + rows * sidebar::ROW_H * step as f32 / steps as f32);
+        rt.pointer_move(x, y + rows * ROW_H * step as f32 / steps as f32);
         frames(rt, 1);
     }
-    (x, y + rows * sidebar::ROW_H)
+    (x, y + rows * ROW_H)
 }
 
 #[test]
@@ -341,7 +346,7 @@ fn a_dropped_card_takes_the_slot_under_its_centre_and_saves() {
 
 /// How far a server's row is drawn from the top of the list.
 fn row_y(rt: &Runtime<App>, id: &str) -> f32 {
-    rect(rt, &sidebar::row_key(id))[1] - sidebar::LIST_TOP
+    rect(rt, &sidebar::row_key(id))[1] - FIRST_ROW
 }
 
 /// Moves the pointer as a mouse does, several times per frame. The last move
@@ -392,7 +397,7 @@ fn a_passed_card_and_a_dropped_one_overshoot_and_settle_within_half_a_second() {
     }
     // "b" moved up to the first slot, "a" down to the second.
     let up: Vec<f32> = passed.iter().map(|at| at - top).collect();
-    let down: Vec<f32> = dropped.iter().map(|at| top + sidebar::ROW_H - at).collect();
+    let down: Vec<f32> = dropped.iter().map(|at| top + ROW_H - at).collect();
     for (name, left, past) in [("passed", up, 3.), ("dropped", down, 0.3)] {
         assert!(left[0] > 2., "{name} jumped: {left:?}");
         let low = left.iter().copied().fold(0., f32::min);
@@ -667,29 +672,6 @@ fn editing_keeps_the_place_and_pin_and_duplicating_appends_a_copy() {
     assert!(!copy.pinned);
 }
 
-/// mcp.toml may be read while the menu is open. With MCP off its item would
-/// go, and the press on "Duplicate…" would reach "Delete…".
-#[test]
-fn an_open_row_menu_keeps_its_items_while_mcp_loads() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut rt = three(dir.path());
-    let snapshot = rt.state.ws.mcp.snapshot.take().unwrap();
-    assert!(!snapshot.config.enabled);
-    right_click(&mut rt, "a");
-    frames(&mut rt, 30);
-    let [x, y, w, h] = rt.find_by_role("menuitem", "Duplicate…").unwrap().rect;
-    rt.pointer_down(x + w / 2., y + h / 2.);
-    let loaded = crate::mcp::Event::Loaded(Ok(snapshot));
-    let inbox = &rt.state.ws.inbox;
-    inbox.push(crate::workspace::Event::Mcp(Box::new(loaded)));
-    frames(&mut rt, 2);
-    assert!(rt.state.ws.mcp.snapshot.is_some());
-    assert!(rt.find_by_role("menuitem", "MCP Access…").is_ok());
-    rt.pointer_up(x + w / 2., y + h / 2.);
-    frames(&mut rt, 2);
-    assert!(matches!(&rt.state.ws.dialog, Some(Dialog::Form(form)) if form.id.is_none()));
-}
-
 fn with_connection(connection: Connection) -> (tempfile::TempDir, Runtime<App>) {
     let dir = tempfile::tempdir().unwrap();
     let mut rt = three(dir.path());
@@ -785,7 +767,6 @@ fn a_second_password_prompt_for_the_same_destination_is_rejected() {
 fn ctrl_s_hides_and_shows_the_sidebar() {
     let dir = tempfile::tempdir().unwrap();
     let mut rt = three(dir.path());
-    assert!(rt.find("toggle-sidebar").is_none());
     key(&mut rt, Key::Command('s'));
     frames(&mut rt, 30);
     assert!(!rt.state.ws.sidebar_visible);
@@ -1015,7 +996,7 @@ fn reduce_motion_opens_and_closes_overlays_at_once() {
     };
     let escape = |rt: &mut Runtime<App>| press(rt, Key::Escape, Mods::NONE);
     right_click(&mut rt, "b");
-    check(&mut rt, sidebar::MENU_KEY, escape);
+    check(&mut rt, crate::server_menu::KEY, escape);
     rt.click("sidebar/add");
     check(&mut rt, "%2Fbackdrop", escape);
     press(&mut rt, Key::Command(','), secondary());

@@ -28,7 +28,7 @@ use crate::{
 /// tests that cut or copy take turns.
 static CLIPBOARD: Mutex<()> = Mutex::new(());
 
-fn clipboard() -> MutexGuard<'static, ()> {
+pub(crate) fn clipboard() -> MutexGuard<'static, ()> {
     CLIPBOARD
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -68,7 +68,7 @@ fn open(local: &Path, remote: &Path) -> Option<Fixture> {
     settle(&mut rt, |app| {
         let files = files_of(app);
         files.local.location.is_none()
-            && files.remote.location.is_none()
+            && files.remote.as_ref().unwrap().location.is_none()
             && files
                 .local
                 .tree
@@ -77,6 +77,8 @@ fn open(local: &Path, remote: &Path) -> Option<Fixture> {
                 .all(|row| row.entry().is_some())
             && files
                 .remote
+                .as_ref()
+                .unwrap()
                 .tree
                 .rows
                 .iter()
@@ -107,7 +109,7 @@ fn left(rt: &Runtime<App>) -> &Pane {
 }
 
 fn right(rt: &Runtime<App>) -> &Pane {
-    &files_of(&rt.state).remote
+    files_of(&rt.state).remote.as_ref().unwrap()
 }
 
 /// Runs `f` on a pane, then the workspace's handling of what it asked for.
@@ -117,7 +119,7 @@ fn update(rt: &mut Runtime<App>, left: bool, f: impl FnOnce(&mut Pane, &mut Tx) 
         let pane = if left {
             files.left_mut()
         } else {
-            &mut files.remote
+            files.remote.as_mut().unwrap()
         };
         f(pane, tx);
         s.ws.dispatch_files(tx);
@@ -221,7 +223,7 @@ fn the_arrows_step_over_the_file_menus_lines_and_disabled_items() {
     select(rt, true, &["000.txt", "001.txt"]);
     update(rt, true, |pane, tx| pane.open_menu(Some(0), 200., 130., tx));
     // From New Folder, past Rename, which takes one item, to the end.
-    for item in [1, 3, 4, 5, 5] {
+    for item in [1, 3, 4, 5, 6, 6] {
         press(rt, Key::Down, Mods::NONE);
         let key = crate::files::menu::item_key(left(rt).key(), item);
         assert_eq!(rt.focused_key(), Some(key));
@@ -310,7 +312,7 @@ fn a_servers_menu_keeps_what_is_being_typed() {
     assert_eq!(left(rt).rename.as_ref().unwrap().input.text, "bc.txt");
     assert!(dir.path().join("a.txt").exists());
     right_click(rt, "b");
-    rt.click_by_role("menuitem", "Edit…");
+    rt.click_by_role("menuitem", "Edit Server…");
     settle(rt, |app| files_of(app).local.rename.is_none());
     assert!(dir.path().join("bc.txt").exists());
 }
@@ -863,6 +865,7 @@ fn same_server_left(rt: &mut Runtime<App>, path: PathBuf) {
         let left = files_of(app).left();
         left.location.is_none() && left.tree.rows.iter().all(|row| row.entry().is_some())
     });
+    assert!(left(rt).width > 0., "it knows its place");
 }
 
 #[test]
@@ -1061,11 +1064,18 @@ fn applies_changed_bits_per_item_and_recursively() {
     assert_eq!(notice(rt).as_deref(), Some("Skipped 1 symbolic link"));
     // The listing refreshes, so the Permissions column shows the new mode.
     settle(rt, |app| {
-        files_of(app).remote.tree.rows.iter().any(|row| {
-            row.entry().is_some_and(|entry| {
-                entry.name == "a.txt" && entry.mode.map(|mode| mode & 0o7777) == Some(0o664)
+        files_of(app)
+            .remote
+            .as_ref()
+            .unwrap()
+            .tree
+            .rows
+            .iter()
+            .any(|row| {
+                row.entry().is_some_and(|entry| {
+                    entry.name == "a.txt" && entry.mode.map(|mode| mode & 0o7777) == Some(0o664)
+                })
             })
-        })
     });
 
     // Clearing others write recursively keeps execute on folders.
@@ -1350,7 +1360,9 @@ fn a_native_drag_dropped_inside_moves_or_copies_like_an_internal_one() {
     let copied = t.local.path().join("report.txt");
     settle(rt, |_| copied.exists());
     assert_eq!(fs::read_to_string(&copied).unwrap(), "report");
-    settle(rt, |app| files_of(app).remote.location.is_none());
+    settle(rt, |app| {
+        files_of(app).remote.as_ref().unwrap().location.is_none()
+    });
 
     // Out of the window and back, onto a folder of its own pane: a move of
     // the remote file, and the staged copy is not uploaded.
@@ -1679,6 +1691,261 @@ fn a_name_with_hidden_characters_is_shown_whole_and_deleted_as_it_is() {
     update(rt, false, |pane, _| pane.delete_selected());
     assert_eq!(drawn(rt, &format!("Delete “{shown}” from a?")), 1);
     rt.click("confirm-delete");
-    settle(rt, |app| files_of(app).remote.tree.rows.len() == 1);
+    settle(rt, |app| {
+        files_of(app).remote.as_ref().unwrap().tree.rows.len() == 1
+    });
     assert_eq!(names(&remote), [shown]);
+}
+
+// Filter, copy button and sources.
+
+fn shown(rt: &Runtime<App>, left_pane: bool) -> Vec<String> {
+    let pane = if left_pane { left(rt) } else { right(rt) };
+    pane.tree
+        .rows
+        .iter()
+        .filter_map(|row| Some(row.entry()?.name.to_string_lossy().into_owned()))
+        .collect()
+}
+
+fn drawn(rt: &Runtime<App>, text: &str) -> bool {
+    rt.elements()
+        .iter()
+        .any(|e| !e.exiting && e.text.as_deref() == Some(text))
+}
+
+#[test]
+fn typing_filters_the_list_and_only_what_shows_is_copied_or_deleted() {
+    let (_dir, local, remote) = sides();
+    for name in ["angle.txt", "nginx.conf", "notes.txt", "Ring.log"] {
+        fs::write(local.join(name), name).unwrap();
+    }
+    let Some(mut fixture) = open(&local, &remote) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    press(rt, Key::Command('a'), secondary());
+    assert_eq!(left(rt).tree.selected.len(), 4);
+    type_text(rt, "n");
+    type_text(rt, "g");
+    assert_eq!(shown(rt, true), ["angle.txt", "nginx.conf", "Ring.log"]);
+    assert!(drawn(rt, "ng") && drawn(rt, "3 matches · 3 selected"));
+    assert_no_ghosts(rt, true, "filtered");
+    // Space and Alt type nothing. Option types characters on macOS.
+    type_text(rt, " ");
+    if !cfg!(target_os = "macos") {
+        press(rt, Key::Text("x".into()), Mods::ALT);
+    }
+    assert_eq!(left(rt).tree.filter().unwrap().text(), "ng");
+
+    press(rt, Key::Function(5), Mods::NONE);
+    let copied = remote.clone();
+    settle(rt, move |_| names(&copied).len() == 3);
+    assert_eq!(names(&remote), ["Ring.log", "angle.txt", "nginx.conf"]);
+
+    if !cfg!(target_os = "macos") {
+        press(rt, Key::Delete, Mods::NONE);
+        let paths = files_of(&rt.state)
+            .transfers
+            .deletion
+            .as_ref()
+            .unwrap()
+            .paths
+            .clone();
+        assert_eq!(
+            paths,
+            ["angle.txt", "nginx.conf", "Ring.log"].map(|name| local.join(name))
+        );
+        rt.click("cancel-delete");
+        frames(rt, 2);
+        assert_eq!(rt.focused_key(), Some(left(rt).list_key()));
+    }
+
+    // Backspace and an input method write it too.
+    press(rt, Key::Backspace, Mods::NONE);
+    assert_eq!(shown(rt, true).len(), 4);
+    rt.ime(rune::Ime::Preedit("ó".into(), None, Vec::new()));
+    frames(rt, 2);
+    assert!(drawn(rt, "nó"));
+    assert_eq!(shown(rt, true).len(), 4);
+    rt.ime(rune::Ime::Commit("otes".into()));
+    frames(rt, 2);
+    assert_eq!(shown(rt, true), ["notes.txt"]);
+    assert_eq!(selected(rt), ["notes.txt"], "the first match");
+    press(rt, Key::Escape, Mods::NONE);
+    assert_eq!(shown(rt, true).len(), 4);
+    assert_eq!(selected(rt), ["notes.txt"]);
+    // Without a filter Backspace is nobody's.
+    press(rt, Key::Backspace, Mods::NONE);
+    assert!(left(rt).tree.filter().is_none());
+}
+
+#[test]
+fn escape_clears_the_filter_before_the_cut() {
+    let _clipboard = clipboard();
+    let dir = files_in(2);
+    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    select(rt, true, &["001.txt"]);
+    press(rt, Key::Command('x'), secondary());
+    type_text(rt, "0");
+    press(rt, Key::Escape, Mods::NONE);
+    assert!(left(rt).tree.filter().is_none() && cut_paths(rt).is_some());
+    press(rt, Key::Escape, Mods::NONE);
+    assert_eq!(cut_paths(rt), None);
+}
+
+#[test]
+fn a_filter_ends_with_its_folder_and_shows_what_is_created() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("docs")).unwrap();
+    fs::write(dir.path().join("a.txt"), "").unwrap();
+    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    // The rename field takes what is typed in it.
+    select(rt, true, &["a.txt"]);
+    press(rt, Key::Enter, Mods::NONE);
+    type_text(rt, "b");
+    assert_eq!(left(rt).rename.as_ref().unwrap().input.text, "b.txt");
+    assert!(left(rt).tree.filter().is_none());
+    press(rt, Key::Escape, Mods::NONE);
+
+    type_text(rt, "zz");
+    assert!(shown(rt, true).is_empty() && drawn(rt, "No names match"));
+    let mut new_folder = secondary();
+    new_folder.shift = true;
+    press(rt, Key::Command('n'), new_folder);
+    settle(rt, |app| files_of(app).left().rename.is_some());
+    assert!(left(rt).tree.filter().is_none());
+    press(rt, Key::Escape, Mods::NONE);
+
+    type_text(rt, "do");
+    press(rt, Key::Down, secondary());
+    settle(rt, |app| files_of(app).left().root().ends_with("docs"));
+    assert!(left(rt).tree.filter().is_none());
+}
+
+#[test]
+fn the_copy_button_names_where_the_selection_goes() {
+    let (_dir, local, remote) = sides();
+    fs::write(local.join("a.txt"), "a").unwrap();
+    fs::write(remote.join("b.txt"), "b").unwrap();
+    let Some(mut fixture) = open(&local, &remote) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    assert!(rt.find("pane-left/copy-other").is_none());
+    select(rt, true, &["a.txt"]);
+    assert!(drawn(rt, "Copy to Alpha") && drawn(rt, "F5"));
+    select(rt, false, &["b.txt"]);
+    assert!(drawn(rt, "Copy to Local"));
+    // Both selections can be copied, whichever pane has the focus.
+    rt.click("pane-left/copy-other");
+    let copied = remote.join("a.txt");
+    settle(rt, move |_| copied.exists());
+    assert_eq!(rt.focused_key(), Some(left(rt).list_key()));
+    // Not into a pane that is still connecting.
+    update(rt, true, |pane, _| pane.left_waiting = true);
+    assert!(rt.find("pane-right/copy-other").is_none());
+    assert!(rt.find("left-source").is_some());
+}
+
+#[test]
+fn the_right_panes_source_selects_another_open_server() {
+    let (_dir, local, remote) = sides();
+    let Some(mut fixture) = open(&local, &remote) else {
+        return;
+    };
+    let session = fixture._sftp.session.clone();
+    let rt = &mut fixture.rt;
+    press(rt, Key::Tab, Mods::NONE);
+    press(rt, Key::Text("l".into()), Mods::ALT);
+    assert!(!right(rt).source_menu, "there is nothing to choose");
+    rt.update(move |s: &mut App, _| {
+        s.ws.servers.push(server("b", "Bravo", false));
+        s.ws.servers.push(server("c", "Charlie", false));
+        let files = s.ws.new_files("b", "Bravo", session.clone(), remote);
+        let connection = connected(&session, SessionView::Files, files);
+        s.ws.connections.insert("b".into(), connection);
+    });
+    frames(rt, 2);
+    press(rt, Key::Text("l".into()), Mods::ALT);
+    assert_eq!(rt.focused_key().as_deref(), Some("right-source-option/0"));
+    assert!(rt.find("right-source-option/2").is_none(), "only open ones");
+    press(rt, Key::Down, Mods::NONE);
+    press(rt, Key::Enter, Mods::NONE);
+    assert_eq!(rt.state.ws.selected.as_deref(), Some("b"));
+    assert!(!right(rt).source_menu);
+    assert_eq!(rt.focused_key().as_deref(), Some("pane-right/list"));
+}
+
+/// What leaves the bar of a narrow pane is in its menu.
+#[test]
+fn a_narrow_pane_moves_buttons_to_its_menu() {
+    let dir = files_in(1);
+    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    let present = |rt: &Runtime<App>| {
+        ["back", "forward", "up", "hidden", "refresh"]
+            .map(|name| rt.find(&format!("pane-left/{name}")).is_some())
+    };
+    for (width, buttons) in [
+        (1100., [true; 5]),
+        (980., [true, false, true, false, true]),
+        (640., [true, false, true, false, false]),
+    ] {
+        rt.set_viewport((width, 420.), 1.);
+        frames(rt, 3);
+        assert_eq!(present(rt), buttons, "{width}: {}", left(rt).width);
+        assert!(
+            left(rt).path_width >= 60.,
+            "{width}: {}",
+            left(rt).path_width
+        );
+        update(rt, true, |pane, tx| pane.open_menu(None, 300., 100., tx));
+        assert_eq!(drawn(rt, "Forward"), !buttons[1]);
+        assert!(drawn(rt, "Show Hidden Files") && drawn(rt, "Refresh"));
+        press(rt, Key::Escape, Mods::NONE);
+    }
+}
+
+#[test]
+#[ignore = "50k entry filter benchmark"]
+fn benchmark_filter() {
+    let directory = tempfile::tempdir().unwrap();
+    for index in 0..50_000 {
+        fs::File::create(directory.path().join(format!("File{index}.txt"))).unwrap();
+    }
+    let Some((mut fixture, _remote)) = open_local(directory.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    press(rt, Key::Command('a'), secondary());
+    for text in ["f", "i", "l", "4", "9"] {
+        let start = Instant::now();
+        type_text(rt, text);
+        eprintln!(
+            "perf type {text:?}, two frames: {:.2} ms, {} rows",
+            start.elapsed().as_secs_f64() * 1000.,
+            left(rt).tree.rows.len()
+        );
+    }
+    let start = Instant::now();
+    frames(rt, 2);
+    eprintln!(
+        "perf idle, two frames: {:.2} ms",
+        start.elapsed().as_secs_f64() * 1000.
+    );
+    let start = Instant::now();
+    press(rt, Key::Escape, Mods::NONE);
+    eprintln!(
+        "perf clear: {:.2} ms",
+        start.elapsed().as_secs_f64() * 1000.
+    );
 }

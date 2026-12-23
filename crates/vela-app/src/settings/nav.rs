@@ -134,6 +134,10 @@ impl Section {
                 "blur",
                 "sidebar and header",
                 "file lists and terminal",
+                "server list",
+                "detailed",
+                "compact",
+                "mcp access in the header",
             ],
             Self::Agent => &["ssh agent", "agent", "socket", "bitwarden", "keys"],
             Self::Editor => &[
@@ -231,6 +235,18 @@ pub fn visible_sections(query: &str) -> Vec<Section> {
         .collect()
 }
 
+/// The section a search opens: the first one whose title starts with the query,
+/// else the first match.
+pub fn first_match(query: &str) -> Option<Section> {
+    let sections = visible_sections(query);
+    let words = query.trim().to_lowercase();
+    sections
+        .iter()
+        .find(|section| section.title().to_lowercase().starts_with(&words))
+        .or(sections.first())
+        .copied()
+}
+
 /// Panel, nav and page measurements for one window size.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {
@@ -311,9 +327,7 @@ pub fn view(ws: &Workspace, layout: Layout, t: &Theme) -> El {
             .on_input_change(|s: &mut App, tx: &mut Tx| s.ws.follow_settings_search(tx))
             .on_input_key(|s: &mut App, event, tx: &mut Tx| match event.key {
                 Key::Enter => {
-                    let first = visible_sections(&s.ws.settings_page.search.text)
-                        .first()
-                        .copied();
+                    let first = first_match(&s.ws.settings_page.search.text);
                     if let Some(first) = first {
                         s.ws.select_settings_section(first, tx);
                     }
@@ -477,7 +491,8 @@ mod tests {
             ("", &Section::ALL[..]),
             ("   ", &Section::ALL),
             ("  TERMINAL ", &[Interface, Terminal]),
-            ("MCP", &[Mcp]),
+            ("MCP", &[Interface, Mcp]),
+            ("compact", &[Interface]),
             ("font", &[Terminal]),
             ("opacity", &[Interface]),
             ("socket", &[Agent]),

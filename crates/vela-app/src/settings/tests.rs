@@ -6,7 +6,7 @@ use rune::{Key, Mods, Runtime, TextEdit};
 use vela_core::{
     agent::AgentError,
     appearance::{Scheme, builtin_themes, load_user_themes, save_user_theme},
-    settings::Settings,
+    settings::{McpHeader, ServerListStyle, Settings},
     updater::CheckOutcome,
 };
 
@@ -14,7 +14,7 @@ use super::{
     AGENT_INPUT, PANEL, SCROLL, bitwarden_tooltip,
     color_picker::{self, Axis},
     glass::{self, Zone},
-    installed_editors,
+    installed_editors, interface,
     menu::{self, Picker},
     nav::{self, Section},
     pages::{self, action_key, card_key, orb_key, scheme_key},
@@ -170,9 +170,9 @@ fn the_search_opens_its_first_match_while_the_field_keeps_the_focus() {
     focus(&mut rt, nav::SEARCH);
     let section = |rt: &Runtime<App>| rt.state.ws.settings_page.section;
     let mut opened = Vec::new();
-    for letter in "socket".chars() {
+    for letter in "keys".chars() {
         press(&mut rt, Key::Text(letter.into()));
-        let first = nav::visible_sections(&rt.state.ws.settings_page.search.text)[0];
+        let first = nav::first_match(&rt.state.ws.settings_page.search.text).unwrap();
         assert_eq!(section(&rt), first);
         assert_focused(&rt, nav::SEARCH);
         opened.push(first);
@@ -525,6 +525,28 @@ fn the_colour_picker_edits_the_draft_and_closes_before_the_editor() {
 }
 
 // ----- Interface -----
+
+#[test]
+fn the_server_list_and_the_mcp_header_settings_are_found_and_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = open(dir.path());
+    // The MCP page comes first until the words are only this row's.
+    search(&mut rt, "mcp");
+    assert_eq!(rt.state.ws.settings_page.section, Section::Mcp);
+    search(&mut rt, "mcp access in");
+    assert_eq!(rt.state.ws.settings_page.section, Section::Interface);
+    focus(&mut rt, interface::SERVER_LIST);
+    press(&mut rt, Key::Right);
+    assert_eq!(rt.state.ws.settings.server_list, ServerListStyle::Compact);
+    assert_eq!(
+        saved(&mut rt, dir.path()).server_list,
+        ServerListStyle::Compact
+    );
+    rt.click(&format!("{}/2", interface::MCP_HEADER));
+    let settings = saved(&mut rt, dir.path());
+    assert_eq!(settings.mcp_header, McpHeader::Never);
+    assert_eq!(settings.server_list, ServerListStyle::Compact);
+}
 
 #[test]
 fn glass_previews_until_release_and_respects_reduce_transparency() {

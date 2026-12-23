@@ -13,24 +13,30 @@ use vela_core::{
 use super::{
     Files,
     drop_target::{DropTarget, Target as DropKind},
+    filter,
     layout::{self, FileLayout, Target},
     metadata::CalendarDay,
     native_drag::NATIVE_DRAG,
     pane::{CUT_ICON_OPACITY, FADE_WINDOW, Pane, ROW_HEIGHT},
+    places::{self, Pickers},
     source::Side,
     tree::{Navigation, RowState, Selection},
 };
 use crate::{
     App,
     components::{
-        button::{self, Variant},
-        dropdown, motion,
+        button, dropdown, motion,
         text_input::{self, Edits as _},
     },
     icons::{IconName, icon, sized},
     keys::shortcut,
     theme::{Theme, type_},
 };
+
+/// Under this width a pane leaves Forward and Hidden Files to its menu, and
+/// under the second one Refresh too.
+pub const WIDE: f32 = 420.;
+const ROOMY: f32 = 300.;
 
 /// What a dragged file carries inside Vela.
 #[derive(Clone, Debug)]
@@ -39,17 +45,6 @@ pub struct FileDrag {
     pub side: Side,
     pub paths: Arc<[PathBuf]>,
 }
-
-/// The left pane's source picker as the footer shows it.
-pub struct Picker {
-    pub label: String,
-    pub selected: Option<String>,
-    /// The open menu.
-    pub choices: Option<Vec<Choice>>,
-}
-
-/// A left-source menu item: server id (None for Local), name and address.
-pub type Choice = (Option<String>, String, Option<String>);
 
 #[derive(Clone, Copy, Debug)]
 pub struct Columns {
@@ -158,7 +153,7 @@ fn tool_button(key: String, label: &str, name: IconName, enabled: bool, t: &Them
     button
 }
 
-fn toolbar(pane: &Pane, t: &Theme) -> El {
+fn toolbar(pane: &Pane, pickers: &Pickers, t: &Theme) -> El {
     let id = pane.id;
     let key = pane.key();
     let nav = |name: &str,
@@ -186,25 +181,6 @@ fn toolbar(pane: &Pane, t: &Theme) -> El {
     } else {
         "Show Hidden Files"
     };
-    let selected = !pane.tree.selected.is_empty();
-    let mut copy = tool_button(
-        format!("{key}/copy-other"),
-        "Copy to Other Pane (F5)",
-        pane.copy_icon(),
-        selected,
-        t,
-    )
-    .help("Copy to Other Pane · F5");
-    if selected {
-        copy = copy
-            .focus_fill(t.selection)
-            .on_press(move |s: &mut App, tx: &mut Tx| {
-                if let Some(pane) = s.ws.file_pane(id) {
-                    tx.focus(pane.list_key(), false);
-                }
-                s.ws.copy_to_other(id, tx);
-            });
-    }
     let mut hidden = tool_button(
         format!("{key}/hidden"),
         hidden_label,
@@ -232,6 +208,7 @@ fn toolbar(pane: &Pane, t: &Theme) -> El {
         .gap(4.)
         .px(8.)
         .py(4.)
+        .child_exit(rune::Transition::none())
         .border_sides([0., 0., 1., 0.], t.border)
         .child(nav(
             "back",
@@ -241,14 +218,16 @@ fn toolbar(pane: &Pane, t: &Theme) -> El {
             IconName::Back,
             Navigation::Back,
         ))
-        .child(nav(
-            "forward",
-            "Forward",
-            "⌘]",
-            "Ctrl+]",
-            IconName::Forward,
-            Navigation::Forward,
-        ))
+        .children((pane.width >= WIDE).then(|| {
+            nav(
+                "forward",
+                "Forward",
+                "⌘]",
+                "Ctrl+]",
+                IconName::Forward,
+                Navigation::Forward,
+            )
+        }))
         .child(nav(
             "up",
             "Enclosing Folder",
@@ -257,9 +236,10 @@ fn toolbar(pane: &Pane, t: &Theme) -> El {
             IconName::Up,
             Navigation::Up,
         ))
+        .child(places::chip(pane, pickers.of(pane), t))
         .child(path_bar(pane, t))
-        .child(copy)
-        .child(
+        .children((pane.width >= WIDE).then_some(hidden))
+        .children((pane.width >= ROOMY).then(|| {
             tool_button(
                 format!("{key}/refresh"),
                 "Refresh",
@@ -273,9 +253,8 @@ fn toolbar(pane: &Pane, t: &Theme) -> El {
                     tx.focus(pane.list_key(), false);
                     pane.refresh();
                 });
-            }),
-        )
-        .child(hidden);
+            })
+        }));
     if t.glassy {
         bar = bar.fill(t.chrome(t.panel));
     }
@@ -321,11 +300,18 @@ fn suggestions(pane: &Pane, t: &Theme) -> Option<El> {
         );
     Some(motion::pop(
         panel
-            .w(pane.path_width)
+            // Names stay readable beside a short path field, and the panel
+            // stays in the pane, which clips it.
+            .w(pane.path_width.max(220.).min(pane.width - 8.).max(0.))
             .anchored(
                 pane.path_key(),
                 rune::Side::Bottom,
-                rune::Align::Start,
+                // A panel wider than the field grows over the buttons before it.
+                if pane.path_width < 220. {
+                    rune::Align::End
+                } else {
+                    rune::Align::Start
+                },
                 dropdown::GAP,
             )
             .anchored_flip(false),
@@ -394,11 +380,7 @@ fn path_bar(pane: &Pane, t: &Theme) -> El {
         .grow(1.)
         .shrink()
         .min_w(0.)
-        .on_layout(move |s: &mut App, rect: [f32; 4]| {
-            if let Some(pane) = s.ws.file_pane_mut(id) {
-                pane.path_width = rect[2];
-            }
-        })
+        .child(measure(pane, |pane, rect| pane.path_width = rect[2]))
         .child(field)
 }
 
@@ -516,6 +498,7 @@ fn handle(key: String, target: Target, pane: Option<u64>, active: bool, t: &Them
         .w(8.)
         .h_full()
         .cursor(Cursor::ResizeColumn)
+        .preserve_focus_on_press(true)
         .hover_fill(t.hover)
         .child(line)
         .on_double_press(move |s: &mut App, _: &mut Tx| s.ws.files_layout.reset(target))
@@ -955,13 +938,21 @@ fn row_view(pane: &Pane, index: usize, style: &RowStyle) -> El {
     if let Some(edit) = editing {
         name_cell = name_cell.grow(1.).child(rename_field(pane, edit, t));
     } else {
-        name_cell = name_cell.shrink().child(
-            text(name)
-                .key("name")
-                .font(type_::BODY)
-                .color(if cut { t.secondary_text } else { t.text })
-                .truncate(),
-        );
+        let mut label = text(name)
+            .key("name")
+            .font(type_::BODY)
+            // A folder the filter keeps for what it holds is only context.
+            .color(if cut || row_data.context {
+                t.secondary_text
+            } else {
+                t.text
+            })
+            .truncate();
+        if let Some(found) = pane.tree.filter().and_then(|f| f.found_in(name)) {
+            let color = t.accent.alpha(t.accent.a * 0.28);
+            label = label.text_highlight(rune::TextHighlight::new(found, color));
+        }
+        name_cell = name_cell.shrink().child(label);
     }
     let mut file_icon_el = icon(file_icon).color(t.secondary_text);
     if cut {
@@ -1171,55 +1162,53 @@ fn rename_field(pane: &Pane, edit: &super::rename::InlineRename, t: &Theme) -> E
 }
 
 /// The pane holds the focus, or the menu opened from it does.
-fn is_active(pane: &Pane, picker: Option<&Picker>) -> bool {
-    pane.active || pane.menu.is_some() || picker.is_some_and(|picker| picker.choices.is_some())
+fn is_active(pane: &Pane, pickers: &Pickers) -> bool {
+    pane.active || pane.menu.is_some() || pickers.of(pane).choices.is_some()
 }
 
-fn footer(pane: &Pane, picker: Option<&Picker>, t: &Theme) -> El {
+/// What the footer says of the rows.
+fn summary(pane: &Pane) -> String {
     let count = pane.tree.count;
     let selected = pane.tree.selected.len();
+    let counted =
+        |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    if pane.width < ROOMY && selected > 0 {
+        format!("{selected} selected")
+    } else if pane.tree.filter().is_some() {
+        let matches = counted(pane.tree.matches(), "match", "matches");
+        match selected {
+            0 => matches,
+            _ => format!("{matches} · {selected} selected"),
+        }
+    } else {
+        match selected {
+            0 => counted(count, "item", "items"),
+            _ => format!("{selected} of {count} selected"),
+        }
+    }
+}
+
+fn footer(pane: &Pane, pickers: &Pickers, destination: Option<&str>, t: &Theme) -> El {
+    let active = is_active(pane, pickers);
     let mut footer = row()
         .key(format!("{}/footer", pane.key()))
         .child_exit(rune::Transition::none())
-        .h(28.)
+        .h(30.)
         .items_center()
         .gap(8.)
         .px(8.)
-        .border_sides(
-            [1., 0., 0., 0.],
-            if is_active(pane, picker) {
-                t.accent
-            } else {
-                t.border
-            },
-        );
+        .border_sides([1., 0., 0., 0.], if active { t.accent } else { t.border });
     if t.glassy {
         footer = footer.fill(t.content(t.panel));
     }
-    footer = match picker {
-        Some(picker) => footer.child(picker_view(pane, picker, t)),
-        None => footer.child(
-            text("Remote")
-                .key("source")
-                .font(type_::META_MEDIUM)
-                .color(t.secondary_text),
-        ),
-    };
     if pane.left_waiting {
         return footer;
     }
     // Nothing is counted before the folder is listed.
     let listed = pane.tree.listed();
     if listed {
-        let summary = match (count, selected) {
-            (1, 0) => "1 item".into(),
-            (_, 0) => format!("{count} items"),
-            (1, 1) => "1 item · 1 selected".into(),
-            (_, 1) => format!("{count} items · 1 selected"),
-            _ => format!("{count} items · {selected} selected"),
-        };
         footer = footer.child(
-            text(summary)
+            text(summary(pane))
                 .key("summary")
                 .font(type_::META)
                 .color(t.secondary_text)
@@ -1240,95 +1229,14 @@ fn footer(pane: &Pane, picker: Option<&Picker>, t: &Theme) -> El {
             .color(t.secondary_text),
         );
     }
+    if !pane.tree.selected.is_empty()
+        && let Some(destination) = destination
+    {
+        footer = footer
+            .child(el().key("space").grow(1.))
+            .child(places::copy_button(pane, destination, active, t));
+    }
     footer
-}
-
-/// A 22 px button naming the left pane's source, with a menu of Local and the
-/// other saved servers above it.
-fn picker_view(pane: &Pane, picker: &Picker, t: &Theme) -> El {
-    let id = pane.id;
-    // A secondary button with the footer's 12 px text, medium.
-    let trigger = button::shell("left-source", Variant::Secondary, t)
-        .label(format!("Left pane source: {}", picker.label))
-        .help(picker.label.as_str())
-        .h(22.)
-        .min_w(0.)
-        .px(4.)
-        .gap(4.)
-        // One gap before the name.
-        .child(el())
-        .child(
-            text(picker.label.as_str())
-                .font(type_::META_MEDIUM)
-                .color(t.text)
-                .shrink()
-                .min_w(0.)
-                .truncate()
-                .a11y_hidden(),
-        )
-        .child(sized(IconName::ChevronDown, 12.).color(t.secondary_text))
-        .on_press(move |s: &mut App, tx: &mut Tx| s.ws.toggle_left_menu(id, tx));
-    el().key("left-source-wrapper").min_w(0.).child(trigger)
-}
-
-/// The menu of the left pane's source, above its button.
-fn source_menu(pane: &Pane, picker: &Picker, t: &Theme) -> Option<El> {
-    let choices = picker.choices.as_ref()?;
-    let id = pane.id;
-    let keys = "left-source-menu";
-    let panel = dropdown::panel(keys, t)
-        .role("menu")
-        .w(250.)
-        .scroll(rune::ScrollSpec::default())
-        .anchored(
-            "left-source",
-            rune::Side::Top,
-            rune::Align::Start,
-            dropdown::GAP,
-        )
-        .modal_tx(true, move |s: &mut App, tx: &mut Tx| {
-            s.ws.close_left_menu(tx)
-        })
-        .on_key(move |s: &mut App, event, tx: &mut Tx| match event.key {
-            rune::Key::Down => {
-                tx.focus_next_in(keys, true);
-                true
-            }
-            rune::Key::Up => {
-                tx.focus_previous_in(keys, true);
-                true
-            }
-            rune::Key::Escape | rune::Key::Tab => {
-                s.ws.close_left_menu(tx);
-                true
-            }
-            _ => menu_key(s, id, event, tx),
-        })
-        .children(
-            choices
-                .iter()
-                .enumerate()
-                .map(|(index, (server, name, address))| {
-                    let server = server.clone();
-                    dropdown::item(
-                        format!("left-source-option/{index}"),
-                        name,
-                        server == picker.selected,
-                        t,
-                    )
-                    .children(address.as_ref().map(|address| {
-                        text(address.as_str())
-                            .font(type_::META)
-                            .color(t.secondary_text)
-                            .max_w(132.)
-                            .truncate()
-                    }))
-                    .on_press(move |s: &mut App, tx: &mut Tx| {
-                        s.ws.choose_left(server.clone(), tx);
-                    })
-                }),
-        );
-    Some(motion::pop(panel, 4., t.still))
 }
 
 fn list(pane: &Pane, columns: Columns, active: bool, still: bool, t: &Theme) -> El {
@@ -1341,8 +1249,11 @@ fn list(pane: &Pane, columns: Columns, active: bool, still: bool, t: &Theme) -> 
         cut: pane.cut_rows(),
         still,
     });
+    // Another filter makes other rows: the ones that stay show in their new
+    // place at once instead of sliding there after each letter.
+    let filter = pane.tree.filter().map_or("", |filter| filter.text());
     let rows = col()
-        .key(format!("{}/rows", pane.key()))
+        .key(format!("{}/rows/{filter}", pane.key()))
         .w_full()
         .growth(rune::GrowthSpec::default())
         .virtual_rows(
@@ -1364,7 +1275,8 @@ fn list(pane: &Pane, columns: Columns, active: bool, still: bool, t: &Theme) -> 
                 Some(pane) if i < pane.tree.rows.len() => row_view(pane, i, &style),
                 _ => el().h(ROW_HEIGHT),
             },
-        );
+        )
+        .virtual_rows_version((id, pane.tree.version));
     let mut list = el()
         .key(pane.list_key())
         .role("tree")
@@ -1382,16 +1294,13 @@ fn list(pane: &Pane, columns: Columns, active: bool, still: bool, t: &Theme) -> 
                 .w_full()
                 .h_full()
                 .scroll(rune::ScrollSpec::default())
+                .child_exit(rune::Transition::none())
                 .on_scroll_offset_state(move |s: &mut App, pos: rune::ScrollPos, tx: &mut Tx| {
                     with_pane(s, id, tx, |pane, tx| pane.scrolled(pos.offset[1], tx));
                 })
                 .child(rows),
         )
-        .on_layout(move |s: &mut App, rect: [f32; 4]| {
-            if let Some(pane) = s.ws.file_pane_mut(id) {
-                pane.list_height = rect[3];
-            }
-        })
+        .child(measure(pane, |pane, rect| pane.list_height = rect[3]))
         .on_focus_change(move |s: &mut App, focused, tx: &mut Tx| {
             with_pane(s, id, tx, |pane, _| pane.list_focused = focused);
         })
@@ -1463,9 +1372,13 @@ fn list(pane: &Pane, columns: Columns, active: bool, still: bool, t: &Theme) -> 
                 .items_center()
                 .inert()
                 .child(
-                    text("Empty folder")
-                        .font(type_::META)
-                        .color(t.secondary_text),
+                    text(if pane.tree.filter().is_some() {
+                        "No names match"
+                    } else {
+                        "Empty folder"
+                    })
+                    .font(type_::META)
+                    .color(t.secondary_text),
                 ),
         );
     }
@@ -1484,14 +1397,32 @@ fn list(pane: &Pane, columns: Columns, active: bool, still: bool, t: &Theme) -> 
             .fill(t.accent.alpha(t.accent.a * 0.2)),
         );
     }
+    list = list.children(filter::input_method(pane));
     external_drop_zone(pane, list, None, "list", t)
 }
 
-/// One pane: toolbar, path error, column headers, the list and the footer.
-pub fn pane_view(
+/// Reports the rect of the element it fills. Rune only tells a change, and
+/// another pane in the same place changes nothing, so each pane has its own.
+fn measure(pane: &Pane, set: fn(&mut Pane, [f32; 4])) -> El {
+    let id = pane.id;
+    el().key(format!("measure-{id}"))
+        .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+        .transition(rune::Transition::none())
+        .inert()
+        .on_layout(move |s: &mut App, rect: [f32; 4]| {
+            if let Some(pane) = s.ws.file_pane_mut(id) {
+                set(pane, rect);
+            }
+        })
+}
+
+/// One pane: toolbar, path error, column headers, the list, its filter and the
+/// footer, whose Copy button goes to `destination`.
+fn pane_view(
     pane: &Pane,
     layout: &FileLayout,
-    picker: Option<&Picker>,
+    pickers: &Pickers,
+    destination: Option<&str>,
     still: bool,
     t: &Theme,
 ) -> El {
@@ -1504,12 +1435,10 @@ pub fn pane_view(
         .min_h(0.)
         .h_full()
         .clip_rounded(0.)
-        .on_layout(move |s: &mut App, rect: [f32; 4]| {
-            if let Some(pane) = s.ws.file_pane_mut(id) {
-                pane.left_x = rect[0];
-                pane.width = rect[2];
-            }
-        })
+        .child(measure(pane, |pane, rect| {
+            pane.left_x = rect[0];
+            pane.width = rect[2];
+        }))
         .on_focus_within_change(move |s: &mut App, focused, tx: &mut Tx| {
             with_pane(s, id, tx, |pane, _| pane.active = focused);
         })
@@ -1522,6 +1451,15 @@ pub fn pane_view(
         return view
             .child_exit(rune::Transition::none())
             .child(
+                row()
+                    .key(format!("{}/toolbar", pane.key()))
+                    .h(39.)
+                    .items_center()
+                    .px(8.)
+                    .border_sides([0., 0., 1., 0.], t.border)
+                    .child(places::chip(pane, pickers.of(pane), t)),
+            )
+            .child(
                 el().key(format!("{}/waiting", pane.key()))
                     .transition(rune::Transition::none())
                     .grow(1.)
@@ -1531,10 +1469,10 @@ pub fn pane_view(
                         icon(IconName::Spinner).color(t.secondary_text),
                     )),
             )
-            .child(footer(pane, picker, t));
+            .child(footer(pane, pickers, None, t));
     }
     let columns = Columns::of(pane, layout);
-    view = view.child(toolbar(pane, t));
+    view = view.child(toolbar(pane, pickers, t));
     if let Some(error) = &pane.path_error {
         view = view.child(motion::arrive(
             text(error.as_str())
@@ -1557,25 +1495,39 @@ pub fn pane_view(
             layout,
             t,
         ))
-        .child(list(pane, columns, is_active(pane, picker), still, t))
+        .child(list(pane, columns, is_active(pane, pickers), still, t))
+        .children(filter::bar(pane, t))
         .children(suggestions(pane, t));
-    view.child(footer(pane, picker, t))
+    view.child(footer(pane, pickers, destination, t))
 }
 
-/// The open menus of the Files view: a pane's right-click menu and the left
-/// pane's source. Each pane clips what it holds, so they go over the window.
+/// The open menus of the Files view: a pane's right-click menu and that of its
+/// source. Each pane clips what it holds, so they go over the window.
 pub fn menus(
     files: &Files,
-    picker: &Picker,
+    pickers: &Pickers,
     external: Option<&crate::external_terminal::Installed>,
     t: &Theme,
 ) -> Vec<El> {
     let mut menus: Vec<El> = files
         .panes()
-        .filter_map(|pane| Some(super::menu::view(pane, pane.menu.as_ref()?, external, t)))
+        .filter_map(|pane| {
+            let menu = pane.menu.as_ref()?;
+            let destination = destination(files, pickers, pane);
+            Some(super::menu::view(pane, menu, destination, external, t))
+        })
         .collect();
-    menus.extend(source_menu(files.left(), picker, t));
+    menus.extend(
+        files
+            .panes()
+            .filter_map(|pane| places::menu(pane, pickers.of(pane), t)),
+    );
     menus
+}
+
+fn destination<'a>(files: &Files, pickers: &'a Pickers, pane: &Pane) -> Option<&'a str> {
+    let other = files.other(pane.id).and_then(|id| files.pane(id))?;
+    pickers.destination(pane, other)
 }
 
 /// Passes a key an open menu didn't use to its pane.
@@ -1608,19 +1560,29 @@ fn native_drag_over(panes: El, id: u64) -> El {
         })
 }
 
-/// The Files view of a connection: both panes with the split between them,
-/// then the transfer strip.
-pub fn view(
+/// The Files view of a connection: both panes with the split between them.
+pub fn view(files: &Files, layout: &FileLayout, pickers: &Pickers, still: bool, t: &Theme) -> El {
+    let right = files.remote.as_ref().map(|pane| {
+        let destination = destination(files, pickers, pane);
+        pane_view(pane, layout, pickers, destination, still, t)
+    });
+    beside(files, right, layout, pickers, still, t)
+}
+
+/// The left pane with `right` on the other side of the split. The left one is
+/// the same element whatever is beside it.
+pub fn beside(
     files: &Files,
-    server: &str,
+    right: Option<El>,
     layout: &FileLayout,
-    picker: &Picker,
+    pickers: &Pickers,
     still: bool,
     t: &Theme,
 ) -> El {
     let ratio = layout.settings.effective_ratio(files.width);
-    let remote = files.remote.id;
     let left = files.left();
+    // The local pane outlives a change of the one shown on the left.
+    let id = files.local.id;
     let split_active = layout
         .drag
         .as_ref()
@@ -1632,7 +1594,7 @@ pub fn view(
         .min_h(0.)
         .w_full()
         .on_layout(move |s: &mut App, rect: [f32; 4]| {
-            if let Some(files) = s.ws.files_for_pane(remote) {
+            if let Some(files) = s.ws.files_for_pane(id) {
                 files.width = rect[2];
             }
         })
@@ -1642,7 +1604,14 @@ pub fn view(
                 .h_full()
                 .min_w(0.)
                 .border_sides([0., 1., 0., 0.], t.border)
-                .child(pane_view(left, layout, Some(picker), still, t)),
+                .child(pane_view(
+                    left,
+                    layout,
+                    pickers,
+                    destination(files, pickers, left),
+                    still,
+                    t,
+                )),
         )
         .child(
             el().key("file-pane-right")
@@ -1650,24 +1619,24 @@ pub fn view(
                 .shrink()
                 .h_full()
                 .min_w(0.)
-                .child(pane_view(&files.remote, layout, None, still, t)),
+                .child_exit(rune::Transition::none())
+                .children(right),
         )
         .child(
             handle(
                 "split-resize".into(),
                 Target::Split,
-                Some(remote),
+                Some(id),
                 split_active,
                 t,
             )
             .absolute(files.width * ratio - 4., 0.),
         );
     let panes = if NATIVE_DRAG {
-        native_drag_over(panes, remote).children(files.native_chip(t))
+        native_drag_over(panes, id).children(files.native_chip(t))
     } else {
         panes
     };
-    let _ = server;
     col().key("session-files").w_full().h_full().child(panes)
 }
 

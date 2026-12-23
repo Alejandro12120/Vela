@@ -159,7 +159,6 @@ pub struct Cut {
     source: Source,
     paths: Arc<[PathBuf]>,
     rows: Rc<HashSet<PathBuf>>,
-    origin: u64,
     /// The clipboard change count right after the cut was published. Any
     /// later copy, in Vela or another app, replaces it, so the last of Cut
     /// and Copy wins.
@@ -504,7 +503,7 @@ pub fn size_limit_message(handoff: Handoff) -> String {
             "Files over {limit} can't be pasted into other apps. Paste them in the other pane instead."
         ),
         Handoff::Clipboard { in_vela: false } => format!(
-            "Files over {limit} can't be pasted into other apps. Use Copy to Other Pane (F5) instead."
+            "Files over {limit} can't be pasted into other apps. Press F5 to copy to the other pane instead."
         ),
     }
 }
@@ -551,6 +550,17 @@ pub enum FinderOut {
 impl Pane {
     pub fn shared(&self) -> std::cell::RefMut<'_, FinderState> {
         self.finder_shared.borrow_mut()
+    }
+
+    /// [`size_limit_message`], without its advice where there is no other pane.
+    fn limit_message(&self, handoff: Handoff) -> String {
+        let mut message = size_limit_message(handoff);
+        if self.alone
+            && let Some(end) = message.find(". ")
+        {
+            message.truncate(end + 1);
+        }
+        message
     }
 
     pub fn check_copy_selection(&mut self) {
@@ -768,7 +778,7 @@ impl Pane {
             "remote drag out: no payload (too_large={too_large}, preparing={pending})"
         ));
         let message = match drag_blocker(too_large, pending) {
-            Some(DragBlocker::TooLarge) => FinderOut::Error(size_limit_message(Handoff::Drag)),
+            Some(DragBlocker::TooLarge) => FinderOut::Error(self.limit_message(Handoff::Drag)),
             Some(DragBlocker::Preparing) => {
                 FinderOut::Notice("Preparing… try dragging again when ready".into())
             }
@@ -838,7 +848,6 @@ impl Pane {
             source: self.source.clone(),
             rows: Rc::new(paths.iter().cloned().collect()),
             paths: paths.clone(),
-            origin: self.id,
             change,
         });
         drop(shared);
@@ -928,10 +937,6 @@ impl Pane {
         let move_files = MoveFiles {
             sources: cut.paths.to_vec(),
             folder: destination.to_owned(),
-            // Remote peers refresh through `Changed`; another view's local
-            // pane only learns about the move from here.
-            also_refresh: (cut.source.side() == Side::Local && cut.origin != self.id)
-                .then_some(cut.origin),
         };
         match paste {
             CutPaste::Move => {
@@ -1024,6 +1029,9 @@ impl Pane {
                 .map(|copy| (copy.session.clone(), copy.staged.sources.clone()));
             drop(shared);
             match copied {
+                Some((session, _)) if session.is_closed() => self.out.push(PaneOut::Notice(
+                    "The server these files are from isn't connected".into(),
+                )),
                 Some((session, sources)) => self.out.push(PaneOut::Enqueue(
                     TransferOrigin::Session(session),
                     Spec {
@@ -1147,7 +1155,7 @@ impl Pane {
                         .pane_copy
                         .as_ref()
                         .is_some_and(|copy| copy.from == self.id && copy.paths == paths);
-                    self.finder_error(size_limit_message(Handoff::Clipboard { in_vela }));
+                    self.finder_error(self.limit_message(Handoff::Clipboard { in_vela }));
                 }
                 return;
             }
@@ -1276,7 +1284,7 @@ mod tests {
         );
         assert_eq!(
             size_limit_message(Handoff::Clipboard { in_vela: false }),
-            "Files over 2 GB can't be pasted into other apps. Use Copy to Other Pane (F5) instead."
+            "Files over 2 GB can't be pasted into other apps. Press F5 to copy to the other pane instead."
         );
     }
 

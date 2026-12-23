@@ -5,6 +5,8 @@ use std::{io, path::PathBuf};
 
 use vela_core::{ConnectionSpec, config};
 
+use crate::activity::ServerActivity;
+
 fn value(key: &str) -> Option<String> {
     if cfg!(any(test, feature = "dev")) {
         std::env::var(key).ok()
@@ -18,6 +20,9 @@ thread_local! {
     /// Lets a test own the configuration directory without touching the
     /// process environment.
     pub static TEST_CONFIG: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+    /// The SSH configuration whose hosts a test offers.
+    pub static TEST_SSH_CONFIG: std::cell::RefCell<Option<PathBuf>> =
         const { std::cell::RefCell::new(None) };
     /// Draws the macOS title bar at this height.
     pub static TEST_TITLEBAR: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
@@ -52,6 +57,37 @@ pub fn isolate_known_hosts(spec: &mut ConnectionSpec) {
     if let Some(dir) = config_override() {
         spec.known_hosts = Some(dir.join("known_hosts"));
     }
+    if let Some(config) = ssh_config_override() {
+        spec.ssh_config = Some(config);
+    }
+}
+
+fn ssh_config_override() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(path) = TEST_SSH_CONFIG.with(|path| path.borrow().clone()) {
+        return Some(path);
+    }
+    value("VELA_DEV_SSH_CONFIG").map(PathBuf::from)
+}
+
+/// The SSH configuration to offer hosts from and what `~` means in it:
+/// `VELA_DEV_SSH_CONFIG` with its folder, or the user's own. A run with its own
+/// configuration directory never reads the user's.
+pub fn ssh_config() -> Option<(PathBuf, PathBuf)> {
+    if let Some(config) = ssh_config_override() {
+        let folder = config.parent()?.to_owned();
+        return Some((config, folder));
+    }
+    if !uses_default_config() {
+        return None;
+    }
+    vela_core::ssh_config::default_path().zip(std::env::home_dir())
+}
+
+/// `VELA_DEV_PALETTE=<text>` opens Go to with that text, after autoconnect if
+/// there is one.
+pub fn palette() -> Option<String> {
+    value("VELA_DEV_PALETTE")
 }
 
 pub fn autoconnect() -> Option<String> {
@@ -244,6 +280,33 @@ pub fn row_menu() -> Option<String> {
     value("VELA_DEV_ROW_MENU")
 }
 
+/// Opens the header's ⋯ menu once a server connects.
+pub fn server_menu() -> bool {
+    value("VELA_DEV_SERVER_MENU").as_deref() == Some("1")
+}
+
+/// Text that fills the server list's search.
+pub fn server_search() -> Option<String> {
+    value("VELA_DEV_SERVER_SEARCH")
+}
+
+/// `<name>:<failed|unuploaded|percentage>[,…]`: what those servers' rows show
+/// as their activity.
+pub fn server_activity() -> Vec<(String, ServerActivity)> {
+    let value = value("VELA_DEV_SERVER_ACTIVITY").unwrap_or_default();
+    let entry = |entry: &str| {
+        let (name, state) = entry.rsplit_once(':')?;
+        let mut activity = ServerActivity::default();
+        match state {
+            "failed" => activity.failed = 1,
+            "unuploaded" => activity.unuploaded = 1,
+            percent => activity.running = Some(percent.parse::<f32>().ok()? / 100.),
+        }
+        Some((name.to_owned(), activity))
+    };
+    value.split(',').filter_map(entry).collect()
+}
+
 /// `<name>:<dy>` holds that server's card dragged `dy` px from its slot.
 pub fn drag() -> Option<(String, f32)> {
     let value = value("VELA_DEV_DRAG")?;
@@ -315,9 +378,13 @@ pub fn form_icons() -> bool {
     value("VELA_DEV_FORM_ICONS").as_deref() == Some("1")
 }
 
-/// `VELA_DEV_VIEW=terminal` opens the Terminal view after autoconnect.
+/// `VELA_DEV_VIEW=terminal|both` opens that view after autoconnect.
 pub fn terminal_view() -> bool {
-    value("VELA_DEV_VIEW").as_deref() == Some("terminal")
+    value("VELA_DEV_VIEW").as_deref() == Some("terminal") || both_view()
+}
+
+pub fn both_view() -> bool {
+    value("VELA_DEV_VIEW").as_deref() == Some("both")
 }
 
 /// `VELA_DEV_TERMINAL_TABS=<1–32>`: tabs opened with `VELA_DEV_VIEW=terminal`.

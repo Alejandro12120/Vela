@@ -16,6 +16,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     task::{Context, Wake},
+    time::{Duration, Instant},
 };
 
 use alacritty_terminal::{
@@ -39,7 +40,10 @@ use vela_terminal::{
 
 use super::input;
 use crate::{
-    components::button::{Variant, button},
+    components::{
+        button::{Variant, button},
+        motion,
+    },
     theme::{Theme, type_},
 };
 
@@ -101,10 +105,52 @@ fn leak(family: &str) -> &'static str {
     name
 }
 
+/// How long the size has to stay before the grid takes it.
+const SETTLE: Duration = Duration::from_millis(100);
+
+/// The size a pane waits to take, and when it is woken up for it.
+struct Refit {
+    width: f32,
+    height: f32,
+    scale: f32,
+    /// The height the cursor's row is kept in meanwhile.
+    room: f32,
+    /// When to take it, unless the size changes again.
+    due: Instant,
+    alarm: Instant,
+}
+
+/// What a tab calls a terminal title: the last folder of a path or the
+/// command, without the `user@host:` that shells put before it. `None` when
+/// there is nothing else.
+fn tab_name(title: &str) -> Option<String> {
+    let title = title.trim();
+    let account = |text: &str| text.contains('@') && !text.contains(char::is_whitespace);
+    let rest = match title.split_once(':') {
+        Some((who, rest)) if account(who) => rest.trim(),
+        None if account(title) => "",
+        _ => title,
+    };
+    if rest.is_empty() {
+        return None;
+    }
+    if !rest.starts_with(['/', '~']) {
+        return Some(rest.to_owned());
+    }
+    let last = rest.trim_end_matches('/').rsplit('/').next();
+    Some(
+        last.filter(|name| !name.is_empty())
+            .unwrap_or("/")
+            .to_owned(),
+    )
+}
+
 pub struct TermPane {
     pub id: u64,
     pub number: usize,
     title: Option<String>,
+    /// The folder or command it started with, in full.
+    origin: Option<String>,
     tab_state: (Option<String>, bool),
     pub(crate) terminal: Option<Terminal>,
     /// The configuration as read; `settings` is the resolved, effective copy.
@@ -119,6 +165,14 @@ pub struct TermPane {
     cell: (f32, f32),
     tracking: f32,
     size: Option<GridSize>,
+    /// When the pane last changed its size.
+    resized: Option<Instant>,
+    refit: Option<Refit>,
+    /// The size [`TermPane::move_to`] announced, which layout then reports.
+    announced: Option<GridSize>,
+    /// How many rows the text went down in the grid as it was resized. The grid
+    /// is drawn that much higher, so each line stays where it was on screen.
+    moved: i32,
     rows: Vec<Rc<GridRow>>,
     hashes: Vec<u64>,
     cursor: Option<Cursor>,
@@ -154,6 +208,7 @@ impl TermPane {
             id,
             number,
             title: None,
+            origin: None,
             tab_state: (None, false),
             terminal: None,
             config: config.clone(),
@@ -169,6 +224,10 @@ impl TermPane {
             cell: (8., 16.),
             tracking: 0.,
             size: None,
+            resized: None,
+            refit: None,
+            announced: None,
+            moved: 0,
             rows: Vec::new(),
             hashes: Vec::new(),
             cursor: None,
@@ -199,12 +258,28 @@ impl TermPane {
         format!("terminal/{}", self.id)
     }
 
+    /// The tab's name: the folder or the command it is in, from the title the
+    /// shell sets or, without one, from how it started.
     pub fn label(&self) -> String {
+        self.title
+            .as_deref()
+            .and_then(tab_name)
+            .or_else(|| self.origin.as_deref().and_then(tab_name))
+            .unwrap_or_else(|| format!("Terminal {}", self.number))
+    }
+
+    /// The whole title, for the tab's tooltip.
+    pub fn full_title(&self) -> String {
         self.title
             .as_ref()
             .filter(|title| !title.trim().is_empty())
+            .or(self.origin.as_ref())
             .cloned()
-            .unwrap_or_else(|| format!("Terminal {}", self.number))
+            .unwrap_or_else(|| self.label())
+    }
+
+    pub fn set_origin(&mut self, origin: String) {
+        self.origin = Some(origin);
     }
 
     /// The terminal's `ssh` process, once it has started.
@@ -392,13 +467,14 @@ impl TermPane {
     /// Drains the engine's redraw and lifecycle signals. Returns whether the
     /// surface needs a frame and what changed for the tab.
     pub fn poll(&mut self) -> (bool, Lifecycle) {
+        let fitted = self.settle_size();
         let Some(terminal) = &self.terminal else {
-            return (false, Lifecycle::default());
+            return (fitted, Lifecycle::default());
         };
         let dirty = terminal.listener.redraw.drain();
         let lifecycle = terminal.listener.lifecycle.drain();
         let mut changes = Lifecycle::default();
-        let mut redraw = dirty;
+        let mut redraw = dirty || fitted;
         if lifecycle {
             let title = terminal.listener.title.lock().unwrap().clone();
             let ended = terminal.ended();
@@ -576,25 +652,145 @@ impl TermPane {
                 f32::from(size.cols) * (f32::from(size.cell_width) / self.scale) + PADDING * 2.,
                 f32::from(size.rows) * (f32::from(size.cell_height) / self.scale) + PADDING * 2.,
             );
-            self.layout(w, h, self.scale);
+            self.fit(w, h, self.scale);
         }
     }
 
-    /// The pane's laid-out size changed: refit the grid, start the shell on
-    /// the first layout and resize the PTY.
+    /// The pane's laid-out size changed. While it keeps changing, as when an
+    /// edge is dragged or the sidebar slides, the grid waits: each new size
+    /// would make the program in it draw everything again.
     pub fn layout(&mut self, width: f32, height: f32, scale: f32) {
+        let now = Instant::now();
+        let announced = self.announced.take();
+        if scale == self.scale && announced == Some(self.grid_for(width, height)) {
+            return;
+        }
+        let moving = self
+            .resized
+            .replace(now)
+            .is_some_and(|last| now - last < SETTLE);
+        let shown = self.terminal.is_some() && self.size.is_some();
+        if !(moving && shown) {
+            self.refit = None;
+            self.fit(width, height, scale);
+            return;
+        }
+        let due = now + SETTLE;
+        let alarm = match &self.refit {
+            Some(refit) => refit.alarm,
+            None => self.alarm(now, due),
+        };
+        self.refit = Some(Refit {
+            width,
+            height,
+            scale,
+            room: height,
+            due,
+            alarm,
+        });
+    }
+
+    /// The view changed and the pane moves to this size over
+    /// [`motion::MOVE`], or at once when `still`. The grid takes it once: a
+    /// larger one now, to fill the pane as it opens, and a smaller one at the
+    /// end, since the pane still shows the rows that go.
+    pub fn move_to(&mut self, width: f32, height: f32, still: bool) {
+        let Some(size) = self.size.filter(|_| self.terminal.is_some()) else {
+            return;
+        };
+        let target = self.grid_for(width, height);
+        self.refit = None;
+        self.announced = Some(target);
+        if target.rows >= size.rows || !self.selected || still {
+            self.fit_in_place(width, height, self.scale);
+            return;
+        }
+        let now = Instant::now();
+        let due = now + motion::MOVE;
+        self.refit = Some(Refit {
+            width,
+            height,
+            scale: self.scale,
+            // Whole rows, as the grid will have.
+            room: f32::from(target.rows) * self.cell.1 + PADDING * 2.,
+            due,
+            alarm: self.alarm(now, due),
+        });
+    }
+
+    /// [`fit`](Self::fit), with each line staying where it is on screen: the
+    /// grid moves lines to and from its history as it changes its height.
+    fn fit_in_place(&mut self, width: f32, height: f32, scale: f32) {
+        let before = self.cursor_line();
+        self.fit(width, height, scale);
+        self.moved += self.cursor_line() - before;
+    }
+
+    fn cursor_line(&self) -> i32 {
+        self.terminal.as_ref().map_or(0, |terminal| {
+            let grid = terminal.grid.lock();
+            grid.grid().cursor.point.line.0 + grid.grid().display_offset() as i32
+        })
+    }
+
+    /// Asks for a poll at `due`.
+    fn alarm(&self, now: Instant, due: Instant) -> Instant {
+        let wake = self.wake.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(due - now);
+            wake();
+        });
+        due
+    }
+
+    /// Fits the grid to a size that stopped changing. True when it did.
+    fn settle_size(&mut self) -> bool {
+        let Some(refit) = self.refit.take() else {
+            return false;
+        };
+        let now = Instant::now();
+        if now < refit.due {
+            let alarm = if now >= refit.alarm {
+                self.alarm(now, refit.due)
+            } else {
+                refit.alarm
+            };
+            self.refit = Some(Refit { alarm, ..refit });
+            return false;
+        }
+        self.fit_in_place(refit.width, refit.height, refit.scale);
+        true
+    }
+
+    /// How far up the rows go to keep the cursor in view while the pane is
+    /// lower than its grid.
+    fn lift(&self) -> f32 {
+        let (Some(refit), Some([_, y, _, h])) = (&self.refit, self.cursor_rect) else {
+            return 0.;
+        };
+        (y + h - (refit.room - PADDING * 2.)).max(0.)
+    }
+
+    /// The grid that fits a pane of this size.
+    fn grid_for(&self, width: f32, height: f32) -> GridSize {
+        let (cw, ch) = self.cell;
+        GridSize {
+            cols: ((width - PADDING * 2.) / cw).floor().clamp(2., 1000.) as u16,
+            rows: ((height - PADDING * 2.) / ch).floor().clamp(1., 1000.) as u16,
+            cell_width: (cw * self.scale).round() as u16,
+            cell_height: (ch * self.scale).round() as u16,
+        }
+    }
+
+    /// Refits the grid, starts the shell on the first layout and resizes the
+    /// PTY.
+    fn fit(&mut self, width: f32, height: f32, scale: f32) {
         if (scale - self.scale).abs() > f32::EPSILON {
             self.scale = scale;
             self.measure();
             self.hashes.clear();
         }
-        let (cw, ch) = self.cell;
-        let size = GridSize {
-            cols: ((width - PADDING * 2.) / cw).floor().clamp(2., 1000.) as u16,
-            rows: ((height - PADDING * 2.) / ch).floor().clamp(1., 1000.) as u16,
-            cell_width: (cw * scale).round() as u16,
-            cell_height: (ch * scale).round() as u16,
-        };
+        let size = self.grid_for(width, height);
         if crate::dev::logging() && self.last_logged_size != Some(size) {
             self.last_logged_size = Some(size);
             crate::dev::log(format!("Terminal grid: {}×{}", size.cols, size.rows));
@@ -901,9 +1097,13 @@ impl TermPane {
     pub fn view(&self, server: &str, t: &Theme) -> El {
         let (cw, ch) = self.cell;
         let cols = self.size.map_or(80, |size| size.cols);
+        // The sheet moves with the pane. The grid takes its place on it at
+        // once, in the frame its rows change.
+        let moved = self.moved as f32 * ch;
         let mut surface = el()
             .key(format!("{}/grid", self.key()))
-            .absolute(PADDING, PADDING)
+            .absolute(0., -moved)
+            .frame_motion(rune::Anim::INSTANT)
             .child(grid(cols, cw, ch, self.rows.clone()));
         if let Some(cursor) = self.cursor {
             let (x, y, w) = (
@@ -951,6 +1151,10 @@ impl TermPane {
             }
             surface = surface.child(caret);
         }
+        let sheet = el()
+            .key(format!("{}/sheet", self.key()))
+            .absolute(PADDING, PADDING + moved - self.lift())
+            .child(surface);
         let surface_bg = Color::srgb(self.background);
         let mut body = el()
             .key(self.key())
@@ -969,7 +1173,7 @@ impl TermPane {
                 surface_bg
             })
             .cursor(rune::Cursor::Text)
-            .child(surface);
+            .child(sheet);
         body = handlers(body, server.to_owned(), self.id);
         let ended = self.terminal.as_ref().is_some_and(Terminal::ended) || self.error.is_some();
         let mut column = rune::col()

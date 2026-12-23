@@ -8,7 +8,7 @@ use std::{
 };
 
 use rune::{El, TextStyle, col, el, row, text};
-use vela_core::usage::{MEMORY_KIND, Sampler, Snapshot, Usage};
+use vela_core::usage::{Sampler, Snapshot, Usage};
 
 use super::{
     Event,
@@ -324,29 +324,6 @@ pub fn view(ws: &Workspace, t: &Theme) -> El {
                         .color(t.danger)
                         .wrap()
                 }),
-        )
-        .child(
-            col()
-                .key("settings/usage-notes")
-                .w_full()
-                .gap(4.)
-                .child(note(
-                    "Updated every second while this page is open. Graphs show the last \
-                     minute of Vela plus its SSH processes.",
-                    t,
-                ))
-                .child(note(
-                    "CPU is a share of one core: 100% is one fully used core, so the \
-                     total can pass 100% on a multi-core machine.",
-                    t,
-                ))
-                .child(note(
-                    &format!(
-                        "Memory is {MEMORY_KIND}. Memory shared between processes counts \
-                         once for each."
-                    ),
-                    t,
-                )),
         )
 }
 

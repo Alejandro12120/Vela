@@ -22,9 +22,11 @@ use crate::{
     components::session_switch::SessionView,
     dev,
     form::{self, Errors, Field, Form},
+    palette::Palette,
     security::Security,
+    server_menu::{ServerAction, ServerMenu},
     settings::SettingsPage,
-    sidebar::{self, RowAction, RowMenu, ServerReorder},
+    sidebar::{self, ServerList, ServerReorder},
     terminal::{self, Terminals},
     theme::Appearance,
     worker::{Inbox, block_on},
@@ -77,6 +79,16 @@ pub struct Prompt {
     /// `None` for a host key confirmation, which has no answer to type.
     pub input: Option<TextEdit>,
     pub rejected: bool,
+    pub since: Instant,
+}
+
+impl Prompt {
+    /// An unknown server key can't be trusted yet: Return may still be meant for
+    /// what had the keys when the question came up.
+    fn guarded(&self) -> bool {
+        matches!(self.request.kind, askpass::Kind::HostKeyConfirm { .. })
+            && self.since.elapsed() < crate::mcp::live::APPROVAL_GUARD
+    }
 }
 
 pub enum Dialog {
@@ -110,6 +122,8 @@ pub enum Event {
         result: Result<(), Error>,
     },
     Saved(std::io::Result<(Vec<Server>, Option<Server>, Option<String>)>),
+    SshHosts(Vec<vela_core::ssh_config::Host>),
+    SshHostsAdded(std::io::Result<crate::first_run::Added>),
     Reordered {
         servers: Vec<Server>,
         previous: Vec<Server>,
@@ -178,10 +192,15 @@ pub struct Workspace {
     /// The Bitwarden socket detected at startup, or empty.
     pub agent_socket: String,
     pub dialog: Option<Dialog>,
+    /// Go to (Ctrl+K), while it is open.
+    pub palette: Option<Palette>,
+    pub first_run: crate::first_run::FirstRun,
     pub prompts: VecDeque<askpass::Request>,
     pub password_attempts: HashMap<String, u32>,
-    pub row_menu: Option<RowMenu>,
+    /// A server's menu, from its row or from the ⋯ button.
+    pub row_menu: Option<ServerMenu>,
     pub reorder: Option<ServerReorder>,
+    pub server_list: ServerList,
     pub saving: bool,
     pub show_stderr: bool,
     pub sidebar_visible: bool,
@@ -190,7 +209,8 @@ pub struct Workspace {
     /// answered.
     pub update_outcome: Option<Result<(), String>>,
     pub warnings: HashMap<String, String>,
-    pub edits_popover: bool,
+    /// The strip and the panel at the bottom of the page.
+    pub dock: crate::dock::Dock,
     pub security_hover: bool,
     pub settings_page: SettingsPage,
     pub appearance: Appearance,
@@ -212,12 +232,16 @@ pub struct Workspace {
     pub files_saved: u64,
     /// Expanded folders per server, kept across reconnects.
     pub pane_memory: HashMap<String, crate::files::PaneMemory>,
+    /// The files shown for a server that isn't connected.
+    pub desk: Option<Box<crate::files::Files>>,
     /// The server each connection shows in its left pane.
     pub left_sources: HashMap<String, String>,
     /// The connection whose left source menu is open.
     pub left_menu: Option<String>,
     pub finder: crate::files::finder::SharedFinder,
     pub edits: crate::files::edits::Edits,
+    /// The transfers of every server.
+    pub queue: crate::files::queue::Queue,
     pub mcp: crate::mcp::McpView,
     pub mcp_live: crate::mcp::live::Live,
     /// Where the double click being handled fell in a text field.
@@ -347,6 +371,7 @@ impl Workspace {
         let files_settings = settings.files;
         let inbox: Inbox<Event> = Inbox::default();
         let edits = crate::files::edits::Edits::new(inbox.sibling());
+        let queue = crate::files::queue::Queue::new(inbox.sibling());
         let mut terminals_shared = terminal::Shared::new(dev::terminal_font_size());
         terminals_shared.apply_saved(settings.terminal_font_size);
         terminals_shared.copy_on_select = settings.terminal_copy_on_select;
@@ -363,17 +388,20 @@ impl Workspace {
             settings,
             agent_socket: String::new(),
             dialog: None,
+            palette: None,
+            first_run: Default::default(),
             prompts: VecDeque::new(),
             password_attempts: HashMap::new(),
             row_menu: None,
             reorder: None,
+            server_list: ServerList::default(),
             saving: false,
             show_stderr: false,
             sidebar_visible: !dev::hide_sidebar(),
             update_state: UpdateState::Idle,
             update_outcome: None,
             warnings: HashMap::new(),
-            edits_popover: false,
+            dock: Default::default(),
             security_hover: false,
             settings_page: SettingsPage::default(),
             appearance: Appearance::default(),
@@ -390,10 +418,12 @@ impl Workspace {
             },
             files_saved: 0,
             pane_memory: HashMap::new(),
+            desk: None,
             left_sources: HashMap::new(),
             left_menu: None,
             finder: Default::default(),
             edits,
+            queue,
             terminals_shared,
             mcp: Default::default(),
             mcp_live: Default::default(),
@@ -441,13 +471,22 @@ impl Workspace {
     /// Applies queued background results. True when anything changed.
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
         let events = self.inbox.take();
+        let follow = self.palette.is_some()
+            && !events
+                .iter()
+                .all(|event| matches!(event, Event::Terminal | Event::Tick));
         let mut changed = !events.is_empty();
         for event in events {
             self.apply(event, tx);
         }
         changed |= self.poll_terminals(tx);
-        changed |= self.poll_files(tx);
+        let listed = self.poll_files(tx);
+        if follow || listed {
+            self.refresh_palette();
+        }
+        changed |= listed;
         changed |= self.poll_mcp(tx);
+        changed |= self.ensure_desk(None);
         // Timers (the cancel delay, the agent unlock hint) only need a redraw.
         changed |= self.pending_timer();
         changed
@@ -514,6 +553,8 @@ impl Workspace {
                 }
             },
             Event::Saved(result) => self.saved(result, tx),
+            Event::SshHosts(hosts) => self.first_run.hosts = Some(hosts),
+            Event::SshHostsAdded(result) => self.ssh_hosts_added(result, tx),
             Event::Reordered {
                 servers,
                 previous,
@@ -610,11 +651,7 @@ impl Workspace {
             } => {
                 if let Err(error) = result {
                     dev::log(format_args!("External terminal: {error}"));
-                    if let Some(id) = tab
-                        && let Some(pane) = self.terminal_mut(&server, id)
-                    {
-                        pane.external_launch_error(error);
-                    }
+                    self.external_launch_failed(&server, tab, error);
                 }
             }
             Event::Tick => {}
@@ -648,6 +685,7 @@ impl Workspace {
         self.agent_socket =
             agent.map_or_else(String::new, |path| path.to_string_lossy().into_owned());
         self.migrate_default_socket();
+        self.load_ssh_hosts();
         self.apply_dev_hooks(tx);
     }
 
@@ -726,11 +764,12 @@ impl Workspace {
             && let Some(id) = self.find(&name)
         {
             self.select(&id);
-            if let Some((x, y)) = sidebar::row_centre(&self.servers, &id) {
+            if let Some((x, y)) = sidebar::row_centre(self, &id) {
                 let titlebar = self.environment.get().titlebar;
                 self.open_row_menu(&id, x, y + titlebar, tx);
             }
         }
+        self.preview_server_list();
         if let Some((name, dy)) = dev::drag()
             && let Some(id) = self.find(&name)
         {
@@ -763,6 +802,9 @@ impl Workspace {
         self.dev_open_settings(tx);
         self.load_mcp();
         self.dev_open_mcp(tx);
+        if dev::autoconnect().is_none() {
+            self.dev_open_palette(tx);
+        }
     }
 
     pub fn spec_for(&self, server: &Server) -> ConnectionSpec {
@@ -785,13 +827,14 @@ impl Workspace {
     pub fn select(&mut self, id: &str) {
         if self.selected.as_deref() != Some(id) {
             self.show_stderr = false;
-            self.edits_popover = false;
-            if let Some(Connection::Connected { terminals, .. }) = self.connections.get_mut(id) {
-                terminals.switched = false;
-            }
+            self.dock.moves = false;
         }
+        let folder = self
+            .page_files()
+            .map(|(_, files)| files.local.root().to_owned());
         self.selected = Some(id.to_owned());
         self.row_menu = None;
+        self.ensure_desk(folder);
     }
 
     /// A click on a row: selects it and focuses what its connection shows.
@@ -962,6 +1005,11 @@ impl Workspace {
             if self.selected.as_deref() == Some(id.as_str())
                 && self.dialog.is_none()
                 && self.row_menu.is_none()
+                && self.palette.is_none()
+                && !self.searching_servers()
+                && !self.mcp_live.denial_open()
+                // The left pane came along, with what the user was doing there.
+                && !self.in_left_pane()
             {
                 self.focus_session(tx);
             }
@@ -970,6 +1018,10 @@ impl Workspace {
         }
         if connected && dev::terminal_view() {
             self.open_dev_terminals(&id, tx);
+        }
+        if connected {
+            self.dev_open_header_menu(tx);
+            self.dev_open_palette(tx);
         }
     }
 
@@ -997,17 +1049,14 @@ impl Workspace {
     }
 
     pub fn disconnect(&mut self, id: &str) {
-        if !matches!(self.connections.get(id), Some(Connection::Connected { .. })) {
-            return;
-        }
-        let Some(Connection::Connected { session, .. }) = self
-            .connections
-            .insert(id.into(), Connection::Disconnecting)
-        else {
+        let Some(Connection::Connected { session, .. }) = self.connections.get(id) else {
             return;
         };
+        let session = session.clone();
         self.security_hover = false;
         self.files_disconnected(id, &session);
+        self.connections
+            .insert(id.into(), Connection::Disconnecting);
         let id = id.to_owned();
         self.inbox.spawn("disconnect", move || Event::Disconnected {
             result: block_on(session.disconnect()),
@@ -1023,13 +1072,7 @@ impl Workspace {
         if self.dialog.is_some() || self.reorder.is_some() {
             return;
         }
-        self.row_menu = Some(RowMenu {
-            id: id.to_owned(),
-            x,
-            y,
-            mcp: self.mcp_header_status(id).is_visible(),
-        });
-        tx.focus_when_shown(format!("{}/0", sidebar::MENU_KEY), false);
+        self.show_server_menu(id, Some((x, y)), tx);
     }
 
     /// Closes the menu. Rune gives the focus back to what had it before.
@@ -1037,123 +1080,30 @@ impl Workspace {
         self.row_menu = None;
     }
 
-    pub fn row_menu_action(&mut self, action: RowAction, tx: &mut Tx) {
+    pub fn row_menu_action(&mut self, action: ServerAction, tx: &mut Tx) {
         let Some(menu) = self.row_menu.take() else {
             return;
         };
         let id = menu.id;
-        let disconnect = matches!(action, RowAction::Session)
-            && matches!(
-                self.connections.get(&id),
-                Some(Connection::Connected { .. })
-            );
-        if !disconnect && !matches!(action, RowAction::Pin) {
+        if action.takes_focus() {
             // The menu kept a rename open. What follows takes its focus.
             self.commit_renames(tx);
         }
         match action {
-            RowAction::Session => {
-                if disconnect {
-                    self.disconnect(&id);
-                } else {
-                    // Its progress and prompts appear on its page.
-                    self.select(&id);
-                    tx.focus(sidebar::select_key(&id), false);
-                    self.connect(&id, tx);
-                }
+            ServerAction::Connect => {
+                // Its progress and prompts appear on its page.
+                self.select(&id);
+                tx.focus(sidebar::select_key(&id), false);
+                self.connect(&id, tx);
             }
-            RowAction::Pin => self.toggle_pin(&id),
-            RowAction::Edit => self.open_form(Some(&id), tx),
-            RowAction::Mcp => self.open_mcp_server(id, tx),
-            RowAction::Duplicate => self.open_duplicate_form(&id, tx),
-            RowAction::Delete => self.open_delete(id, tx),
-        }
-    }
-
-    /// Starts moving a card. `grab_offset_y` is the cursor y within the card.
-    pub fn begin_reorder(&mut self, id: &str, grab_offset_y: f32) {
-        let (pinned, unpinned) = sidebar::split(&self.servers);
-        let Some(y) = sidebar::layout(&pinned, &unpinned, None).row_y(id) else {
-            return;
-        };
-        let is_pinned = pinned.contains(&id);
-        let group = if is_pinned { &pinned } else { &unpinned };
-        let index = group.iter().position(|other| *other == id).unwrap_or(0);
-        self.row_menu = None;
-        self.reorder = Some(ServerReorder {
-            id: id.to_owned(),
-            grab_offset_y,
-            pointer_y: y + grab_offset_y,
-            target: sidebar::Target {
-                pinned: is_pinned,
-                index,
-            },
-            held: false,
-        });
-    }
-
-    /// Follows the cursor, `pointer_y` being its y within the list content.
-    pub fn reorder_move(&mut self, pointer_y: f32) {
-        let Some(reorder) = &mut self.reorder else {
-            return;
-        };
-        let mut counts = [0, 0];
-        let mut grouped = false;
-        for server in &self.servers {
-            grouped |= server.pinned;
-            if server.id != reorder.id {
-                counts[usize::from(!server.pinned)] += 1;
-            }
-        }
-        let centre = pointer_y - reorder.grab_offset_y + sidebar::ROW_H / 2.;
-        // Moving to another group changes the layout the card is measured against,
-        // so repeat until the slot agrees with the layout it produces.
-        for _ in 0..3 {
-            let target = sidebar::target_for(
-                counts[0],
-                counts[1],
-                grouped,
-                reorder.target,
-                pointer_y,
-                centre,
-            );
-            if target == reorder.target {
-                break;
-            }
-            reorder.target = target;
-        }
-        reorder.pointer_y = pointer_y;
-    }
-
-    /// Ends the drag. A drop moves the card to its target and saves; either
-    /// way the card springs from where it was let go to its slot.
-    pub fn finish_reorder(&mut self, drop: bool) {
-        let Some(reorder) = self.reorder.take() else {
-            return;
-        };
-        if drop {
-            let (pinned, unpinned) = sidebar::split(&self.servers);
-            let group = if reorder.target.pinned {
-                pinned
-            } else {
-                unpinned
-            };
-            let before = group
-                .into_iter()
-                .filter(|id| *id != reorder.id)
-                .nth(reorder.target.index)
-                .map(str::to_owned);
-            self.drop_server(&reorder.id, reorder.target.pinned, before.as_deref());
-        }
-    }
-
-    /// Development hook: shows a card dragged `dy` px from its slot and holds it.
-    fn hold_reorder(&mut self, id: &str, dy: f32) {
-        self.begin_reorder(id, sidebar::ROW_H / 2.);
-        if let Some(reorder) = &mut self.reorder {
-            reorder.held = true;
-            let pointer = reorder.pointer_y + dy;
-            self.reorder_move(pointer);
+            ServerAction::NewTerminal => self.new_terminal_on(&id, tx),
+            ServerAction::OpenExternal => self.open_in_external_terminal(&id),
+            ServerAction::Mcp => self.open_mcp_server(id, tx),
+            ServerAction::Pin => self.toggle_pin(&id),
+            ServerAction::Edit => self.open_form(Some(&id), tx),
+            ServerAction::Duplicate => self.open_duplicate_form(&id, tx),
+            ServerAction::Delete => self.open_delete(id, tx),
+            ServerAction::Disconnect => self.disconnect(&id),
         }
     }
 
@@ -1288,10 +1238,13 @@ impl Workspace {
 
     pub fn open_dialog(&mut self, dialog: Dialog, tx: &mut Tx) {
         self.row_menu = None;
-        self.edits_popover = false;
         let focus = match &dialog {
             Dialog::Form(_) => form::input_key(Field::Name),
             Dialog::Prompt(prompt) if prompt.input.is_some() => crate::dialogs::PROMPT_INPUT.into(),
+            // It opens by itself: Return must not replace the remote file.
+            Dialog::Edit(crate::files::edits::EditDialog::Conflict(..)) => {
+                crate::files::edits::CANCEL.into()
+            }
             _ => crate::dialogs::CONFIRM.into(),
         };
         self.dialog = Some(dialog);
@@ -1304,7 +1257,8 @@ impl Workspace {
     }
 
     pub(crate) fn show_next_prompt(&mut self, tx: &mut Tx) {
-        if self.dialog.is_some() || self.mcp.is_open() {
+        // Go to keeps its keys: the prompt waits for it to close.
+        if self.dialog.is_some() || self.mcp.is_open() || self.palette.is_some() {
             return;
         }
         while let Some(request) = self.prompts.pop_front() {
@@ -1323,6 +1277,7 @@ impl Workspace {
                         request,
                         input,
                         rejected,
+                        since: Instant::now(),
                     })),
                     tx,
                 );
@@ -1349,6 +1304,7 @@ impl Workspace {
             return;
         }
         match self.dialog.as_mut() {
+            Some(Dialog::Prompt(prompt)) if prompt.guarded() => {}
             Some(Dialog::Prompt(_)) => {
                 if let Some(Dialog::Prompt(prompt)) = self.dialog.take() {
                     let prompt = *prompt;
@@ -1529,6 +1485,7 @@ impl Workspace {
             self.show_stderr = false;
         }
         self.selected = selected;
+        self.load_ssh_hosts();
         self.finish_dialog(tx);
         if let Some(server) = server.filter(|server| matches!(server.auth, Auth::Agent { .. }))
             && let Some(client) = self.client.clone()
@@ -1706,6 +1663,7 @@ impl Workspace {
         }
         self.quitting = true;
         self.dialog = None;
+        self.palette = None;
         self.prompts.clear();
         let mcp = self.mcp_live.stop();
         let terminals = self
@@ -1719,6 +1677,7 @@ impl Workspace {
             .filter_map(|pane| pane.close())
             .collect();
         self.connections.clear();
+        self.desk = None;
         self.files_quit();
         self.shutdown = Some(Shutdown {
             mcp,
@@ -1757,7 +1716,7 @@ impl Workspace {
     // ----- Keys -----
 
     /// Escape outside dialogs: closes the denial reason, ends a drag, then
-    /// closes the row menu and the Edits and Agents popovers.
+    /// closes the row menu and the Agents popover.
     pub fn escape(&mut self, tx: &mut Tx) -> bool {
         if self.close_mcp_denial(tx) {
             return true;
@@ -1770,7 +1729,6 @@ impl Workspace {
             self.dismiss_row_menu();
             return true;
         }
-        let edits = std::mem::take(&mut self.edits_popover);
-        self.dismiss_mcp_activity() || edits
+        self.dismiss_mcp_activity()
     }
 }

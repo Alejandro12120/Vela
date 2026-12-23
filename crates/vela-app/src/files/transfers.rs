@@ -1,10 +1,9 @@
-//! The transfer queue under the Files view. Jobs run on worker threads, which
-//! hand their events back in batches so a fast transfer redraws once per poll
-//! instead of once per event.
+//! What a Files view does besides copying: moves inside a pane, deletions and
+//! their dialogs, and its messages. The transfers it starts go to the
+//! [`queue`](super::queue).
 
 use std::{
-    borrow::Cow,
-    collections::{BTreeSet, HashMap},
+    collections::BTreeSet,
     ffi::OsStr,
     path::PathBuf,
     sync::Arc,
@@ -15,13 +14,12 @@ use rune::{El, Transition, Tx, col, el, row, text};
 use vela_core::{
     Session,
     text::visible,
-    transfer::{
-        Answer, Cancel, Choice, Conflict, Direction, Event, ItemResult, JobId, Spec, Status, Totals,
-    },
+    transfer::{Answer, Cancel, Choice, Conflict, Event, JobId, Spec},
 };
 
 use super::{
     Files, Job,
+    edits::EditJob,
     finder::{FinderOut, Purpose},
     metadata, move_paths,
     pane::MoveFiles,
@@ -31,147 +29,21 @@ use super::{
 use crate::{
     App,
     components::{
-        button::{ButtonStyle, Variant, button, danger, icon_button, icon_text_button},
-        modal, motion,
+        button::{Variant, button, danger, icon_button},
+        modal,
     },
-    dev,
     icons::{IconName, icon, sized},
     theme::{Theme, type_},
     worker::Inbox,
+    workspace::Workspace,
 };
 
-/// Tall enough for the history list and its button.
-const HISTORY_HEIGHT: f32 = 240.;
 /// Height of a one-line strip notice, set by its dismiss button.
 const NOTICE_HEIGHT: f32 = 30.;
 /// Line height of notice text, as the window sets it.
 const NOTICE_LINE: f32 = 18.;
 /// How long a transient notice stays.
 const NOTICE_TIME: Duration = Duration::from_secs(5);
-
-pub struct Row {
-    id: JobId,
-    direction: Direction,
-    relay: Option<String>,
-    staging: Option<Purpose>,
-    status: Status,
-    totals: Totals,
-    file: Option<(usize, PathBuf)>,
-    bytes: u64,
-    started: Option<Instant>,
-    speed: f64,
-    errors: usize,
-    details: Vec<String>,
-    cancel: Cancel,
-}
-
-impl Row {
-    fn new(id: JobId, direction: Direction, cancel: Cancel) -> Self {
-        Self {
-            id,
-            direction,
-            relay: None,
-            staging: None,
-            status: Status::Queued,
-            totals: Totals::default(),
-            file: None,
-            bytes: 0,
-            started: None,
-            speed: 0.,
-            errors: 0,
-            details: Vec::new(),
-            cancel,
-        }
-    }
-
-    fn update(&mut self, event: Event) {
-        match event {
-            Event::Status(status) => {
-                self.status = status;
-                if status == Status::Running {
-                    self.started = Some(Instant::now());
-                }
-            }
-            Event::Planned(totals) => self.totals = totals,
-            Event::File { index, path } => self.file = Some((index, path)),
-            Event::Progress { bytes } => {
-                self.bytes = bytes;
-                if let Some(started) = self.started {
-                    self.speed = bytes as f64 / started.elapsed().as_secs_f64().max(0.001) / 1e6;
-                }
-            }
-            Event::Item {
-                source,
-                result:
-                    ItemResult::Failed(reason)
-                    | ItemResult::Incomplete(reason)
-                    | ItemResult::Skipped(reason),
-                ..
-            } => {
-                // Uploads read from the local disk; the other sources are remote.
-                let source = if matches!(self.direction, Direction::Upload) {
-                    source.display().to_string()
-                } else {
-                    vela_core::path::remote_text(&source).into_owned()
-                };
-                self.details
-                    .push(visible(&format!("{source} · {reason}")).into_owned());
-            }
-            Event::Finished(summary) => {
-                self.status = summary.status;
-                self.errors = summary.errors;
-            }
-            _ => {}
-        }
-    }
-
-    fn progress(&self) -> f32 {
-        ratio(
-            self.bytes,
-            self.totals,
-            self.file
-                .as_ref()
-                .map_or(0, |(index, _)| index.saturating_sub(1)),
-        )
-    }
-
-    fn active(&self) -> bool {
-        matches!(self.status, Status::Preparing | Status::Running)
-    }
-}
-
-fn remove_row(rows: &mut Vec<Row>, indices: &mut HashMap<JobId, usize>, id: JobId) -> bool {
-    let Some(index) = indices.remove(&id) else {
-        return false;
-    };
-    rows.remove(index);
-    for (position, row) in rows.iter().enumerate().skip(index) {
-        indices.insert(row.id, position);
-    }
-    true
-}
-
-fn ratio(bytes: u64, totals: Totals, files: usize) -> f32 {
-    if totals.bytes > 0 {
-        (bytes as f32 / totals.bytes as f32).clamp(0., 1.)
-    } else if totals.files > 0 {
-        (files as f32 / totals.files as f32).clamp(0., 1.)
-    } else {
-        0.
-    }
-}
-
-fn status_label(status: Status, errors: usize) -> String {
-    match status {
-        Status::Queued => "Queued".into(),
-        Status::Preparing => "Preparing…".into(),
-        Status::Running => "In Progress".into(),
-        Status::Completed => "Completed".into(),
-        Status::CompletedWithErrors => format!("Completed with errors ({errors})"),
-        Status::Cancelled => "Canceled".into(),
-        Status::Error => "Error".into(),
-    }
-}
 
 pub struct Deletion {
     pub source: Source,
@@ -180,211 +52,108 @@ pub struct Deletion {
     pub pane: u64,
 }
 
+/// A conflict of a move inside a pane. Those of transfers are in the queue.
 struct PendingConflict {
-    job: Option<JobId>,
+    pane: u64,
     conflict: Conflict,
     allow_overwrite: bool,
 }
 
 pub enum TransferOrigin {
-    Pane,
     Session(Session),
     StagedUpload(Session, Arc<staging::Directory>),
     Relay {
         source: Session,
         destination: Session,
-        label: String,
     },
 }
 
+/// The file operations of one Files view that are not transfers, its messages
+/// and its way to the [`Queue`](super::queue::Queue), which has the transfers.
 pub struct Transfers {
-    session: Session,
-    rows: Vec<Row>,
-    row_indices: HashMap<JobId, usize>,
-    pub expanded: bool,
+    owner: String,
+    queue: Inbox<EditJob>,
     conflicts: Vec<PendingConflict>,
     pub deletion: Option<Deletion>,
-    apply_all: bool,
     pub error: Option<String>,
+    /// The height of its notice, as laid out.
+    error_height: f32,
     finder_notice: Option<(Instant, String)>,
     pub permissions: Option<super::permissions::PermissionsDialog>,
     inbox: Inbox<Job>,
 }
 
 impl Transfers {
-    pub fn new(session: Session, inbox: Inbox<Job>) -> Self {
+    pub fn new(inbox: Inbox<Job>) -> Self {
         Self {
-            session,
-            rows: Vec::new(),
-            row_indices: HashMap::new(),
-            expanded: dev::transfer_expanded(),
+            owner: String::new(),
+            queue: Inbox::default(),
             conflicts: Vec::new(),
             deletion: None,
-            apply_all: false,
             error: None,
+            error_height: 0.,
             finder_notice: None,
             permissions: None,
             inbox,
         }
     }
 
+    /// The room the notice of an error takes under the files.
+    pub fn banner_height(&self) -> f32 {
+        self.error.as_ref().map_or(0., |_| self.error_height)
+    }
+
+    /// Names the server whose Files view this is and the queue it hands its
+    /// transfers to.
+    pub fn attach(&mut self, owner: &str, queue: Inbox<EditJob>) {
+        self.owner = owner.to_owned();
+        self.queue = queue;
+    }
+
+    /// Pane `id` went with its connection: so does what it asked and said.
+    pub fn forget_pane(&mut self, id: u64) {
+        self.conflicts.retain(|conflict| conflict.pane != id);
+        self.deletion.take_if(|deletion| deletion.pane == id);
+        self.permissions.take_if(|dialog| dialog.pane() == id);
+        self.error = None;
+        self.finder_notice = None;
+    }
+
     pub fn has_dialog(&self) -> bool {
         !self.conflicts.is_empty() || self.deletion.is_some() || self.permissions.is_some()
     }
 
-    pub fn enqueue(&mut self, spec: Spec, target: u64) {
-        self.enqueue_using(TransferOrigin::Pane, spec, target);
-    }
-
     /// Queues a transfer; the pane `target` refreshes the folders it changed.
     pub fn enqueue_using(&mut self, origin: TransferOrigin, spec: Spec, target: u64) {
-        let default_session = self.session.clone();
-        self.inbox.spawn_with("transfer", move |inbox| {
-            let direction = spec.direction;
-            let mut changed = BTreeSet::from([spec.destination.clone()]);
-            let mut staging = None;
-            let (job, relay) = crate::worker::block_on(async {
-                match origin {
-                    TransferOrigin::Pane => (default_session.enqueue_transfer(spec).await, None),
-                    TransferOrigin::Session(session) => {
-                        (session.enqueue_transfer(spec).await, None)
-                    }
-                    TransferOrigin::StagedUpload(session, directory) => {
-                        staging = Some(directory);
-                        (session.enqueue_transfer(spec).await, None)
-                    }
-                    TransferOrigin::Relay {
-                        source,
-                        destination,
-                        label,
-                    } => (
-                        destination
-                            .enqueue_relay(source, spec.sources, spec.destination)
-                            .await,
-                        Some(label),
-                    ),
-                }
-            });
-            // The queued upload owns the staged paths until it stops using them.
-            let _staging = staging;
-            let job = match job {
-                Ok(job) => job,
-                Err(error) => {
-                    let error = error.to_string();
-                    inbox.push(Box::new(move |files: &mut Files, _: &mut Tx| {
-                        files.transfers.error = Some(error);
-                    }));
-                    return;
-                }
-            };
-            let id = job.id;
-            let cancel = job.cancel.clone();
-            inbox.push(Box::new(move |files: &mut Files, _: &mut Tx| {
-                let mut row = Row::new(id, direction, cancel);
-                row.relay = relay;
-                files.transfers.push_row(row);
+        let owner = self.owner.clone();
+        self.queue
+            .push(Box::new(move |ws: &mut Workspace, _: &mut Tx| {
+                ws.start_transfer(&owner, origin, spec, target)
             }));
-            let mut finished = false;
-            while let Ok(first) = crate::worker::block_on(job.events.recv()) {
-                let mut events = vec![first];
-                while let Ok(next) = job.events.try_recv() {
-                    events.push(next);
-                }
-                for event in &events {
-                    if let Event::Item {
-                        destination: Some(path),
-                        ..
-                    } = event
-                        && let Some(parent) = path.parent()
-                    {
-                        changed.insert(parent.to_owned());
-                    }
-                    finished |= matches!(event, Event::Finished(_));
-                }
-                inbox.push(Box::new(move |files: &mut Files, _: &mut Tx| {
-                    files.transfers.job_events(id, events)
-                }));
-                if finished {
-                    break;
-                }
-            }
-            inbox.push(Box::new(move |files: &mut Files, _: &mut Tx| {
-                if let Some(row) = files.transfers.row_mut(id)
-                    && matches!(
-                        row.status,
-                        Status::Queued | Status::Preparing | Status::Running
-                    )
-                {
-                    row.status = Status::Error;
-                    row.details
-                        .push("The session ended during the transfer.".into());
-                    files.transfers.remove_job_conflicts(id);
-                }
-                if let Some(pane) = files.pane_mut(target) {
-                    pane.refresh_changed(changed, None);
-                }
-            }));
-        });
-    }
-
-    fn job_events(&mut self, id: JobId, events: Vec<Event>) {
-        for event in events {
-            if dev::logging() {
-                dev::log(format_args!("job {id}: {event:?}"));
-            }
-            let finished = matches!(event, Event::Finished(_));
-            if let Event::Conflict(conflict) = event {
-                self.conflicts.push(PendingConflict {
-                    job: Some(id),
-                    conflict,
-                    allow_overwrite: true,
-                });
-                continue;
-            }
-            self.update_row(id, event);
-            if finished {
-                self.remove_job_conflicts(id);
-            }
-        }
     }
 
     pub fn track_stage(&mut self, id: JobId, cancel: Cancel, purpose: Purpose) {
         self.error = None;
         self.finder_notice = None;
-        let mut row = Row::new(id, Direction::Download, cancel);
-        row.staging = Some(purpose);
-        self.push_row(row);
+        let owner = self.owner.clone();
+        self.queue
+            .push(Box::new(move |ws: &mut Workspace, _: &mut Tx| {
+                ws.track_stage(&owner, id, cancel, purpose)
+            }));
     }
 
-    /// Drops the row of a speculative drag stage that nobody asked to see: one
-    /// the user's drop made redundant, or one too large to offer outside Vela.
     pub fn discard_stage(&mut self, id: JobId) {
-        remove_row(&mut self.rows, &mut self.row_indices, id);
+        self.queue
+            .push(Box::new(move |ws: &mut Workspace, _: &mut Tx| {
+                ws.discard_stage(id)
+            }));
     }
 
     pub fn stage_event(&mut self, id: JobId, event: Event) {
-        self.update_row(id, event);
-    }
-
-    fn push_row(&mut self, row: Row) {
-        self.row_indices.insert(row.id, self.rows.len());
-        self.rows.push(row);
-    }
-
-    fn row_mut(&mut self, id: JobId) -> Option<&mut Row> {
-        self.rows.get_mut(*self.row_indices.get(&id)?)
-    }
-
-    fn update_row(&mut self, id: JobId, event: Event) -> bool {
-        let Some(row) = self.row_mut(id) else {
-            return false;
-        };
-        row.update(event);
-        true
-    }
-
-    fn remove_job_conflicts(&mut self, id: JobId) {
-        self.conflicts.retain(|pending| pending.job != Some(id));
+        self.queue
+            .push(Box::new(move |ws: &mut Workspace, _: &mut Tx| {
+                ws.stage_event(id, event)
+            }));
     }
 
     pub fn finder(&mut self, out: FinderOut, tx: &mut Tx) {
@@ -397,7 +166,6 @@ impl Transfers {
         }
     }
 
-    #[cfg(all(test, unix))]
     pub fn notice(&self) -> Option<&str> {
         self.finder_notice
             .as_ref()
@@ -442,14 +210,15 @@ impl Transfers {
         }
     }
 
-    pub fn answer(&mut self, choice: Choice) {
+    /// Answers the first conflict of a move.
+    pub fn answer(&mut self, choice: Choice, apply_to_all: bool) {
         if !self.conflicts.is_empty() {
             if choice == Choice::Overwrite && !self.conflicts[0].allow_overwrite {
                 return;
             }
             self.conflicts.remove(0).conflict.answer(Answer {
                 choice,
-                apply_to_all: std::mem::take(&mut self.apply_all),
+                apply_to_all,
             });
         }
     }
@@ -457,11 +226,7 @@ impl Transfers {
     /// Moves `files` within `source`, asking about conflicts; `pane` then
     /// refreshes the folders involved.
     pub fn move_paths(&mut self, source: Source, files: MoveFiles, pane: u64) {
-        let MoveFiles {
-            sources,
-            folder,
-            also_refresh,
-        } = files;
+        let MoveFiles { sources, folder } = files;
         self.inbox.spawn_with("move", move |inbox| {
             let ask_inbox = inbox.clone();
             let outcome = crate::worker::block_on(move_paths::run(
@@ -471,7 +236,7 @@ impl Transfers {
                 |conflict, allow_overwrite| {
                     ask_inbox.push(Box::new(move |files: &mut Files, _: &mut Tx| {
                         files.transfers.conflicts.push(PendingConflict {
-                            job: None,
+                            pane,
                             conflict,
                             allow_overwrite,
                         });
@@ -480,15 +245,13 @@ impl Transfers {
                 },
             ));
             inbox.push(Box::new(move |files: &mut Files, _: &mut Tx| {
+                // The pane may have gone with its connection.
+                let Some(pane) = files.pane_mut(pane) else {
+                    return;
+                };
+                pane.refresh_after_move(outcome.parents, outcome.moved);
                 files.transfers.error =
                     (!outcome.errors.is_empty()).then(|| outcome.errors.join("\n"));
-                if let Some(peer) = also_refresh.and_then(|peer| files.pane_mut(peer)) {
-                    let changed: Vec<_> = outcome.parents.iter().cloned().collect();
-                    peer.refresh_peer(&changed);
-                }
-                if let Some(pane) = files.pane_mut(pane) {
-                    pane.refresh_after_move(outcome.parents, outcome.moved);
-                }
             }));
         });
     }
@@ -515,8 +278,9 @@ impl Transfers {
                     }
                     match trash.trash(&path) {
                         Ok(_) => removed.push(path),
-                        Err(error) => errors
-                            .push(visible(&format!("{} · {error}", path.display())).into_owned()),
+                        Err(error) => {
+                            errors.push(problem(&path.display().to_string(), &error.to_string()))
+                        }
                     }
                 }
             } else {
@@ -526,408 +290,86 @@ impl Transfers {
                     }
                     match crate::worker::block_on(deletion.source.delete(path.clone())) {
                         Ok(()) => removed.push(path),
-                        Err(error) => errors.push(
-                            visible(&format!(
-                                "{} · {error}",
-                                vela_core::path::remote_text(&path)
-                            ))
-                            .into_owned(),
-                        ),
+                        Err(error) => errors.push(problem(
+                            &vela_core::path::remote_text(&path),
+                            &error.to_string(),
+                        )),
                     }
                 }
             }
             let pane = deletion.pane;
             Box::new(move |files: &mut Files, _: &mut Tx| {
+                let Some(pane) = files.pane_mut(pane) else {
+                    return;
+                };
+                pane.refresh_changed(parents, None);
                 files.transfers.error = (!errors.is_empty()).then(|| errors.join("\n"));
-                if let Some(pane) = files.pane_mut(pane) {
-                    pane.refresh_changed(parents, None);
-                }
             })
         });
     }
-
-    /// Escape in a dialog: cancel the job with the conflict, or the deletion.
-    pub fn escape(&mut self) {
-        if !self.conflicts.is_empty() {
-            self.answer(Choice::Cancel);
-        } else {
-            self.deletion = None;
-        }
-    }
-
-    pub fn toggle_policy(&mut self) {
-        self.apply_all = !self.apply_all;
-    }
-
-    /// Clear: forget finished jobs.
-    pub fn clear(&mut self) {
-        self.rows
-            .retain(|row| row.active() || row.status == Status::Queued);
-        self.row_indices = self
-            .rows
-            .iter()
-            .enumerate()
-            .map(|(i, row)| (row.id, i))
-            .collect();
-    }
-
-    pub fn cancel_active(&self) {
-        if let Some(row) = self.rows.iter().find(|row| row.active()) {
-            row.cancel.cancel();
-        }
-    }
 }
 
-/// The strip's caption: the active job's progress, else the last notice or status.
-fn caption(queue: &Transfers, active: Option<&Row>, progress: f32) -> String {
-    active.map_or_else(
-        || {
-            if let Some((_, notice)) = &queue.finder_notice {
-                return notice.clone();
-            }
-            queue.rows.last().map_or_else(
-                || "Transfers".into(),
-                |row| {
-                    // Why it failed, while the history that says it is closed.
-                    let status = status_label(row.status, row.errors);
-                    match row.details.first().filter(|_| !queue.expanded) {
-                        Some(reason) => format!("{status} · {}", reason.replace('\n', ": ")),
-                        None => status,
-                    }
-                },
-            )
-        },
-        |row| {
-            if let Some(purpose) = row.staging {
-                return format!("{} · {:.0} %", purpose.caption(), progress * 100.);
-            }
-            match &row.file {
-                Some((index, file)) => {
-                    let verb = match row.direction {
-                        Direction::Upload => Cow::Borrowed("Uploading"),
-                        Direction::Download => Cow::Borrowed("Downloading"),
-                        Direction::Relay => Cow::Owned(format!(
-                            "Copying {}",
-                            row.relay.as_deref().unwrap_or_default()
-                        )),
-                    };
-                    let name = file.file_name().unwrap_or(file.as_os_str());
-                    let name = name.to_string_lossy();
-                    let name = visible(&name);
-                    let speed = format!("{:.1}", row.speed);
-                    format!(
-                        "{verb} {index} of {} · {name} · {speed} MB/s · {:.0} %",
-                        row.totals.files,
-                        progress * 100.
-                    )
+/// A path and what went wrong with it, on one line.
+fn problem(path: &str, error: &str) -> String {
+    format!("{} · {}", visible(path), super::queue::one_line(error))
+}
+
+/// The banner over the dock with the errors of a move, a deletion or a change
+/// of permissions.
+pub fn banner(files: &Transfers, server: &str, t: &Theme) -> Option<El> {
+    let error = files.error.as_ref()?;
+    let dismiss = server.to_owned();
+    let measured = server.to_owned();
+    // The 30 px dismiss button sets the height of a one-line notice. The
+    // icon is centred in that height and the text sits half a line below its
+    // top, so a wrapped message keeps both on its first line.
+    Some(
+        row()
+            .key("transfer-error")
+            .on_layout(move |s: &mut App, rect: [f32; 4]| {
+                if let Some(files) = s.ws.files_mut(&measured) {
+                    files.transfers.error_height = rect[3];
                 }
-                None => row.relay.as_ref().map_or_else(
-                    || status_label(row.status, row.errors),
-                    |relay| format!("Copying {relay} · {}", status_label(row.status, row.errors)),
-                ),
-            }
-        },
-    )
-}
-
-fn files_mut<'a>(s: &'a mut App, server: &str) -> Option<&'a mut Files> {
-    s.ws.files_mut(server)
-}
-
-/// The strip under the panes: the active job with Cancel and its progress,
-/// the history disclosure, a transient notice and the error banner.
-pub fn strip(queue: &Transfers, server: &str, width: f32, t: &Theme) -> El {
-    let active = queue.rows.iter().find(|row| row.active());
-    let progress = active.map_or(0., Row::progress);
-    let caption = caption(queue, active, progress);
-    let shown = !queue.rows.is_empty() || queue.error.is_some() || queue.finder_notice.is_some();
-    // Its parts come and go one above another, so each has a key and goes at
-    // once; the panes take the room it leaves.
-    let mut strip = col()
-        .key("transfer-strip")
-        .child_exit(Transition::none())
-        .w_full();
-    if shown {
-        strip = strip
+            })
+            .w_full()
             .border_sides([1., 0., 0., 0.], t.border)
-            .fill(t.content(t.raised));
-    }
-    if !queue.rows.is_empty() {
-        let toggle = server.to_owned();
-        let cancel = server.to_owned();
-        let label = if queue.expanded {
-            "Hide Transfers"
-        } else {
-            "Show Transfers"
-        };
-        strip = strip.child(
-            row()
-                .key("transfer-summary")
-                .child_exit(Transition::none())
-                .h(36.)
-                .items_center()
-                .gap(8.)
-                .px(8.)
-                .child(
-                    el().key("transfer-disclosure")
-                        .role("button")
-                        .label("Transfer Queue")
-                        .expanded(queue.expanded)
-                        .help(label)
-                        .focusable(true)
-                        .w(26.)
-                        .h(26.)
-                        .center()
-                        .radius(6.)
-                        .ghost_button(t)
-                        .child(
-                            icon(if queue.expanded {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            })
-                            .color(t.secondary_text),
-                        )
-                        .on_press(move |s: &mut App| {
-                            if let Some(files) = files_mut(s, &toggle) {
-                                files.transfers.expanded = !files.transfers.expanded;
-                            }
-                        }),
+            .fill(t.content(t.raised))
+            .items_start()
+            .gap(8.)
+            .px(8.)
+            .py(4.)
+            .child(
+                row()
+                    .h(NOTICE_HEIGHT)
+                    .items_center()
+                    .child(icon(IconName::Error).color(t.danger)),
+            )
+            .child(
+                text(error.as_str())
+                    .font(type_::BODY.lh(NOTICE_LINE))
+                    .color(t.danger)
+                    .grow(1.)
+                    .shrink()
+                    .min_w(0.)
+                    .py((NOTICE_HEIGHT - NOTICE_LINE) / 2.)
+                    .wrap(),
+            )
+            .child(
+                icon_button(
+                    "dismiss-error",
+                    "Close",
+                    IconName::Close,
+                    Variant::Secondary,
+                    t,
                 )
-                .child(
-                    text(caption)
-                        .font(type_::BODY)
-                        .color(t.text)
-                        .grow(1.)
-                        .shrink()
-                        .min_w(0.)
-                        .truncate(),
-                )
-                .children(active.map(|_| {
-                    icon_text_button(
-                        "stop-job",
-                        IconName::Close,
-                        "Cancel",
-                        Variant::Secondary,
-                        None,
-                        t,
-                    )
-                    .h(25.)
-                    .on_press(move |s: &mut App| {
-                        if let Some(files) = files_mut(s, &cancel) {
-                            files.transfers.cancel_active();
-                        }
-                    })
-                })),
-        );
-    }
-    if active.is_some() {
-        let track = (width - 16.).max(0.);
-        strip = strip.child(
-            el().key("transfer-track")
-                .mx(8.)
-                .mb(4.)
-                .h(3.)
-                .radius(3.)
-                .fill(t.selection)
-                .child(
-                    // The fill springs to each new value, so it never jumps.
-                    el().key("transfer-progress")
-                        .h(3.)
-                        .radius(3.)
-                        .fill(t.accent)
-                        .animated_width(track * progress.clamp(0., 1.), motion::spring()),
-                ),
-        );
-    }
-    if !queue.rows.is_empty() {
-        // The region takes the history's own height, up to HISTORY_HEIGHT. A
-        // closed history is inert and hidden; it stays mounted so closing still
-        // animates.
-        let mut content = history(queue, server, t);
-        if !queue.expanded {
-            content = content.inert().a11y_hidden();
-        }
-        strip = strip.child(
-            el().key("transfer-history-region")
-                .w_full()
-                .max_h(HISTORY_HEIGHT)
-                .animated_height_auto(queue.expanded, motion::spring())
-                .child(content),
-        );
-    }
-    if let Some((_, notice)) = queue
-        .finder_notice
-        .as_ref()
-        .filter(|_| active.is_some() || queue.rows.is_empty())
-    {
-        strip = strip.child(
-            text(notice.as_str())
-                .key("transfer-notice")
-                .font(type_::META)
-                .color(t.secondary_text)
-                .px(8.)
-                .py(4.),
-        );
-    }
-    if let Some(error) = &queue.error {
-        let dismiss = server.to_owned();
-        // The 30 px dismiss button sets the height of a one-line notice. The
-        // icon is centred in that height and the text sits half a line
-        // below its top, so a wrapped message keeps both on its first line.
-        strip = strip.child(
-            row()
-                .key("transfer-error")
-                .items_start()
-                .gap(8.)
-                .px(8.)
-                .py(4.)
-                .child(
-                    row()
-                        .h(NOTICE_HEIGHT)
-                        .items_center()
-                        .child(icon(IconName::Error).color(t.danger)),
-                )
-                .child(
-                    text(error.as_str())
-                        .font(type_::BODY.lh(NOTICE_LINE))
-                        .color(t.danger)
-                        .grow(1.)
-                        .shrink()
-                        .min_w(0.)
-                        .py((NOTICE_HEIGHT - NOTICE_LINE) / 2.)
-                        .wrap(),
-                )
-                .child(
-                    icon_button(
-                        "dismiss-error",
-                        "Close",
-                        IconName::Close,
-                        Variant::Secondary,
-                        t,
-                    )
-                    .help("Dismiss")
-                    .w(28.)
-                    .px(0.)
-                    .on_press(move |s: &mut App| {
-                        if let Some(files) = files_mut(s, &dismiss) {
-                            files.transfers.error = None;
-                        }
-                    }),
-                ),
-        );
-    }
-    strip
-}
-
-fn history(queue: &Transfers, server: &str, t: &Theme) -> El {
-    let clear = server.to_owned();
-    let mut list = col()
-        .key("transfer-history")
-        .child_exit(Transition::none())
-        .w_full()
-        .max_h(170.)
-        .px(8.)
-        .scroll(rune::ScrollSpec::default());
-    for row in &queue.rows {
-        let details = row.details.len();
-        list = list.child(history_heading(row, details == 0, t));
-        for (index, detail) in row.details.iter().enumerate() {
-            let mut line = text(detail.as_str())
-                .key(format!("transfer-job/{}/{index}", row.id))
-                .font(type_::META)
-                .color(t.secondary_text);
-            if index + 1 == details {
-                line = line.pb(4.);
-            }
-            list = list.child(line);
-        }
-    }
-    col().w_full().child(list).child(
-        row().w_full().justify_end().padding(8.).child(
-            button("clear-jobs", "Clear", Variant::Secondary, t)
-                .h(25.)
+                .help("Dismiss")
+                .w(28.)
+                .px(0.)
                 .on_press(move |s: &mut App| {
-                    if let Some(files) = files_mut(s, &clear) {
-                        files.transfers.clear();
+                    if let Some(files) = s.ws.files_mut(&dismiss) {
+                        files.transfers.error = None;
                     }
                 }),
-        ),
-    )
-}
-
-fn history_heading(item: &Row, has_bottom_pad: bool, t: &Theme) -> El {
-    let (direction, direction_icon) = match item.direction {
-        Direction::Upload => (Cow::Borrowed("Upload"), IconName::Upload),
-        Direction::Download => (Cow::Borrowed("Download"), IconName::Download),
-        Direction::Relay => (
-            Cow::Owned(format!(
-                "Copy {}",
-                item.relay.as_deref().unwrap_or_default()
-            )),
-            IconName::Copy,
-        ),
-    };
-    let (status_icon, status_color) = match item.status {
-        Status::Completed => (Some(IconName::Check), t.success),
-        Status::CompletedWithErrors | Status::Error => (Some(IconName::Error), t.danger),
-        Status::Preparing | Status::Running => (Some(IconName::Spinner), t.secondary_text),
-        Status::Queued | Status::Cancelled => (None, t.secondary_text),
-    };
-    let files = if item.totals.files == 1 {
-        "1 file".into()
-    } else {
-        format!("{} files", item.totals.files)
-    };
-    let bytes = metadata::format_size(item.totals.bytes);
-    let mut heading = col()
-        .key(format!("transfer-job/{}", item.id))
-        .w_full()
-        .border_sides([1., 0., 0., 0.], t.border)
-        .pt(4.);
-    if has_bottom_pad {
-        heading = heading.pb(4.);
-    }
-    heading.child(
-        row()
-            .w_full()
-            .justify_between()
-            .gap(8.)
-            .child(
-                row()
-                    .items_center()
-                    .gap(8.)
-                    .min_w(0.)
-                    .shrink()
-                    .child(icon(direction_icon).color(t.secondary_text))
-                    .child(
-                        text(format!("{direction} · {files} · {bytes}"))
-                            .font(type_::BODY)
-                            .color(t.text)
-                            .shrink()
-                            .min_w(0.)
-                            .truncate(),
-                    ),
-            )
-            .child(
-                row()
-                    .child_exit(Transition::none())
-                    .items_center()
-                    .gap(4.)
-                    .children(status_icon.map(|name| {
-                        let glyph = sized(name, 14.).key("icon").color(status_color);
-                        if name == IconName::Spinner {
-                            motion::spin(glyph)
-                        } else {
-                            glyph
-                        }
-                    }))
-                    .child(
-                        text(status_label(item.status, item.errors))
-                            .key("label")
-                            .font(type_::BODY)
-                            .color(status_color),
-                    ),
             ),
     )
 }
@@ -950,18 +392,57 @@ fn dialog_button(key: &'static str, label: &'static str, t: &Theme) -> El {
     button(key, label, Variant::Secondary, t)
 }
 
-/// The conflict or delete confirmation over the window, if one is pending.
-pub fn dialog(queue: &Transfers, server: &str, t: &Theme) -> Option<El> {
-    let on = |server: &str, f: fn(&mut Transfers)| {
-        let server = server.to_owned();
-        move |s: &mut App, _: &mut Tx| {
-            if let Some(files) = files_mut(s, &server) {
-                f(&mut files.transfers);
+/// What a conflict on screen belongs to.
+#[derive(Clone)]
+enum Asker {
+    /// A transfer, by its row in the queue.
+    Transfer(u64),
+    /// A move in this server's Files view.
+    Move(String),
+}
+
+impl Workspace {
+    fn answer_conflict(&mut self, asker: &Asker, choice: Choice) {
+        match asker {
+            Asker::Transfer(row) => self.answer_question(*row, choice),
+            Asker::Move(server) => {
+                let all = std::mem::take(&mut self.queue.apply_all);
+                if let Some(files) = self.files_mut(server) {
+                    files.transfers.answer(choice, all);
+                }
             }
         }
+    }
+}
+
+/// The conflict or delete confirmation over the window, if the page has one to
+/// show.
+pub fn dialog(ws: &Workspace, t: &Theme) -> Option<El> {
+    let page = ws.page_files();
+    let server = page.map_or("", |(owner, _)| owner);
+    let files = page.map(|(_, files)| &files.transfers);
+    if files.is_some_and(|files| files.permissions.is_some()) {
+        return None;
+    }
+    let conflict = match files.and_then(|files| files.conflicts.first()) {
+        Some(pending) => Some((
+            &pending.conflict,
+            pending.allow_overwrite,
+            Asker::Move(server.to_owned()),
+        )),
+        None => ws
+            .shown_question()
+            .map(|question| (&question.conflict, true, Asker::Transfer(question.row))),
     };
-    if let Some(pending) = queue.conflicts.first() {
-        let conflict = &pending.conflict;
+    if let Some((conflict, allow_overwrite, asker)) = conflict {
+        let answer = |choice: Choice| {
+            let asker = asker.clone();
+            move |s: &mut App, _: &mut Tx| s.ws.answer_conflict(&asker, choice)
+        };
+        let route = match asker {
+            Asker::Transfer(row) => ws.queue.row(row),
+            Asker::Move(_) => None,
+        };
         let now = SystemTime::now().into();
         let metadata_row = |label: &'static str, entry: &vela_core::Entry| {
             row()
@@ -980,10 +461,21 @@ pub fn dialog(queue: &Transfers, server: &str, t: &Theme) -> Option<El> {
                     .min_w(0.),
                 )
         };
-        let apply = on(server, Transfers::toggle_policy);
         let body = col()
             .key("transfer-conflict")
             .gap(8.)
+            .children(route.map(|row| {
+                text(format!("{} → {}", row.from.name(), row.to.name()))
+                    .font(type_::BODY)
+                    .color(t.secondary_text)
+                    .truncate()
+            }))
+            .children(conflict.incomplete.then(|| {
+                text("An earlier attempt left this file incomplete.")
+                    .font(type_::BODY)
+                    .color(t.warning)
+                    .wrap()
+            }))
             .child(metadata_row("Source", &conflict.source))
             .child(metadata_row("Destination", &conflict.existing))
             .child(
@@ -991,7 +483,7 @@ pub fn dialog(queue: &Transfers, server: &str, t: &Theme) -> Option<El> {
                     .key("apply-all")
                     .role("checkbox")
                     .label("Apply to all conflicts in this job")
-                    .checked(queue.apply_all)
+                    .checked(ws.queue.apply_all)
                     .focusable(true)
                     .items_center()
                     .gap(8.)
@@ -1005,7 +497,7 @@ pub fn dialog(queue: &Transfers, server: &str, t: &Theme) -> Option<El> {
                             .radius(4.)
                             .border(1., t.control_border)
                             .children(
-                                queue
+                                ws.queue
                                     .apply_all
                                     .then(|| sized(IconName::Check, 12.).color(t.text)),
                             ),
@@ -1016,7 +508,7 @@ pub fn dialog(queue: &Transfers, server: &str, t: &Theme) -> Option<El> {
                             .color(t.text)
                             .a11y_hidden(),
                     )
-                    .on_press(apply),
+                    .on_press(|s: &mut App| s.ws.queue.apply_all = !s.ws.queue.apply_all),
             );
         let choices = [
             ("Overwrite", Choice::Overwrite),
@@ -1026,27 +518,15 @@ pub fn dialog(queue: &Transfers, server: &str, t: &Theme) -> Option<El> {
         // Cancel stands apart from the three answers, first as in every dialog.
         let footer = modal::footer()
             .child_exit(Transition::none())
-            .child(dialog_button("cancel-transfer", "Cancel Job", t).on_press({
-                let server = server.to_owned();
-                move |s: &mut App| {
-                    if let Some(files) = files_mut(s, &server) {
-                        files.transfers.answer(Choice::Cancel);
-                    }
-                }
-            }))
+            .child(
+                dialog_button("cancel-transfer", "Cancel Job", t).on_press(answer(Choice::Cancel)),
+            )
             .child(el().grow(1.))
             .children(
                 choices
                     .into_iter()
-                    .filter(|(_, choice)| *choice != Choice::Overwrite || pending.allow_overwrite)
-                    .map(|(label, choice)| {
-                        let server = server.to_owned();
-                        dialog_button(label, label, t).on_press(move |s: &mut App| {
-                            if let Some(files) = files_mut(s, &server) {
-                                files.transfers.answer(choice);
-                            }
-                        })
-                    }),
+                    .filter(|(_, choice)| *choice != Choice::Overwrite || allow_overwrite)
+                    .map(|(label, choice)| dialog_button(label, label, t).on_press(answer(choice))),
             );
         let title = format!(
             "“{}” already exists at the destination",
@@ -1060,10 +540,19 @@ pub fn dialog(queue: &Transfers, server: &str, t: &Theme) -> Option<El> {
             footer,
             t,
             false,
-            on(server, Transfers::escape),
+            answer(Choice::Cancel),
         ));
     }
-    let deletion = queue.deletion.as_ref()?;
+    let deletion = files?.deletion.as_ref()?;
+    let on = |server: &str, f: fn(&mut Transfers)| {
+        let server = server.to_owned();
+        move |s: &mut App, _: &mut Tx| {
+            if let Some(files) = s.ws.files_mut(&server) {
+                f(&mut files.transfers);
+            }
+        }
+    };
+    let keep: fn(&mut Transfers) = |files| files.deletion = None;
     let count = deletion.paths.len();
     let items = if let [path] = deletion.paths.as_slice() {
         format!(
@@ -1095,7 +584,7 @@ pub fn dialog(queue: &Transfers, server: &str, t: &Theme) -> Option<El> {
     }
     .on_press(on(server, Transfers::delete));
     let footer = modal::footer()
-        .child(dialog_button("cancel-delete", "Cancel", t).on_press(on(server, Transfers::escape)))
+        .child(dialog_button("cancel-delete", "Cancel", t).on_press(on(server, keep)))
         .child(confirm);
     Some(modal::overlay(
         "transfer-dialog",
@@ -1105,72 +594,6 @@ pub fn dialog(queue: &Transfers, server: &str, t: &Theme) -> Option<El> {
         footer,
         t,
         false,
-        on(server, Transfers::escape),
+        on(server, keep),
     ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn queue_status_and_progress() {
-        assert_eq!(status_label(Status::Queued, 0), "Queued");
-        assert_eq!(
-            status_label(Status::CompletedWithErrors, 2),
-            "Completed with errors (2)"
-        );
-        assert_eq!(
-            ratio(
-                40,
-                Totals {
-                    files: 1,
-                    bytes: 100
-                },
-                0
-            ),
-            0.4
-        );
-        assert_eq!(ratio(0, Totals { files: 2, bytes: 0 }, 1), 0.5);
-        assert_eq!(
-            ratio(
-                100,
-                Totals {
-                    files: 1,
-                    bytes: 50
-                },
-                0
-            ),
-            1.
-        );
-    }
-
-    fn stage_row(id: JobId) -> Row {
-        let mut row = Row::new(
-            id,
-            Direction::Download,
-            vela_core::transfer::Cancel::default(),
-        );
-        row.staging = Some(Purpose::Drag);
-        row.status = Status::Preparing;
-        row
-    }
-
-    #[test]
-    fn removing_a_row_keeps_the_others_addressable() {
-        let mut rows: Vec<_> = (1..=4).map(stage_row).collect();
-        let mut indices: HashMap<_, _> = rows
-            .iter()
-            .enumerate()
-            .map(|(index, row)| (row.id, index))
-            .collect();
-
-        assert!(remove_row(&mut rows, &mut indices, 2));
-        assert!(!remove_row(&mut rows, &mut indices, 2));
-        assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), [1, 3, 4]);
-        for row in &rows {
-            assert_eq!(rows[indices[&row.id]].id, row.id);
-        }
-        assert!(!indices.contains_key(&2));
-    }
 }

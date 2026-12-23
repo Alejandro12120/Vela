@@ -1,11 +1,15 @@
 //! Vela's desktop UI, on the Rune toolkit.
 
+mod activity;
 mod components;
 mod details;
 mod dev;
 mod dialogs;
+mod disconnected;
+mod dock;
 mod external_terminal;
 mod files;
+mod first_run;
 mod fonts;
 mod form;
 pub mod heap;
@@ -14,8 +18,11 @@ mod keys;
 #[cfg(all(target_os = "macos", not(test)))]
 mod macos;
 mod mcp;
+mod palette;
 mod security;
 mod server_icons;
+mod server_menu;
+mod server_search;
 mod settings;
 mod sidebar;
 mod terminal;
@@ -259,38 +266,30 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     {
         layers.push(security::card(security, &t));
     }
-    layers.extend(details::edits_popover(ws, &t));
-    if let Some(server) = ws.selected_server()
-        && let Some(Connection::Connected { files, view, .. }) = ws.connections.get(&server.id)
-    {
-        if *view == SessionView::Files {
+    if let Some((owner, files)) = ws.page_files() {
+        if details::shows_files(ws) {
             layers.extend(files::view::menus(
                 files,
-                &ws.left_picker(&server.id),
+                &ws.pickers(owner),
                 ws.terminals_shared.external.selected(),
                 &t,
             ));
         }
-        layers.extend(files::transfers::dialog(&files.transfers, &server.id, &t));
         if let Some(dialog) = &files.transfers.permissions {
-            layers.push(files::permissions::view(dialog, &server.id, &t));
+            layers.push(files::permissions::view(dialog, owner, &t));
         }
     }
+    // A question that comes up while Go to is open waits for it to close.
+    if ws.palette.is_none() {
+        layers.extend(files::transfers::dialog(ws, &t));
+    }
     layers.extend(settings::view(ws, &t));
+    layers.extend(palette::view(ws, &t));
     // Above Settings, so requests can be answered there too.
     layers.extend(mcp::live::view(ws, &t, cx));
     layers.extend(dialogs::view(ws, &t));
     layers.extend(mcp::view(ws, &t));
-    if let Some(menu) = &ws.row_menu
-        && let Some(server) = ws.servers.iter().find(|server| server.id == menu.id)
-    {
-        layers.push(sidebar::row_menu(
-            menu,
-            server,
-            ws.connections.get(&menu.id),
-            &t,
-        ));
-    }
+    layers.extend(server_menu::view(ws, &t));
     layers.extend(mcp::menu(ws, &t));
     layers.extend(mcp::tip(ws, &t));
     root = if titlebar_height > 0. {
@@ -327,7 +326,7 @@ fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
     if let Some((colors, glassy)) = s.terminal_theme.get() {
         s.ws.set_terminal_theme(colors, glassy);
     }
-    let changed = changed | s.ws.poll(tx);
+    let changed = changed | s.ws.poll(tx) | s.ws.close_orphan_menu();
     sync_window(s, tx);
     #[cfg(all(target_os = "macos", not(test)))]
     if s.window.is_some_and(|(transparent, _)| transparent) {
@@ -365,10 +364,11 @@ fn sync_window(s: &mut App, tx: &mut Tx) {
     }
 }
 
-/// Marked text and commits from the input method, for the focused terminal.
-fn on_ime(s: &mut App, ime: &Ime, _: &mut Tx) -> bool {
+/// Marked text and commits from the input method, for the focused terminal or
+/// file list.
+fn on_ime(s: &mut App, ime: &Ime, tx: &mut Tx) -> bool {
     let Some(pane) = s.ws.focused_terminal_mut() else {
-        return false;
+        return s.ws.filter_ime(ime, tx);
     };
     match ime {
         Ime::Preedit(text, ..) => pane.preedit(text),
@@ -412,8 +412,11 @@ fn trace_key(s: &mut App, event: &KeyEvent) {
         match &event.key {
             Key::Command('1') => "workspace::ShowFiles",
             Key::Command('2') => "workspace::ShowTerminal",
+            Key::Command('3') => "workspace::ShowBoth",
+            Key::Function(6) => "workspace::SwitchFocus",
             Key::Command('s') => "workspace::ToggleSidebar",
             Key::Command(',') => "workspace::OpenSettings",
+            Key::Command('k') => "workspace::GoTo",
             _ => "none",
         }
     };
@@ -454,15 +457,27 @@ fn on_quit_cleanup(s: &mut App, cleanup: QuitCleanup, _: &mut Tx) {
     }
 }
 
-/// Workspace shortcuts: Cmd/Ctrl+1 and +2 switch views, +S toggles the sidebar,
-/// +, opens Settings and Escape ends a drag or closes the row menu.
+/// Workspace shortcuts: Cmd/Ctrl+1, +2 and +3 switch views, F6 goes between the
+/// files and the terminal, Cmd+T or Ctrl+Shift+T opens a terminal, +S toggles the sidebar,
+/// +, opens Settings, +K opens Go to and Escape ends a drag or closes the row menu.
 fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
     if s.ws.dialog.is_some() || s.ws.mcp.is_open() {
         return false;
     }
+    if s.ws.palette.is_some() && event.key != Key::Command('k') {
+        return false;
+    }
     match &event.key {
+        Key::Command('k') if !event.mods.alt => s.ws.toggle_palette(tx),
         Key::Command('1') => s.ws.switch_session_view(SessionView::Files, tx),
         Key::Command('2') => s.ws.switch_session_view(SessionView::Terminal, tx),
+        Key::Command('3') => s.ws.switch_session_view(SessionView::Both, tx),
+        Key::Command('t')
+            if terminal::input::shortcut(event) == Some(terminal::input::Shortcut::NewTab) =>
+        {
+            s.ws.new_terminal(tx)
+        }
+        Key::Function(6) => return s.ws.switch_focus(tx),
         Key::Command('s') => s.ws.toggle_sidebar(),
         Key::Command(',') => s.ws.open_settings(tx),
         Key::Escape => return s.ws.escape(tx),
@@ -555,6 +570,8 @@ pub fn run() {
 }
 
 #[cfg(test)]
+mod first_run_tests;
+#[cfg(test)]
 mod font_tests;
 #[cfg(all(test, unix))]
 mod header_tests;
@@ -562,6 +579,10 @@ mod header_tests;
 mod key_tests;
 #[cfg(all(test, unix))]
 mod page_tests;
+#[cfg(all(test, unix))]
+mod palette_tests;
+#[cfg(test)]
+mod sidebar_tests;
 #[cfg(all(test, unix))]
 pub(crate) mod test_support;
 #[cfg(test)]

@@ -29,6 +29,7 @@ pub(crate) mod svg {
         CLOCK => "clock",
         COPY => "copy",
         DOWNLOAD => "download",
+        ELLIPSIS => "ellipsis",
         EXTERNAL_LINK => "external-link",
         EYE => "eye",
         EYE_OFF => "eye-off",
@@ -47,6 +48,7 @@ pub(crate) mod svg {
         MONITOR => "monitor",
         MOON => "moon",
         PALETTE => "palette",
+        PANEL_BOTTOM => "panel-bottom",
         PANEL_LEFT => "panel-left",
         PENCIL => "pencil",
         PIN => "pin",
@@ -60,6 +62,7 @@ pub(crate) mod svg {
         SEARCH => "search",
         SETTINGS => "settings",
         SHIELD => "shield",
+        SHIELD_OFF => "shield-off",
         SQUARE_TERMINAL => "square-terminal",
         SUN => "sun",
         TRASH_2 => "trash-2",
@@ -94,6 +97,7 @@ pub enum IconName {
     ChevronRight,
     ChevronDown,
     Folder,
+    PanelBottom,
     SquareTerminal,
     FolderOpen,
     File,
@@ -123,6 +127,7 @@ pub enum IconName {
     Key,
     Lock,
     Shield,
+    ShieldOff,
     Activity,
     Plug,
     Unplug,
@@ -138,6 +143,7 @@ pub enum IconName {
     RefreshCw,
     CircleArrowDown,
     Minus,
+    Ellipsis,
 }
 
 impl IconName {
@@ -153,6 +159,7 @@ impl IconName {
             Self::ChevronRight => &svg::CHEVRON_RIGHT,
             Self::ChevronDown => &svg::CHEVRON_DOWN,
             Self::Folder => &svg::FOLDER,
+            Self::PanelBottom => &svg::PANEL_BOTTOM,
             Self::SquareTerminal => &svg::SQUARE_TERMINAL,
             Self::FolderOpen => &svg::FOLDER_OPEN,
             Self::File => &svg::FILE,
@@ -182,6 +189,7 @@ impl IconName {
             Self::Key => &svg::KEY_ROUND,
             Self::Lock => &svg::LOCK,
             Self::Shield => &svg::SHIELD,
+            Self::ShieldOff => &svg::SHIELD_OFF,
             Self::Activity => &svg::ACTIVITY,
             Self::Plug => &svg::PLUG,
             Self::Unplug => &svg::UNPLUG,
@@ -197,6 +205,7 @@ impl IconName {
             Self::RefreshCw => &svg::REFRESH_CW,
             Self::CircleArrowDown => &svg::CIRCLE_ARROW_DOWN,
             Self::Minus => &svg::MINUS,
+            Self::Ellipsis => &svg::ELLIPSIS,
         }
     }
 }

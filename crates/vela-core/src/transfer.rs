@@ -1,7 +1,7 @@
 //! Recursive file transfers and the session worker's transfer messages.
 
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     ffi::{OsStr, OsString},
     io,
     path::{Component, Path, PathBuf},
@@ -116,6 +116,10 @@ pub struct Conflict {
     pub destination: PathBuf,
     pub source: Entry,
     pub existing: Entry,
+    /// The existing item is what an earlier attempt of this same transfer left
+    /// unfinished when it overwrote it. It is asked even after "apply to all",
+    /// unless that choice was to overwrite.
+    pub incomplete: bool,
     reply: async_channel::Sender<Answer>,
 }
 
@@ -131,6 +135,7 @@ impl Conflict {
                 destination,
                 source,
                 existing,
+                incomplete: false,
                 reply,
             },
             answer,
@@ -164,6 +169,10 @@ impl Cancel {
         self.signal.close();
     }
 
+    pub fn is_cancelled(&self) -> bool {
+        self.flag.load(Ordering::Relaxed)
+    }
+
     fn check(&self) -> Result<(), Error> {
         sftp::check_cancel(&self.flag)
     }
@@ -173,6 +182,72 @@ pub struct Job {
     pub id: JobId,
     pub events: async_channel::Receiver<Event>,
     pub cancel: Cancel,
+    /// Hand it to [`Session::retry_transfer`] to run the job again.
+    pub leftovers: Leftovers,
+}
+
+/// What a job left on the server it wrote to because the connection ended
+/// before it could tidy up. A retry removes only the partial files listed here:
+/// anyone else's still stop it.
+#[derive(Clone, Debug, Default)]
+pub struct Leftovers(Arc<Mutex<LeftBehind>>);
+
+#[derive(Debug, Default)]
+struct LeftBehind {
+    partials: HashSet<PathBuf>,
+    /// Files overwritten in place whose new content didn't arrive whole.
+    truncated: HashSet<PathBuf>,
+}
+
+impl Leftovers {
+    fn edit<T>(&self, change: impl FnOnce(&mut LeftBehind) -> T) -> T {
+        change(&mut self.0.lock().expect("transfer leftovers"))
+    }
+
+    fn is_truncated(&self, path: &Path) -> bool {
+        self.edit(|left| left.truncated.contains(path))
+    }
+
+    /// Creates the partial file, first removing the one an earlier attempt left.
+    async fn create_partial(
+        &self,
+        sftp: &Sftp,
+        part: &Path,
+    ) -> Result<openssh_sftp_client::file::File, openssh_sftp_client::Error> {
+        if self.edit(|left| left.partials.contains(part)) {
+            match sftp.fs().remove_file(remote(part)).await {
+                Ok(())
+                | Err(openssh_sftp_client::Error::SftpError(SftpErrorKind::NoSuchFile, _)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        // Recorded first: the connection can end with the file already created.
+        self.edit(|left| left.partials.insert(part.to_owned()));
+        let output = sftp
+            .options()
+            .write(true)
+            .create_new(true)
+            .open(remote(part))
+            .await;
+        if let Err(openssh_sftp_client::Error::SftpError(..)) = &output {
+            self.edit(|left| left.partials.remove(part));
+        }
+        output
+    }
+
+    async fn remove_partial(&self, sftp: &Sftp, part: &Path, error: Error) -> Error {
+        match sftp.fs().remove_file(remote(part)).await {
+            Ok(()) => {
+                self.edit(|left| left.partials.remove(part));
+                error
+            }
+            Err(cleanup) => io::Error::other(format!(
+                "{error}. Couldn't remove {}: {cleanup}",
+                part.display()
+            ))
+            .into(),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -280,6 +355,9 @@ pub(crate) struct Work {
     spec: Spec,
     staging_limit: Option<u64>,
     relay_source: Option<Session>,
+    leftovers: Leftovers,
+    /// The relay's source session ended, which stops the job as a cancel would.
+    source_lost: Arc<AtomicBool>,
     events: async_channel::Sender<Event>,
     cancellation: async_channel::Receiver<()>,
     pub(crate) cancel: Cancel,
@@ -290,6 +368,7 @@ impl Work {
         spec: Spec,
         staging_limit: Option<u64>,
         relay_source: Option<Session>,
+        leftovers: Leftovers,
     ) -> (Job, Self) {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         let (events, receiver) = async_channel::unbounded();
@@ -302,6 +381,8 @@ impl Work {
             spec,
             staging_limit,
             relay_source,
+            leftovers: leftovers.clone(),
+            source_lost: Arc::default(),
             events,
             cancellation,
             cancel: cancel.clone(),
@@ -310,6 +391,7 @@ impl Work {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             events: receiver,
             cancel,
+            leftovers,
         };
         work.emit(Event::Status(Status::Queued));
         (job, work)
@@ -323,7 +405,23 @@ impl Work {
         self.finish(Status::Cancelled, Totals::default(), 0, 0, 0);
     }
 
-    fn finish(&self, status: Status, totals: Totals, copied: usize, skipped: usize, errors: usize) {
+    fn finish(
+        &self,
+        mut status: Status,
+        totals: Totals,
+        copied: usize,
+        skipped: usize,
+        mut errors: usize,
+    ) {
+        if status == Status::Cancelled && self.source_lost.load(Ordering::Relaxed) {
+            status = Status::Error;
+            errors += 1;
+            self.emit(Event::Item {
+                source: self.spec.destination.clone(),
+                destination: None,
+                result: ItemResult::Failed("The source server disconnected".into()),
+            });
+        }
         self.emit(Event::Status(status));
         self.emit(Event::Finished(Summary {
             status,
@@ -362,11 +460,13 @@ impl Work {
                     }
                 };
                 let cancel = self.cancel.clone();
+                let lost = self.source_lost.clone();
                 let transfer = self.run_between(Endpoint::Remote(&channel), destination);
                 tokio::pin!(transfer);
                 tokio::select! {
                     _ = &mut transfer => {}
                     _ = source.closed() => {
+                        lost.store(!cancel.is_cancelled(), Ordering::Relaxed);
                         cancel.cancel();
                         transfer.await;
                     }
@@ -970,10 +1070,13 @@ impl Work {
             }
             let kind = existing.kind;
             let existing_mode = existing.mode;
-            let choice = if let Some(choice) = *policy {
+            let incomplete = self.leftovers.is_truncated(&target);
+            let applies = |choice: &Choice| !incomplete || *choice == Choice::Overwrite;
+            let choice = if let Some(choice) = policy.filter(applies) {
                 choice
             } else {
-                let (conflict, answer) = Conflict::new(target.clone(), entry, existing);
+                let (mut conflict, answer) = Conflict::new(target.clone(), entry, existing);
+                conflict.incomplete = incomplete;
                 self.emit(Event::Conflict(conflict));
                 let answer = tokio::select! {
                     _ = self.cancellation.recv() => return Err(Error::Cancelled),
@@ -1126,19 +1229,16 @@ impl Work {
         let metadata = remote_metadata(mode, metadata.mtime)?;
         let part = partial_path(target, true);
         self.cancel.check()?;
-        let (source, output) = tokio::join!(from.open(remote(source)), async {
-            to.options()
-                .write(true)
-                .create_new(true)
-                .open(remote(&part))
-                .await
-        });
+        let (source, output) = tokio::join!(
+            from.open(remote(source)),
+            self.leftovers.create_partial(to, &part)
+        );
         let mut source = match source {
             Ok(source) => source,
             Err(error) => {
                 if let Ok(output) = output {
                     let _ = output.close().await;
-                    return Err(remove_partial(to, &part, error.into()).await);
+                    return Err(self.leftovers.remove_partial(to, &part, error.into()).await);
                 }
                 return Err(error.into());
             }
@@ -1175,9 +1275,29 @@ impl Work {
                 sftp: to,
                 part,
                 overwrite,
+                leftovers: self.leftovers.clone(),
             }),
-            Err(error) => Err(remove_partial(to, &part, error).await),
+            Err(error) => Err(self.leftovers.remove_partial(to, &part, error).await),
         }
+    }
+
+    /// Whether `target` can be `source` itself, on a server that is this computer or that
+    /// shares its folder. Truncating it would empty the source before it is read, so it is
+    /// written over its own length instead.
+    async fn may_be_same_file(
+        &self,
+        source: &fs::File,
+        sftp: &Sftp,
+        target: &Path,
+    ) -> Result<bool, Error> {
+        let seconds =
+            |time: SystemTime| Some(time.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs());
+        let source = source.metadata().await?;
+        let target = self.existing(Endpoint::Remote(sftp), target).await?;
+        Ok(target.is_some_and(|target| {
+            target.size == Some(source.len())
+                && target.mtime.and_then(seconds) == source.modified().ok().and_then(seconds)
+        }))
     }
 
     async fn upload<'a>(
@@ -1201,29 +1321,39 @@ impl Work {
         let (mut source, mut output) = if overwrite {
             // Opening an overwrite truncates the file. Validate the source first.
             let source = fs::File::open(source).await?;
+            let same = self.may_be_same_file(&source, sftp, target).await?;
             self.cancel.check()?;
+            // Recorded first, like a partial file.
+            let known = !self
+                .leftovers
+                .edit(|left| left.truncated.insert(part.clone()));
             let output = sftp
                 .options()
                 .write(true)
                 .create(true)
-                .truncate(true)
+                .truncate(!same)
                 .open(remote(&part))
-                .await?;
-            (source, output)
+                .await;
+            if let Err(openssh_sftp_client::Error::SftpError(..)) = &output
+                && !known
+            {
+                self.leftovers.edit(|left| left.truncated.remove(&part));
+            }
+            (source, output?)
         } else {
-            let (source, output) = tokio::join!(fs::File::open(source), async {
-                sftp.options()
-                    .write(true)
-                    .create_new(true)
-                    .open(remote(&part))
-                    .await
-            });
+            let (source, output) = tokio::join!(
+                fs::File::open(source),
+                self.leftovers.create_partial(sftp, &part)
+            );
             match source {
                 Ok(source) => (source, output?),
                 Err(error) => {
                     if let Ok(output) = output {
                         let _ = output.close().await;
-                        return Err(remove_partial(sftp, &part, error.into()).await);
+                        return Err(self
+                            .leftovers
+                            .remove_partial(sftp, &part, error.into())
+                            .await);
                     }
                     return Err(error.into());
                 }
@@ -1253,16 +1383,20 @@ impl Work {
         }
         .await;
         match result {
-            Ok(()) if overwrite => Ok(PreparedFile::InPlace(ItemResult::Copied)),
+            Ok(()) if overwrite => {
+                self.leftovers.edit(|left| left.truncated.remove(&part));
+                Ok(PreparedFile::InPlace(ItemResult::Copied))
+            }
             Ok(()) => Ok(PreparedFile::Remote {
                 sftp,
                 part,
                 overwrite: false,
+                leftovers: self.leftovers.clone(),
             }),
             Err(error) if overwrite => Ok(PreparedFile::InPlace(ItemResult::Incomplete(format!(
                 "Incomplete at destination: {error}"
             )))),
-            Err(error) => Err(remove_partial(sftp, &part, error).await),
+            Err(error) => Err(self.leftovers.remove_partial(sftp, &part, error).await),
         }
     }
 
@@ -1385,6 +1519,7 @@ enum PreparedFile<'a> {
         sftp: &'a Sftp,
         part: PathBuf,
         overwrite: bool,
+        leftovers: Leftovers,
     },
     Local {
         // Close before unlink on drop.
@@ -1409,6 +1544,7 @@ impl PreparedFile<'_> {
                 sftp,
                 part,
                 overwrite,
+                leftovers,
             } => {
                 let result = async {
                     cancel.check()?;
@@ -1421,8 +1557,11 @@ impl PreparedFile<'_> {
                 }
                 .await;
                 match result {
-                    Ok(result) => Ok(result),
-                    Err(error) => Err(remove_partial(sftp, &part, error).await),
+                    Ok(result) => {
+                        leftovers.edit(|left| left.partials.remove(&part));
+                        Ok(result)
+                    }
+                    Err(error) => Err(leftovers.remove_partial(sftp, &part, error).await),
                 }
             }
             Self::LocalBuffered { bytes, mode, mtime } => {
@@ -1496,8 +1635,15 @@ impl PreparedFile<'_> {
 
     async fn discard(self) {
         match self {
-            Self::Remote { sftp, part, .. } => {
-                let _ = remove_partial(sftp, &part, Error::Cancelled).await;
+            Self::Remote {
+                sftp,
+                part,
+                leftovers,
+                ..
+            } => {
+                let _ = leftovers
+                    .remove_partial(sftp, &part, Error::Cancelled)
+                    .await;
             }
             Self::Local {
                 output, partial, ..
@@ -1653,17 +1799,6 @@ fn remote_metadata(
         metadata.permissions(((mode & 0o777) as u16).into());
     }
     Ok(Some(metadata.create()))
-}
-
-async fn remove_partial(sftp: &Sftp, part: &Path, error: Error) -> Error {
-    match sftp.fs().remove_file(remote(part)).await {
-        Ok(()) => error,
-        Err(cleanup) => io::Error::other(format!(
-            "{error}. Couldn't remove {}: {cleanup}",
-            part.display()
-        ))
-        .into(),
-    }
 }
 
 pub(crate) fn check_size(bytes: u64, limit: u64) -> Result<(), Error> {
@@ -1982,6 +2117,7 @@ mod tests {
             },
             limit,
             None,
+            Leftovers::default(),
         )
     }
 
@@ -2084,6 +2220,7 @@ mod tests {
             },
             None,
             None,
+            Leftovers::default(),
         );
         for name in ["readme.md", "readme.md.VELA-PART"] {
             let rest = [(
@@ -2122,6 +2259,7 @@ mod tests {
             },
             None,
             None,
+            Leftovers::default(),
         );
         let cancel = job.cancel.clone();
         let sftp = sftp::tests::server(move |kind, _| {

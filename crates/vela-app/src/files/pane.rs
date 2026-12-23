@@ -67,8 +67,6 @@ impl Slot {
 pub struct MoveFiles {
     pub sources: Vec<PathBuf>,
     pub folder: PathBuf,
-    /// Another pane showing the sources, refreshed after the move.
-    pub also_refresh: Option<u64>,
 }
 
 /// What a pane asks of the files view or the workspace.
@@ -85,8 +83,12 @@ pub enum PaneOut {
     /// "Run in External Terminal".
     RunExternal(String),
     /// "Open Terminal Here": a new integrated terminal tab running `command`.
-    TerminalHere(String),
-    /// A remote folder changed, so other views of the same server refresh it.
+    /// The command that opens a shell in the folder.
+    TerminalHere {
+        command: String,
+        directory: PathBuf,
+    },
+    /// These folders changed, so other panes that show them refresh.
     Changed(Vec<PathBuf>),
     /// A move within one remote pane, checked against open edits first.
     Move(MoveFiles),
@@ -101,7 +103,8 @@ pub enum PaneOut {
     Delete(Vec<PathBuf>),
     Permissions,
     SwitchPane,
-    OpenLeftSource,
+    /// The menu of where the pane is from.
+    OpenSource,
 }
 
 pub struct Expansion {
@@ -116,8 +119,10 @@ pub struct Pane {
     pub server_name: Option<String>,
     /// The saved server this pane shows, for runs, terminals and edits.
     pub server_id: Option<String>,
-    /// The left pane offers the source picker in its footer.
     pub left: bool,
+    /// The menu of the right pane's source is open. The left one's is in
+    /// `Workspace::left_menu`.
+    pub source_menu: bool,
     pub left_waiting: bool,
     pub tree: Tree,
     pub history: History,
@@ -152,6 +157,8 @@ pub struct Pane {
     pub dragging: bool,
     /// That drag is a native one of staged files (`files::native_drag`).
     pub native_drag: bool,
+    /// Text the input method is composing over the list, for its filter.
+    pub composing: String,
     pub rename: Option<InlineRename>,
     pub menu: Option<Menu>,
     branch_generation: u64,
@@ -162,6 +169,8 @@ pub struct Pane {
     pub finder_shared: super::finder::SharedFinder,
     /// The other pane's id when it is remote too, so copies relay between them.
     pub other_remote: Option<u64>,
+    /// There is no pane on the other side: the server isn't connected.
+    pub alone: bool,
     /// An external file drag over the pane: Some(None) for its folder,
     /// Some(Some(folder)) for a folder row.
     pub external_hover: Option<Option<Arc<Path>>>,
@@ -198,6 +207,7 @@ impl Pane {
             server_name: None,
             server_id: None,
             left: slot == Slot::Left,
+            source_menu: false,
             left_waiting: false,
             tree: Tree::new(root, false, expanded),
             history: History::default(),
@@ -228,6 +238,7 @@ impl Pane {
             dev_file_drag,
             dragging: false,
             native_drag: false,
+            composing: String::new(),
             rename: None,
             menu: None,
             branch_generation: 0,
@@ -236,6 +247,7 @@ impl Pane {
             finder: Default::default(),
             finder_shared,
             other_remote: None,
+            alone: false,
             external_hover: None,
             external_zone: "",
             path_width: 0.,
@@ -399,6 +411,15 @@ impl Pane {
             memory.remove(&self.tree.root);
         } else {
             memory.insert(self.tree.root.clone(), self.tree.expanded.clone());
+        }
+    }
+
+    /// Remembers the expanded folders in `memory` from now on, with what this
+    /// pane knows of them.
+    pub fn adopt_memory(&mut self, memory: ExpansionMemory) {
+        if !Rc::ptr_eq(&memory, &self.memory) {
+            memory.borrow_mut().extend(self.memory.borrow().clone());
+            self.memory = memory;
         }
     }
 
@@ -792,6 +813,21 @@ impl Pane {
         self.report_rows();
     }
 
+    /// Selects a listed item, opening the folders it is in, and focuses the
+    /// list. False when it is not in [`Tree::loaded_entries`].
+    pub fn reveal(&mut self, path: &Path, tx: &mut Tx) -> bool {
+        if !self.tree.reveal(path) {
+            return false;
+        }
+        self.marquee = None;
+        self.check_copy_selection();
+        self.remember();
+        self.load_expanded();
+        self.scroll_to_cursor(tx);
+        tx.focus(self.list_key(), false);
+        true
+    }
+
     pub fn step(&mut self, down: bool, mode: Selection, tx: &mut Tx) {
         self.tree.step(down, mode);
         self.check_copy_selection();
@@ -876,6 +912,9 @@ impl Pane {
                     self.start_selected_rename(tx);
                 }
             }
+            Key::Escape if plain && self.marquee.is_none() && self.tree.filter().is_some() => {
+                self.set_filter("", tx)
+            }
             Key::Escape if plain => return self.cancel_marquee(),
             Key::Backspace if cfg!(target_os = "macos") && mods.cmd => self.delete_selected(),
             Key::Delete if !cfg!(target_os = "macos") && plain => self.delete_selected(),
@@ -895,7 +934,7 @@ impl Pane {
             }
             Key::Right if plain => self.horizontal(true, tx),
             Key::Left if plain => self.horizontal(false, tx),
-            _ => return self.pane_key_event(event, tx),
+            _ => return self.pane_key_event(event, tx) || self.filter_key_event(event, tx),
         }
         true
     }
@@ -912,10 +951,13 @@ impl Pane {
             Key::Text(text)
                 if mods.alt && !mods.cmd && !mods.ctrl && text.eq_ignore_ascii_case("l") =>
             {
-                self.open_left_source()
+                self.out.push(PaneOut::OpenSource)
             }
-            Key::Command('l') if mods.alt && !cfg!(target_os = "macos") => self.open_left_source(),
-            Key::Tab if !mods.cmd && !mods.alt => self.out.push(PaneOut::SwitchPane),
+            Key::Command('l') if mods.alt && !cfg!(target_os = "macos") => {
+                self.out.push(PaneOut::OpenSource)
+            }
+            // Without another pane Tab goes on through the page, to Connect.
+            Key::Tab if !mods.cmd && !mods.alt && !self.alone => self.out.push(PaneOut::SwitchPane),
             Key::Escape if self.menu.is_some() => {
                 self.dismiss_menu();
                 tx.focus(self.list_key(), false);
@@ -923,12 +965,6 @@ impl Pane {
             _ => return false,
         }
         true
-    }
-
-    fn open_left_source(&mut self) {
-        if self.left {
-            self.out.push(PaneOut::OpenLeftSource);
-        }
     }
 
     pub fn open_menu(&mut self, index: Option<usize>, x: f32, y: f32, tx: &mut Tx) {
@@ -983,6 +1019,8 @@ impl Pane {
             }
             Action::Delete => self.delete_selected(),
             Action::Copy => self.out.push(PaneOut::CopyToOther),
+            Action::Forward => self.navigate(Navigation::Forward, tx),
+            Action::ToggleHidden => self.toggle_hidden(tx),
             Action::Refresh => self.refresh(),
         }
     }
@@ -1041,7 +1079,10 @@ impl Pane {
             return;
         }
         match terminal_here_command(directory) {
-            Ok(command) => self.out.push(PaneOut::TerminalHere(command)),
+            Ok(command) => self.out.push(PaneOut::TerminalHere {
+                command,
+                directory: directory.to_owned(),
+            }),
             Err(error) => self.report_error(error),
         }
     }
@@ -1112,12 +1153,11 @@ impl Pane {
     }
 
     fn start_rename(&mut self, path: PathBuf, tx: &mut Tx) {
-        let Some(index) = self
-            .tree
-            .rows
-            .iter()
-            .position(|row| row.path().as_ref() == path)
-        else {
+        if self.row_index(&path).is_none() && self.tree.filter().is_some() {
+            // A new item starts with a name the filter doesn't show.
+            self.set_filter("", tx);
+        }
+        let Some(index) = self.row_index(&path) else {
             return;
         };
         let directory = self.tree.rows[index]
@@ -1263,7 +1303,7 @@ impl Pane {
     }
 
     fn emit_changed(&mut self, paths: &[PathBuf]) {
-        if self.is_remote() && !paths.is_empty() {
+        if !paths.is_empty() {
             self.out.push(PaneOut::Changed(paths.to_vec()));
         }
     }
@@ -1377,6 +1417,8 @@ impl Pane {
                     self.out.push(PaneOut::Permissions);
                 }
             }
+            "source" => self.out.push(PaneOut::OpenSource),
+            _ if action.starts_with("filter-") => self.set_filter(&action["filter-".len()..], tx),
             "menu" => self.open_menu(Some(index), self.left_x + 54., 125., tx),
             _ => {}
         }
@@ -1524,4 +1566,4 @@ pub fn terminal_here_command(directory: &Path) -> Result<String, String> {
 
 #[cfg(all(test, unix))]
 #[path = "pane_tests.rs"]
-mod tests;
+pub(crate) mod tests;

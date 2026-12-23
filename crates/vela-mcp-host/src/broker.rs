@@ -270,7 +270,7 @@ impl Broker {
             state.conflict = Some((
                 Instant::now() + Duration::from_secs(8),
                 format!(
-                    "{} tried to modify {}. Upload your changes from Edits first.",
+                    "{} tried to modify {}. Upload your changes from Activity first.",
                     activity.agent, activity.target
                 ),
             ));

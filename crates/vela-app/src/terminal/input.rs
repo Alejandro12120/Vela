@@ -111,12 +111,18 @@ pub fn shortcut(event: &KeyEvent) -> Option<Shortcut> {
     }
 }
 
-/// The workspace's chords (Cmd on macOS, Ctrl elsewhere, with 1, 2, comma and
-/// S), which work even while the terminal has focus.
+/// The workspace's chords (Cmd on macOS, Ctrl elsewhere, with 1, 2, 3, comma
+/// and S, and Ctrl+F6), which work even while the terminal has focus. Go to is Cmd+K on macOS
+/// and Ctrl+Shift+K elsewhere, where Ctrl+K is the shell's.
 pub fn workspace_chord(event: &KeyEvent) -> bool {
-    matches!(event.key, Key::Command('1' | '2' | ',' | 's'))
-        && platform_chord(event.mods)
-        && !event.mods.shift
+    let shift = match event.key {
+        // F6 alone is the shell's.
+        Key::Function(6) => return event.mods.ctrl,
+        Key::Command('1' | '2' | '3' | ',' | 's') => false,
+        Key::Command('k') => !cfg!(target_os = "macos"),
+        _ => return false,
+    };
+    platform_chord(event.mods) && event.mods.shift == shift
 }
 
 pub fn modifiers(m: Mods) -> Modifiers {
@@ -331,6 +337,11 @@ mod tests {
         assert!(workspace_chord(&ev(Key::Command('1'), ctrl())));
         assert!(workspace_chord(&ev(Key::Command('s'), ctrl())));
         assert!(!workspace_chord(&ev(Key::Command('s'), ctrl_shift)));
+        // Ctrl+K cuts to the end of the line in the shell.
+        assert!(workspace_chord(&ev(Key::Command('k'), ctrl_shift)));
+        assert!(!workspace_chord(&ev(Key::Command('k'), ctrl())));
+        let ctrl_k = bytes(&ev(Key::Command('k'), ctrl()), TermMode::empty(), false);
+        assert_eq!(ctrl_k.as_deref(), Some(&b"\x0b"[..]));
     }
 
     #[test]

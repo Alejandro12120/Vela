@@ -833,8 +833,9 @@ Each phase lists here what still differs from GPUI and why.
 
 A review of every screen after the switch-over (`feat/ui-polish`, 2026-12-22)
 changed these on purpose. They replace "1:1 with GPUI" where the two differ.
-Places, controls and flows are the same, and so are the MCP approvals' texts,
-order, focus rules and guard.
+Places, controls and flows are the same but for the menu, Updates, agent and
+search changes below, which were proposed and approved first. The MCP approvals'
+texts, order, focus rules and guard are the same.
 
 - **Colours.** In the built-in Vela theme, `selection` and `hover` step further
   from the surfaces (light `#ebebeb` and `#f4f4f4`, dark `#343434` and
@@ -847,10 +848,14 @@ order, focus rules and guard.
   that none of its items is under the pointer while it moves. A dialog's panel
   only moves, since the layer behind it already fades.
 - **Reduce Motion.** Rune drops movement but still fades. `Theme::still` carries
-  the setting to the motion helpers, which then show the end state at once.
+  the setting to the motion helpers, which then show the end state at once. That
+  includes MCP approvals; their grant buttons still wait the full 700 ms.
 - **Menus over the window.** The file menu and the source menu are layers of the
   window (`files::view::menus`), because Rune clips an anchored overlay to its
   clipping ancestors. Settings menus end where their button ends.
+- **File menu.** Its items are in groups: new items, the selection, running and
+  Open Terminal Here, Refresh and, last and alone, Delete. The arrow keys step
+  over the lines and disabled items.
 - **Destructive actions.** What cannot be undone has one red button
   (`button::danger`): Delete in remote panes, Delete Server and clearing edit
   copies. Move to Trash has the ordinary primary button. Delete questions name
@@ -858,7 +863,12 @@ order, focus rules and guard.
 - **File panes.** The item count waits for the first listing, a folder that
   can't be read says so with the server's reason, long names end in an ellipsis,
   dates start 6 px after sizes, and a path field shows an ellipsis when the start
-  of its path is out of view.
+  of its path is out of view. The permissions, in the system's monospace font,
+  stand on the baseline of the other columns.
+- **Hidden characters.** Control characters, line breaks and the marks that set
+  the text direction are written out as their code, such as `\u{202e}`, in names
+  and server messages (`vela_core::text::visible`). Operations, the clipboard and
+  the field of an inline rename keep the original.
 - **Transfers.** The closed strip shows why a transfer failed. Errors carry the
   server's message instead of the library's debug text. Conflicts have Cancel
   Job on the left and the three answers on the right, in one row.
@@ -866,6 +876,16 @@ order, focus rules and guard.
   before the server's name shrinks.
 - **Terminal tabs.** The active tab stays in view, the last one together with
   the + button, and tabs beyond an edge fade.
+- **Terminal colours.** The built-in themes no longer leave the terminal black:
+  what a theme does not set for it comes from the theme (`Colors::terminal_colors`),
+  in light and in dark, with one set of ANSI colours for each. See
+  [Terminal colors](TERMINALS.md#terminal-colors).
+- **Updates.** Settings → Updates says how the last check ended, or what is under
+  way, and has Check Now. It is the check of the sidebar, never a second one.
+- **SSH Agent.** The socket editor has Cancel before Save, as dialogs do.
+- **Settings search.** Typing opens the first section that matches, with the
+  focus still in the field. Deleting text keeps the section that is open, and so
+  does a search without matches.
 - **Settings.** The glass sliders say "How opaque …", the scroll bar keeps clear
   of the rounded corner, and the theme editor uses the segmented control, the
   field icon and the plain close button of the other pages.

@@ -188,6 +188,30 @@ fn a_transfer_survives_its_connection_and_asks_again() {
     assert_eq!(text_of(f.remote("notes.txt")), "new");
 }
 
+/// "Disconnect" doesn't wait for a running transfer. It fails, and what it had
+/// sent doesn't pass for the whole file.
+#[test]
+fn disconnect_ends_a_running_transfer_that_can_be_retried() {
+    let Some(mut f) = Fixture::new() else { return };
+    let file = fs::File::create(f.local("large.bin")).unwrap();
+    file.set_len(16 << 30).unwrap(); // Sparse, and never sent whole.
+    f.upload(&["large.bin"]);
+    settle(&mut f.rt, |app| {
+        app.ws.queue.rows.iter().any(|row| row.bytes > 0)
+    });
+    f.rt.update(|s, _| s.ws.disconnect("a"));
+    assert_eq!(f.finished(), Status::Error);
+    assert_eq!(f.row().reason().unwrap().reason, "Alpha disconnected");
+    assert!(!f.remote("large.bin").exists());
+
+    settle(&mut f.rt, |app| !app.ws.connections.contains_key("a"));
+    file.set_len(4).unwrap();
+    assert!(f.connect("a"));
+    f.rt.click("dock-retry");
+    assert_eq!(f.finished(), Status::Completed);
+    assert_eq!(fs::metadata(f.remote("large.bin")).unwrap().len(), 4);
+}
+
 /// The same entry of the server list can be edited to be another machine.
 #[test]
 fn a_retry_never_goes_to_another_host() {

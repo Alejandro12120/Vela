@@ -422,6 +422,30 @@ async fn disconnect(session: &Session) {
 }
 
 #[tokio::test]
+async fn an_alias_connects_with_what_the_ssh_configuration_says() {
+    let fixture = Fixture::start();
+    let config = fixture.path("config");
+    fs::write(
+        &config,
+        format!(
+            "Host web\n  HostName 127.0.0.1\n  Port {}\n  User {}\n  IdentityFile {}\n\
+             \x20 IdentitiesOnly yes\n  RemoteCommand false\n  RequestTTY force\n",
+            fixture.port,
+            fixture.user,
+            fixture.path("b").display(),
+        ),
+    )
+    .unwrap();
+    let hosts = vela_core::ssh_config::hosts(&config, fixture.temp.path());
+    let mut spec = hosts[0].server().connection_spec();
+    spec.ssh_config = Some(config);
+    spec.known_hosts = Some(fixture.path("known_hosts"));
+    let session = trust_first(&client(), spec).await;
+    assert!(session.list_dir(fixture.temp.path().into()).await.is_ok());
+    disconnect(&session).await;
+}
+
+#[tokio::test]
 async fn selects_one_agent_identity() {
     let fixture = Fixture::start();
     let client = client();

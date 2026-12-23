@@ -100,6 +100,10 @@ pub struct Form {
     pub id: Option<String>,
     pub inputs: [TextEdit; FIELDS.len()],
     pub agent: bool,
+    /// What a server added from the user's SSH configuration signs in with, and
+    /// whether that is chosen. `agent` is false meanwhile.
+    ssh_config: Option<Auth>,
+    pub use_config: bool,
     pub errors: Vec<FieldError>,
     pub key_error: Option<&'static str>,
     pub message: Option<&'static str>,
@@ -159,6 +163,7 @@ impl Form {
         let mut values: [String; FIELDS.len()] = Default::default();
         values[Field::Port as usize] = "22".into();
         let mut agent = true;
+        let mut ssh_config = None;
         let mut identity = Identity::None;
         let mut existing = None;
         if let Some(server) = server {
@@ -202,6 +207,10 @@ impl Form {
                     };
                 }
                 Auth::Password => agent = false,
+                Auth::SshConfig { .. } => {
+                    agent = false;
+                    ssh_config = Some(server.auth.clone());
+                }
             }
         }
         let advanced = server.is_some_and(|server| {
@@ -225,6 +234,8 @@ impl Form {
             },
             inputs: values.map(TextEdit::new),
             agent,
+            use_config: ssh_config.is_some(),
+            ssh_config,
             errors: Vec::new(),
             key_error: None,
             message: None,
@@ -256,6 +267,11 @@ impl Form {
         )
         .map(|mut submission| {
             submission.server.icon = server_icons::stored(self.icon);
+            if self.use_config
+                && let Some(auth) = &self.ssh_config
+            {
+                submission.server.auth = auth.clone();
+            }
             submission
         })
     }
@@ -798,6 +814,14 @@ fn icon_label(name: IconName, label: &str, t: &Theme) -> El {
 }
 
 fn auth(form: &Form, t: &Theme) -> El {
+    const MODES: [(&str, Option<&str>); 3] =
+        [("SSH Key", None), ("Password", None), ("SSH Config", None)];
+    let modes = &MODES[..2 + usize::from(form.ssh_config.is_some())];
+    let selected = match (form.agent, form.use_config) {
+        (true, _) => 0,
+        (_, false) => 1,
+        (_, true) => 2,
+    };
     col()
         .key("form/authentication")
         .items_start()
@@ -806,14 +830,15 @@ fn auth(form: &Form, t: &Theme) -> El {
         .child(segmented(
             "form-auth",
             "Authentication",
-            &[("SSH Key", None), ("Password", None)],
-            Some(if form.agent { 0 } else { 1 }),
+            modes,
+            Some(selected),
             t,
             |s: &mut App, index, tx: &mut Tx| {
                 let agent = index == 0;
                 let Some(form) = s.ws.editing() else { return };
                 let changed = form.agent != agent;
                 form.agent = agent;
+                form.use_config = index == 2;
                 if changed && agent {
                     s.ws.refresh_keys(tx);
                 }
@@ -1336,6 +1361,25 @@ mod tests {
             ),
             "ed25519 · …yTC0"
         );
+    }
+
+    #[test]
+    fn a_server_from_the_ssh_configuration_keeps_using_it() {
+        let config = Auth::SshConfig {
+            user: "ana".into(),
+            port: 2222,
+        };
+        let server = Server {
+            port: 2222,
+            auth: config.clone(),
+            ..crate::tests::server("web-1", "Web", false)
+        };
+        let mut form = Form::new(Some(&server), None, None);
+        form.inputs[Field::Port as usize] = TextEdit::new("22");
+        let saved = form.validated().unwrap().server;
+        assert_eq!((saved.auth, saved.port), (config, 22));
+        form.use_config = false;
+        assert_eq!(form.validated().unwrap().server.auth, Auth::Password);
     }
 
     #[test]

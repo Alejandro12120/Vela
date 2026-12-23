@@ -30,6 +30,8 @@ pub mod settings;
 mod sftp;
 #[cfg(feature = "desktop")]
 mod ssh;
+#[cfg(feature = "desktop")]
+pub mod ssh_config;
 pub mod text;
 
 pub use error::Error;

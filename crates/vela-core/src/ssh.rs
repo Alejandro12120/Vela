@@ -87,6 +87,13 @@ pub enum Auth {
         agent_socket: Option<PathBuf>,
     },
     Password,
+    /// The host is an alias of the user's SSH configuration, which decides the
+    /// keys, the agent and the jumps. `user` and `port` are what it said when
+    /// the server was added: only a server that has others passes its own.
+    SshConfig {
+        user: String,
+        port: u16,
+    },
 }
 
 impl Auth {
@@ -97,7 +104,7 @@ impl Auth {
             Self::Agent { identity_pub, .. } => {
                 Some(private_identity(identity_pub).unwrap_or_else(|| identity_pub.clone()))
             }
-            Self::Password => None,
+            Self::Password | Self::SshConfig { .. } => None,
         }
     }
 }
@@ -188,6 +195,11 @@ impl ConnectionSpec {
                 ]
                 .map(OsString::from),
             ),
+            // Vela runs its own commands, and a forced terminal would break
+            // SFTP. `-t` comes before, so it still gets one.
+            Auth::SshConfig { .. } => {
+                args.extend(["-o", "RemoteCommand=none", "-o", "RequestTTY=no"].map(OsString::from))
+            }
         }
         // Profiles may use different credentials or folders on the same SSH
         // endpoint, and two Vela windows may use the same profile. Keep their
@@ -211,15 +223,22 @@ impl ConnectionSpec {
                 "ServerAliveInterval=15",
                 "-o",
                 "ServerAliveCountMax=3",
-                "-p",
             ]
             .map(OsString::from),
         );
-        args.extend([
-            self.port.to_string().into(),
-            "--".into(),
-            format!("{}@{}", self.user, self.host).into(),
-        ]);
+        let (own_user, own_port) = match &self.auth {
+            Auth::SshConfig { user, port } => (*user != self.user, *port != self.port),
+            _ => (true, true),
+        };
+        if own_port {
+            args.extend(["-p".into(), self.port.to_string().into()]);
+        }
+        args.push("--".into());
+        args.push(if own_user {
+            format!("{}@{}", self.user, self.host).into()
+        } else {
+            self.host.clone().into()
+        });
         args.extend(remote.iter().map(OsString::from));
         args
     }
@@ -1402,6 +1421,29 @@ mod tests {
                 "tester@test.example",
             ]
         );
+    }
+
+    #[test]
+    fn an_alias_keeps_what_the_ssh_configuration_says() {
+        let auth = Auth::SshConfig {
+            user: "ana".into(),
+            port: 2222,
+        };
+        let mut spec = ConnectionSpec::new("web-1".into(), 2222, "ana".into(), auth);
+        let argv = |spec: &ConnectionSpec| {
+            let args = spec.argv(Path::new("/tmp/vela-1"), &[], &[]);
+            Vec::from_iter(args.into_iter().map(|arg| arg.into_string().unwrap()))
+        };
+        let args = argv(&spec);
+        assert_eq!(args[args.len() - 2..], ["--", "web-1"]);
+        for option in ["-p", "Identit", "Authentication"] {
+            assert!(!args.iter().any(|arg| arg.contains(option)), "{args:?}");
+        }
+        // Edited in Vela since.
+        spec.user = "root".into();
+        spec.port = 22;
+        let args = argv(&spec);
+        assert_eq!(args[args.len() - 4..], ["-p", "22", "--", "root@web-1"]);
     }
 
     #[cfg(unix)]

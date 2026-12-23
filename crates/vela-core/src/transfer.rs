@@ -1281,6 +1281,25 @@ impl Work {
         }
     }
 
+    /// Whether `target` can be `source` itself, on a server that is this computer or that
+    /// shares its folder. Truncating it would empty the source before it is read, so it is
+    /// written over its own length instead.
+    async fn may_be_same_file(
+        &self,
+        source: &fs::File,
+        sftp: &Sftp,
+        target: &Path,
+    ) -> Result<bool, Error> {
+        let seconds =
+            |time: SystemTime| Some(time.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs());
+        let source = source.metadata().await?;
+        let target = self.existing(Endpoint::Remote(sftp), target).await?;
+        Ok(target.is_some_and(|target| {
+            target.size == Some(source.len())
+                && target.mtime.and_then(seconds) == source.modified().ok().and_then(seconds)
+        }))
+    }
+
     async fn upload<'a>(
         &self,
         sftp: &'a Sftp,
@@ -1302,6 +1321,7 @@ impl Work {
         let (mut source, mut output) = if overwrite {
             // Opening an overwrite truncates the file. Validate the source first.
             let source = fs::File::open(source).await?;
+            let same = self.may_be_same_file(&source, sftp, target).await?;
             self.cancel.check()?;
             // Recorded first, like a partial file.
             let known = !self
@@ -1311,7 +1331,7 @@ impl Work {
                 .options()
                 .write(true)
                 .create(true)
-                .truncate(true)
+                .truncate(!same)
                 .open(remote(&part))
                 .await;
             if let Err(openssh_sftp_client::Error::SftpError(..)) = &output

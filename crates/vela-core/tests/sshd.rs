@@ -2064,6 +2064,36 @@ async fn a_retry_asks_about_a_file_it_left_truncated_despite_skip_all() {
 }
 
 #[tokio::test]
+async fn overwriting_a_file_with_itself_keeps_its_content() {
+    let fixture = Fixture::start();
+    let session = trust_first(&client(), fixture.spec("b.pub")).await;
+    let content: Vec<u8> = (0..3_000_000u32).map(|n| (n % 251) as u8).collect();
+    let file = fixture.path("same");
+    fs::write(&file, &content).unwrap();
+    for direction in [Direction::Upload, Direction::Download] {
+        let job = within(session.enqueue_transfer(Spec {
+            direction,
+            sources: vec![file.clone()],
+            destination: file.parent().unwrap().to_owned(),
+        }))
+        .await;
+        let summary = loop {
+            match event(&job).await {
+                Event::Conflict(request) => request.answer(Answer {
+                    choice: Choice::Overwrite,
+                    apply_to_all: false,
+                }),
+                Event::Finished(summary) => break summary,
+                _ => {}
+            }
+        };
+        assert_eq!((summary.status, summary.copied), (Status::Completed, 1));
+        assert!(fs::read(&file).unwrap() == content, "{direction:?}");
+    }
+    disconnect(&session).await;
+}
+
+#[tokio::test]
 async fn a_relay_that_loses_its_source_fails_and_can_be_retried() {
     let fixture = Fixture::start();
     let client = client();

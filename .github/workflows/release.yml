@@ -137,8 +137,9 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  build:
-    name: Build (${{ matrix.platform }})
+  # Runs beside the build. Nothing is published unless both pass.
+  test:
+    name: Test (${{ matrix.platform }})
     needs: prepare
     runs-on: ${{ matrix.os }}
     strategy:
@@ -147,13 +148,10 @@ jobs:
         include:
           - platform: linux-x86_64
             os: ubuntu-latest
-            asset: vela-${{ needs.prepare.outputs.version }}-linux-x86_64.tar.gz
           - platform: macos-aarch64
             os: macos-15
-            asset: Vela-${{ needs.prepare.outputs.version }}-macos-aarch64.tar.gz
           - platform: windows-x86_64
             os: windows-latest
-            asset: vela-${{ needs.prepare.outputs.version }}-windows-x86_64.zip
     steps:
       - name: Keep LF line endings
         if: runner.os == 'Windows'
@@ -204,11 +202,75 @@ jobs:
           python="$(command -v python3 || command -v python)"
           "$python" scripts/rune-source.py --dir "$RUNNER_TEMP/rune-source"
 
+      # The cache that CI saves from main.
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: check
+          save-if: false
 
       - name: Run workspace tests
         run: cargo test --workspace --locked
+
+  build:
+    name: Build (${{ matrix.platform }})
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            os: ubuntu-latest
+            asset: vela-${{ needs.prepare.outputs.version }}-linux-x86_64.tar.gz
+          - platform: macos-aarch64
+            os: macos-15
+            asset: Vela-${{ needs.prepare.outputs.version }}-macos-aarch64.tar.gz
+          - platform: windows-x86_64
+            os: windows-latest
+            asset: vela-${{ needs.prepare.outputs.version }}-windows-x86_64.zip
+    steps:
+      - name: Keep LF line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.target_sha }}
+
+      - name: Stamp the prerelease version
+        if: needs.prepare.outputs.stamp_version == 'true'
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          # windows-latest provides python but not python3.
+          python="$(command -v python3 || command -v python)"
+          "$python" scripts/release-version.py --stamp "$VERSION"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: '1.99.1'
+          components: rustfmt, clippy
+
+      # vela-app builds against Rune's pinned commit with docs/upstream/*.patch
+      # applied. It lives outside the workspace so that rust-cache keeps its
+      # artifacts, and comes first because the cache key reads .cargo/config.toml.
+      - name: Prepare the patched Rune source
+        shell: bash
+        run: |
+          # windows-latest provides python but not python3.
+          python="$(command -v python3 || command -v python)"
+          "$python" scripts/rune-source.py --dir "$RUNNER_TEMP/rune-source"
+
+      # Other branches and tags can read only their own caches and main's.
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: build
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # Before the build: build.rs embeds the Windows icon in vela.exe.
       - name: Download rendered icons
@@ -338,6 +400,7 @@ jobs:
     name: Sign & Publish Release
     needs:
       - prepare
+      - test
       - build
     runs-on: ubuntu-latest
     steps:

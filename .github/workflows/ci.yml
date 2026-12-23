@@ -48,8 +48,12 @@ jobs:
           targets: aarch64-linux-android
           components: clippy
 
+      # Only main saves: every branch can read its caches, and one for each branch
+      # would go over GitHub's limit and push them out.
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check Android core
         run: cargo check -p vela-core --no-default-features --target aarch64-linux-android --locked
@@ -108,8 +112,12 @@ jobs:
           python="$(command -v python3 || command -v python)"
           "$python" scripts/rune-source.py --dir "$RUNNER_TEMP/rune-source"
 
+      # The release workflow's tests use this cache too.
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: check
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Clippy (default features)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -127,3 +135,53 @@ jobs:
       - name: Test Windows installer script
         if: runner.os == 'Windows'
         run: pwsh -NoProfile -File scripts/test-installer.ps1
+
+  # Compiles what a release needs when its cache on main is missing or old, so
+  # that publishing from any branch finds it.
+  release-cache:
+    name: Release cache (${{ matrix.name }})
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-latest
+          - name: macOS
+            os: macos-15
+          - name: Windows
+            os: windows-latest
+    steps:
+      - name: Keep LF line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: '1.99.1'
+          components: rustfmt, clippy
+
+      # vela-app builds against Rune's pinned commit with docs/upstream/*.patch
+      # applied. It lives outside the workspace so that rust-cache keeps its
+      # artifacts, and comes first because the cache key reads .cargo/config.toml.
+      - name: Prepare the patched Rune source
+        shell: bash
+        run: |
+          # windows-latest provides python but not python3.
+          python="$(command -v python3 || command -v python)"
+          "$python" scripts/rune-source.py --dir "$RUNNER_TEMP/rune-source"
+
+      - name: Cache Cargo artifacts
+        id: cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: build
+
+      - name: Build release binary
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: cargo build --release --locked

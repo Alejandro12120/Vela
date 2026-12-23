@@ -11,6 +11,9 @@ CI runs on every push to any branch and on every pull request:
   - `cargo clippy --workspace --all-targets --features dev --locked -- -D warnings`
   - `cargo test --workspace --locked`
   - `sh scripts/test-installer.sh` on Linux and macOS, and `pwsh -NoProfile -File scripts/test-installer.ps1` on Windows.
+- **Release cache** (`main` only, the same three systems): compiles the release build when its Cargo cache is missing or out of date, so that a release from any branch starts with Rune and the other dependencies compiled.
+
+Only `main` saves Cargo caches. A branch can read its own caches and those of `main`, and caches for every branch would exceed GitHub's 10 GB limit and push each other out. A branch that changes dependencies, the toolchain or the Rune pin compiles what changed on each run until it is merged.
 
 ## 2. Signing key (Ed25519)
 
@@ -39,6 +42,8 @@ Open **Actions > Release > Run workflow** and pick the branch to publish.
 - **`prerelease`** is the default mode. Enter a full version such as `0.2.0-rc.3` or a base version such as `0.2.0` to use the next available `rc.N`. Leave the field empty to use the Cargo base version and bump the patch number if the stable tag already exists. The workflow applies the version while building the artifacts. The tag points to the selected commit, and the branch keeps its existing history.
 - **`release`** publishes a stable version. Enter `X.Y.Z` or leave the field empty to use the Cargo base version. The tag must be unused. If the version changes, the workflow updates both manifests and `Cargo.lock`, pushes the commit to the selected branch, and creates the release from that commit. The Actions bot needs push permission on that branch.
 - **`draft`** is off by default. Turn it on to review the release before the installer or updater sees it.
+
+The workspace tests and the release build run side by side on each system. Nothing is signed or published unless all of them pass.
 
 ### Publish with a tag
 

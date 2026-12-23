@@ -524,6 +524,10 @@ pub fn run() {
     let state = App::load();
     let transparent = state.ws.appearance.transparent(false);
     terminal::install_hooks();
+    // The title bar, the taskbar and Alt+Tab show Windows' default icon unless
+    // the app names the one that build.rs embeds, which winresource numbers 1.
+    #[cfg(windows)]
+    rune::set_app_icon_resource(1);
     let mut window = app(state)
         .on_clipboard_change(|s: &mut App, tx: &mut Tx| s.ws.clipboard_changed(tx))
         .on_focus(|s: &mut App, focused, _: &mut Tx| {

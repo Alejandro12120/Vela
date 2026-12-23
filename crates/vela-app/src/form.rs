@@ -766,7 +766,7 @@ pub fn icon_picker(form: &Form, t: &Theme) -> Option<El> {
     };
     let len = server_icons::ALL.len();
     Some(
-        motion::appear(
+        motion::pop(
             dropdown::panel(ICON_PICKER, t)
                 .role("radiogroup")
                 .label("Sidebar Icon")
@@ -782,7 +782,8 @@ pub fn icon_picker(form: &Form, t: &Theme) -> Option<El> {
                 })
                 .child(cells(0..ICON_COLUMNS))
                 .child(cells(ICON_COLUMNS..len)),
-            3.,
+            -4.,
+            t.still,
         )
         .key(format!("{ICON_PICKER}/appear")),
     )

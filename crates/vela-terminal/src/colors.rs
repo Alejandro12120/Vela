@@ -2,7 +2,10 @@ use alacritty_terminal::{
     term::color::Colors,
     vte::ansi::{Color, NamedColor, Rgb},
 };
-use vela_core::{appearance::TerminalColors, settings::TerminalColorSource};
+use vela_core::{
+    appearance::{ANSI_DARK, ANSI_LIGHT, TerminalColors, contrast},
+    settings::TerminalColorSource,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
@@ -118,6 +121,44 @@ impl Palette {
         }
     }
 
+    /// `fg` as text on `bg`. One set of ANSI colours can't read both on the
+    /// terminal's background and on each other: white is grey in a light
+    /// theme, and programs write it on red. So Vela's own colours move towards
+    /// the background or the text until they have 4.5:1. Imported colours, a
+    /// theme's own set and the colours programs choose are drawn as they are,
+    /// and so is text a program hides in its own background.
+    pub fn legible(&self, fg: u32, bg: u32) -> u32 {
+        let ratio = |ink: u32, bg: u32| contrast((ink << 8) | 255, (bg << 8) | 255);
+        if !self.vela()
+            || fg != self.foreground && !self.ansi.contains(&fg)
+            || fg == bg
+            || ratio(fg, bg) >= 4.5
+        {
+            return fg;
+        }
+        let ink = if ratio(self.background, bg) > ratio(self.foreground, bg) {
+            self.background
+        } else {
+            self.foreground
+        };
+        (1..5)
+            .map(|step| mix(fg, ink, step, 4))
+            .find(|ink| ratio(*ink, bg) >= 4.5)
+            .unwrap_or(ink)
+    }
+
+    /// Faint text: kitty's 40 % of the colour, or 60 % of Vela's own, since a
+    /// light background washes out more of it.
+    pub fn dim(&self, fg: u32, bg: u32) -> u32 {
+        mix(fg, bg, if self.vela() { 2 } else { 3 }, 5)
+    }
+
+    /// Whether the ANSI colours are one of Vela's sets.
+    fn vela(&self) -> bool {
+        let ansi = self.ansi.map(|rgb| (rgb << 8) | 255);
+        ansi == ANSI_LIGHT || ansi == ANSI_DARK
+    }
+
     pub fn index(&self, index: usize, overrides: &Colors) -> u32 {
         let value = match index {
             0..=15 => self.ansi[index],
@@ -149,6 +190,15 @@ impl Palette {
             Color::Spec(rgb) => rgb_value(rgb),
         }
     }
+}
+
+/// `a` with `part` of `whole` parts of `b`.
+fn mix(a: u32, b: u32, part: u32, whole: u32) -> u32 {
+    let channel = |shift: u32| {
+        let of = |rgb: u32| (rgb >> shift) & 255;
+        ((of(a) * (whole - part) + of(b) * part) / whole) << shift
+    };
+    channel(16) | channel(8) | channel(0)
 }
 
 fn rgb_value(rgb: Rgb) -> u32 {
@@ -222,6 +272,45 @@ mod tests {
             terminal_palette(TerminalColorSource::Theme, false, kitty, theme),
             merged
         );
+    }
+
+    #[test]
+    fn built_in_themes_read_on_their_background_and_on_ansi_backgrounds() {
+        for theme in vela_core::appearance::builtin_themes() {
+            for colors in [theme.light, theme.dark] {
+                let palette = Palette::default().with_theme(colors.terminal_colors());
+                let read = |fg, bg, at_least: f32| {
+                    let ink = palette.legible(fg, bg);
+                    let ratio = contrast((ink << 8) | 255, (bg << 8) | 255);
+                    assert!(
+                        ratio >= at_least,
+                        "{} {fg:06x} on {bg:06x}: {ratio}",
+                        theme.name
+                    );
+                };
+                let text = std::iter::once(palette.foreground).chain(palette.ansi);
+                for fg in text.clone() {
+                    read(fg, palette.background, 4.5);
+                    for bg in palette.ansi.into_iter().filter(|bg| *bg != fg) {
+                        read(fg, bg, 4.);
+                    }
+                }
+                // As they are, but for black in a dark theme.
+                for fg in text.filter(|fg| *fg != 0x4d4d4d) {
+                    assert_eq!(palette.legible(fg, palette.background), fg);
+                }
+                let faint = palette.dim(palette.foreground, palette.background);
+                read(faint, palette.background, 3.9);
+                let selection = palette.selection_background.unwrap();
+                read(palette.selection_foreground.unwrap(), selection, 4.5);
+                read(palette.cursor.unwrap(), palette.background, 3.);
+            }
+        }
+        // Other sets and colours stay.
+        let kitty = Palette::default();
+        assert_eq!(kitty.legible(0x0d73cc, 0xcc0403), 0x0d73cc);
+        let vela = kitty.with_theme(vela_core::appearance::VELA_LIGHT.terminal_colors());
+        assert_eq!(vela.legible(0xfefefe, 0xffffff), 0xfefefe);
     }
 
     #[test]

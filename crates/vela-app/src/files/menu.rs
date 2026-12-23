@@ -115,7 +115,9 @@ pub enum TerminalHere {
     Shown,
 }
 
-fn actions(
+/// The menu's groups, split by a line: what the folder takes, what is done to
+/// the selection, running, the listing, and Delete alone at the end.
+fn groups(
     on_row: bool,
     selected: usize,
     run: RunState,
@@ -123,8 +125,8 @@ fn actions(
     permissions: PermissionsItem,
     copy_icon: IconName,
     external: Option<&crate::external_terminal::Installed>,
-) -> Vec<Item> {
-    let mut actions = vec![
+) -> Vec<Vec<Item>> {
+    let create = vec![
         Item::new(
             Action::NewFolder,
             IconName::FolderPlus,
@@ -139,16 +141,33 @@ fn actions(
             "",
             true,
         ),
-        Item::new(
-            Action::Rename,
-            IconName::Pencil,
-            "Rename",
-            "↵",
-            on_row && selected == 1,
-        ),
     ];
+    let mut selection = vec![Item::new(
+        Action::Rename,
+        IconName::Pencil,
+        "Rename",
+        "↵",
+        on_row && selected == 1,
+    )];
+    if permissions != PermissionsItem::Hidden {
+        selection.push(Item::new(
+            Action::Permissions,
+            IconName::Lock,
+            "Permissions…",
+            "",
+            on_row && permissions == PermissionsItem::Enabled,
+        ));
+    }
+    selection.push(Item::new(
+        Action::Copy,
+        copy_icon,
+        "Copy to Other Pane",
+        "F5",
+        on_row && selected > 0,
+    ));
+    let mut start = Vec::new();
     if run != RunState::Hidden {
-        actions.push(Item::new(
+        start.push(Item::new(
             Action::Run,
             IconName::Play,
             "Run",
@@ -157,7 +176,7 @@ fn actions(
         ));
     }
     if run == RunState::Remote {
-        actions.push(Item::new(
+        start.push(Item::new(
             Action::RunInExternalTerminal,
             IconName::ExternalLink,
             crate::external_terminal::action_label("Run", external),
@@ -166,7 +185,7 @@ fn actions(
         ));
     }
     if terminal == TerminalHere::Shown {
-        actions.push(Item::new(
+        start.push(Item::new(
             Action::OpenTerminalHere,
             IconName::SquareTerminal,
             "Open Terminal Here",
@@ -174,16 +193,14 @@ fn actions(
             true,
         ));
     }
-    if permissions != PermissionsItem::Hidden {
-        actions.push(Item::new(
-            Action::Permissions,
-            IconName::Lock,
-            "Permissions…",
-            "",
-            on_row && permissions == PermissionsItem::Enabled,
-        ));
-    }
-    actions.extend([
+    let listing = vec![Item::new(
+        Action::Refresh,
+        IconName::Refresh,
+        "Refresh",
+        shortcut("⌘R", "Ctrl+R"),
+        true,
+    )];
+    let delete = vec![
         Item::new(
             Action::Delete,
             IconName::Trash,
@@ -192,22 +209,10 @@ fn actions(
             on_row && selected > 0,
         )
         .danger(),
-        Item::new(
-            Action::Copy,
-            copy_icon,
-            "Copy to Other Pane",
-            "F5",
-            on_row && selected > 0,
-        ),
-        Item::new(
-            Action::Refresh,
-            IconName::Refresh,
-            "Refresh",
-            shortcut("⌘R", "Ctrl+R"),
-            true,
-        ),
-    ]);
-    actions
+    ];
+    let mut groups = vec![create, selection, start, listing, delete];
+    groups.retain(|group| !group.is_empty());
+    groups
 }
 
 pub fn item_key(pane: &str, index: usize) -> String {
@@ -222,7 +227,7 @@ pub fn view(
     external: Option<&crate::external_terminal::Installed>,
     t: &Theme,
 ) -> rune::El {
-    let items = actions(
+    let groups = groups(
         menu.on_row,
         pane.tree.selected.len(),
         pane.run_state(),
@@ -234,8 +239,32 @@ pub fn view(
     let id = pane.id;
     let scope = format!("{}/menu", pane.key());
     let key = pane.key();
-    let _ = separator;
-    motion::appear(
+    let mut rows = Vec::new();
+    let mut index = 0;
+    for group in groups {
+        if !rows.is_empty() {
+            rows.push(separator(t).mx(4.).key(format!("{key}/menu/line/{index}")));
+        }
+        for item in group {
+            let row = menu_item(
+                item_key(key, index),
+                item.icon,
+                &item.label,
+                item.shortcut,
+                item.enabled,
+                item.danger,
+                t,
+            );
+            let action = item.action;
+            rows.push(if item.enabled {
+                row.on_press(move |s: &mut App, tx: &mut Tx| s.ws.file_menu_action(id, action, tx))
+            } else {
+                row
+            });
+            index += 1;
+        }
+    }
+    motion::pop(
         col()
             .key(scope.clone())
             .role("menu")
@@ -257,7 +286,7 @@ pub fn view(
             })
             // Scrolling the list under the menu closes it and still scrolls.
             .modal_wheel_outside(true)
-            .on_key(move |_: &mut App, event, tx: &mut Tx| match event.key {
+            .on_key(move |s: &mut App, event, tx: &mut Tx| match event.key {
                 Key::Down => {
                     tx.focus_next_in(scope.clone(), true);
                     true
@@ -274,35 +303,12 @@ pub fn view(
                     }
                     true
                 }
-                _ => false,
+                _ => super::view::menu_key(s, id, event, tx),
             })
-            .children(items.into_iter().enumerate().map(|(index, item)| {
-                let Item {
-                    action,
-                    icon,
-                    label,
-                    shortcut,
-                    enabled,
-                    danger,
-                } = item;
-                let row = menu_item(
-                    item_key(key, index),
-                    icon,
-                    &label,
-                    shortcut,
-                    enabled,
-                    danger,
-                    t,
-                );
-                if enabled {
-                    row.on_press(move |s: &mut App, tx: &mut Tx| {
-                        s.ws.file_menu_action(id, action, tx)
-                    })
-                } else {
-                    row
-                }
-            })),
-        3.,
+            .children(rows),
+        // From below, so that no item is under the pointer that opened it.
+        4.,
+        t.still,
     )
 }
 
@@ -315,102 +321,81 @@ mod tests {
     use super::super::tree::{RowState, prepare};
     use super::*;
 
-    fn labels(terminal: TerminalHere, run: RunState) -> Vec<String> {
-        actions(
-            true,
-            1,
+    /// The groups for one selected row, as labels; a disabled one in brackets.
+    fn shown(
+        on_row: bool,
+        selected: usize,
+        run: RunState,
+        terminal: TerminalHere,
+        permissions: PermissionsItem,
+    ) -> Vec<Vec<String>> {
+        let label = |item: Item| match item.enabled {
+            true => item.label,
+            false => format!("[{}]", item.label),
+        };
+        groups(
+            on_row,
+            selected,
             run,
             terminal,
-            PermissionsItem::Hidden,
+            permissions,
             IconName::Copy,
             None,
         )
         .into_iter()
-        .map(|item| item.label.to_string())
+        .map(|group| group.into_iter().map(label).collect())
         .collect()
     }
 
-    fn permissions_item(on_row: bool, item: PermissionsItem) -> Option<(usize, bool)> {
-        actions(
-            on_row,
-            1,
-            RunState::Hidden,
-            TerminalHere::Shown,
-            item,
-            IconName::Copy,
-            None,
-        )
-        .iter()
-        .position(|item| matches!(item.action, Action::Permissions))
-        .map(|index| (index, actions_enabled(on_row, item, index)))
-    }
-
-    fn actions_enabled(on_row: bool, item: PermissionsItem, index: usize) -> bool {
-        actions(
-            on_row,
-            1,
-            RunState::Hidden,
-            TerminalHere::Shown,
-            item,
-            IconName::Copy,
-            None,
-        )[index]
-            .enabled
-    }
-
     #[test]
-    fn permissions_sit_before_delete_and_need_a_changeable_row() {
-        let labels: Vec<_> = actions(
-            true,
-            1,
-            RunState::Hidden,
-            TerminalHere::Shown,
-            PermissionsItem::Enabled,
-            IconName::Copy,
-            None,
-        )
-        .into_iter()
-        .map(|item| item.label.to_string())
-        .collect();
-        let at = labels
-            .iter()
-            .position(|label| label == "Permissions…")
-            .unwrap();
-        assert_eq!(labels[at - 1], "Open Terminal Here");
-        assert_eq!(labels[at + 1], "Delete…");
-        assert!(matches!(
-            permissions_item(true, PermissionsItem::Enabled),
-            Some((_, true))
-        ));
-        assert!(matches!(
-            permissions_item(true, PermissionsItem::Disabled),
-            Some((_, false))
-        ));
-        assert!(matches!(
-            permissions_item(false, PermissionsItem::Enabled),
-            Some((_, false))
-        ));
-        assert_eq!(permissions_item(true, PermissionsItem::Hidden), None);
-    }
-
-    #[test]
-    fn open_terminal_here_is_offered_only_where_terminals_exist() {
-        assert!(
-            !labels(TerminalHere::Hidden, RunState::Enabled).contains(&"Open Terminal Here".into())
+    fn the_menu_groups_its_items_and_ends_with_delete() {
+        use PermissionsItem as P;
+        use TerminalHere as T;
+        let create = &["New Folder", "New Text File"][..];
+        let refresh = &["Refresh"][..];
+        let delete = &["Delete…"][..];
+        let external = crate::external_terminal::action_label("Run", None);
+        assert_eq!(
+            shown(true, 1, RunState::Remote, T::Shown, P::Enabled),
+            [
+                create,
+                &["Rename", "Permissions…", "Copy to Other Pane"],
+                &["Run", &external, "Open Terminal Here"],
+                refresh,
+                delete,
+            ]
         );
-        let shown = labels(TerminalHere::Shown, RunState::Remote);
-        let here = shown
-            .iter()
-            .position(|label| label == "Open Terminal Here")
-            .unwrap();
-        assert_eq!(shown[here - 2], "Run");
-        assert_eq!(shown[here + 1], "Delete…");
-        let folder = labels(TerminalHere::Shown, RunState::Hidden);
-        let here = folder
-            .iter()
-            .position(|label| label == "Open Terminal Here")
-            .unwrap();
-        assert_eq!(folder[here - 1], "Rename");
+        // Several items, among them only links.
+        assert_eq!(
+            shown(true, 3, RunState::Hidden, T::Shown, P::Disabled),
+            [
+                create,
+                &["[Rename]", "[Permissions…]", "Copy to Other Pane"],
+                &["Open Terminal Here"],
+                refresh,
+                delete,
+            ]
+        );
+        // A local pane has neither terminals nor permissions.
+        assert_eq!(
+            shown(true, 1, RunState::Disabled, T::Hidden, P::Hidden),
+            [
+                create,
+                &["Rename", "Copy to Other Pane"],
+                &["[Run]"],
+                refresh,
+                delete,
+            ]
+        );
+        assert_eq!(
+            shown(false, 1, RunState::Hidden, T::Hidden, P::Hidden),
+            [
+                create,
+                &["[Rename]", "[Copy to Other Pane]"],
+                refresh,
+                &["[Delete…]"],
+            ]
+        );
     }
 
     fn row(path: &str, kind: Option<EntryKind>) -> Row {

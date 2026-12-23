@@ -124,6 +124,14 @@ pub fn button(key: impl Into<String>, label: &str, variant: Variant, t: &Theme) 
     )
 }
 
+/// The button that confirms something destructive: filled with danger.
+pub fn danger(key: impl Into<String>, label: &str, t: &Theme) -> El {
+    let mut danger = *t;
+    danger.primary = t.danger;
+    danger.primary_hover = Theme::fade(t.danger, 0.86);
+    button(key, label, Variant::Primary, &danger)
+}
+
 /// A button holding only an icon; `label` names it for assistive technology.
 pub fn icon_button(
     key: impl Into<String>,

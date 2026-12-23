@@ -50,6 +50,16 @@ pub fn group(rows: Vec<El>, t: &Theme) -> El {
 
 /// A label with an optional description on the left and its control.
 pub fn row_with(label: &str, description: Option<&str>, control: El, t: &Theme) -> El {
+    row_with_note(
+        label,
+        description.map(|description| note(description, t)),
+        control,
+        t,
+    )
+}
+
+/// [`row_with`] whose description is an element of its own.
+pub fn row_with_note(label: &str, description: Option<El>, control: El, t: &Theme) -> El {
     // Only a description wraps: a lone label keeps its width.
     let labels = match description {
         Some(_) => col().shrink().min_w(0.),
@@ -67,7 +77,7 @@ pub fn row_with(label: &str, description: Option<&str>, control: El, t: &Theme) 
             labels
                 .gap(2.)
                 .child(text(label).font(type_::BODY).color(t.text))
-                .children(description.map(|description| note(description, t))),
+                .children(description),
         )
         // A segmented control aligns itself to the start; here it centres.
         .child(control.self_auto())

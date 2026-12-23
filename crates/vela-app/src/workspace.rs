@@ -186,6 +186,9 @@ pub struct Workspace {
     pub show_stderr: bool,
     pub sidebar_visible: bool,
     pub update_state: UpdateState,
+    /// How the last check ended, for Settings → Updates: `Ok` when it was
+    /// answered.
+    pub update_outcome: Option<Result<(), String>>,
     pub warnings: HashMap<String, String>,
     pub edits_popover: bool,
     pub security_hover: bool,
@@ -193,7 +196,7 @@ pub struct Workspace {
     pub appearance: Appearance,
     /// The window as the last frame saw it, for actions outside the view.
     pub environment: std::cell::Cell<Environment>,
-    update_checks: u64,
+    pub update_checks: u64,
     /// Set once Vela starts to quit, or to restart into an update.
     pub quitting: bool,
     /// What is left to close off the UI thread while Vela quits.
@@ -368,6 +371,7 @@ impl Workspace {
             show_stderr: false,
             sidebar_visible: !dev::hide_sidebar(),
             update_state: UpdateState::Idle,
+            update_outcome: None,
             warnings: HashMap::new(),
             edits_popover: false,
             security_hover: false,
@@ -557,6 +561,7 @@ impl Workspace {
                 {
                     return;
                 }
+                self.update_outcome = Some(result.as_ref().map(|_| ()).map_err(Clone::clone));
                 self.update_state = match result {
                     Ok(CheckOutcome::UpdateAvailable(release)) => {
                         dev::log(format_args!("update available: v{}", release.version));
@@ -1565,6 +1570,22 @@ impl Workspace {
             return;
         }
         self.recheck_for_updates();
+    }
+
+    /// Settings → Updates → Check Now: one check at a time, and none during an
+    /// install.
+    pub fn check_now(&mut self) {
+        if !self.updating() {
+            self.recheck_for_updates();
+        }
+    }
+
+    /// Whether a check or an install is under way.
+    pub fn updating(&self) -> bool {
+        matches!(
+            self.update_state,
+            UpdateState::Checking | UpdateState::Installing { .. }
+        )
     }
 
     /// Checks again whatever the state, unless an install is running: the

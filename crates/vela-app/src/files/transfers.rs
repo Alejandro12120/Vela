@@ -5,6 +5,7 @@
 use std::{
     borrow::Cow,
     collections::{BTreeSet, HashMap},
+    ffi::OsStr,
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant, SystemTime},
@@ -13,6 +14,7 @@ use std::{
 use rune::{El, Transition, Tx, col, el, row, text};
 use vela_core::{
     Session,
+    text::visible,
     transfer::{
         Answer, Cancel, Choice, Conflict, Direction, Event, ItemResult, JobId, Spec, Status, Totals,
     },
@@ -29,7 +31,7 @@ use super::{
 use crate::{
     App,
     components::{
-        button::{ButtonStyle, Variant, button, icon_button, icon_text_button},
+        button::{ButtonStyle, Variant, button, danger, icon_button, icon_text_button},
         modal, motion,
     },
     dev,
@@ -112,7 +114,8 @@ impl Row {
                 } else {
                     vela_core::path::remote_text(&source).into_owned()
                 };
-                self.details.push(format!("{source} · {reason}"));
+                self.details
+                    .push(visible(&format!("{source} · {reason}")).into_owned());
             }
             Event::Finished(summary) => {
                 self.status = summary.status;
@@ -512,7 +515,8 @@ impl Transfers {
                     }
                     match trash.trash(&path) {
                         Ok(_) => removed.push(path),
-                        Err(error) => errors.push(format!("{} · {error}", path.display())),
+                        Err(error) => errors
+                            .push(visible(&format!("{} · {error}", path.display())).into_owned()),
                     }
                 }
             } else {
@@ -522,8 +526,13 @@ impl Transfers {
                     }
                     match crate::worker::block_on(deletion.source.delete(path.clone())) {
                         Ok(()) => removed.push(path),
-                        Err(error) => errors
-                            .push(format!("{} · {error}", vela_core::path::remote_text(&path))),
+                        Err(error) => errors.push(
+                            visible(&format!(
+                                "{} · {error}",
+                                vela_core::path::remote_text(&path)
+                            ))
+                            .into_owned(),
+                        ),
                     }
                 }
             }
@@ -578,7 +587,14 @@ fn caption(queue: &Transfers, active: Option<&Row>, progress: f32) -> String {
             }
             queue.rows.last().map_or_else(
                 || "Transfers".into(),
-                |row| status_label(row.status, row.errors),
+                |row| {
+                    // Why it failed, while the history that says it is closed.
+                    let status = status_label(row.status, row.errors);
+                    match row.details.first().filter(|_| !queue.expanded) {
+                        Some(reason) => format!("{status} · {}", reason.replace('\n', ": ")),
+                        None => status,
+                    }
+                },
             )
         },
         |row| {
@@ -595,10 +611,9 @@ fn caption(queue: &Transfers, active: Option<&Row>, progress: f32) -> String {
                             row.relay.as_deref().unwrap_or_default()
                         )),
                     };
-                    let name = file
-                        .file_name()
-                        .unwrap_or(file.as_os_str())
-                        .to_string_lossy();
+                    let name = file.file_name().unwrap_or(file.as_os_str());
+                    let name = name.to_string_lossy();
+                    let name = visible(&name);
                     let speed = format!("{:.1}", row.speed);
                     format!(
                         "{verb} {index} of {} · {name} · {speed} MB/s · {:.0} %",
@@ -917,6 +932,20 @@ fn history_heading(item: &Row, has_bottom_pad: bool, t: &Theme) -> El {
     )
 }
 
+/// A name for a dialog's title, which is one line: the middle of a long one
+/// gives way, so the title keeps the extension and what follows the name.
+fn short_name(name: &OsStr) -> String {
+    let name = name.to_string_lossy();
+    let name = visible(&name);
+    let length = name.chars().count();
+    if length <= 28 {
+        return name.into_owned();
+    }
+    let start: String = name.chars().take(17).collect();
+    let end: String = name.chars().skip(length - 10).collect();
+    format!("{start}…{end}")
+}
+
 fn dialog_button(key: &'static str, label: &'static str, t: &Theme) -> El {
     button(key, label, Variant::Secondary, t)
 }
@@ -994,39 +1023,34 @@ pub fn dialog(queue: &Transfers, server: &str, t: &Theme) -> Option<El> {
             ("Skip", Choice::Skip),
             ("Rename", Choice::Rename),
         ];
-        let footer = col()
-            .gap(8.)
+        // Cancel stands apart from the three answers, first as in every dialog.
+        let footer = modal::footer()
             .child_exit(Transition::none())
-            .child(
-                row().flex_wrap().justify_end().gap(8.).children(
-                    choices
-                        .into_iter()
-                        .filter(|(_, choice)| {
-                            *choice != Choice::Overwrite || pending.allow_overwrite
-                        })
-                        .map(|(label, choice)| {
-                            let server = server.to_owned();
-                            dialog_button(label, label, t).on_press(move |s: &mut App| {
-                                if let Some(files) = files_mut(s, &server) {
-                                    files.transfers.answer(choice);
-                                }
-                            })
-                        }),
-                ),
-            )
-            .child(row().justify_end().child(
-                dialog_button("cancel-transfer", "Cancel Job", t).on_press({
-                    let server = server.to_owned();
-                    move |s: &mut App| {
-                        if let Some(files) = files_mut(s, &server) {
-                            files.transfers.answer(Choice::Cancel);
-                        }
+            .child(dialog_button("cancel-transfer", "Cancel Job", t).on_press({
+                let server = server.to_owned();
+                move |s: &mut App| {
+                    if let Some(files) = files_mut(s, &server) {
+                        files.transfers.answer(Choice::Cancel);
                     }
-                }),
-            ));
+                }
+            }))
+            .child(el().grow(1.))
+            .children(
+                choices
+                    .into_iter()
+                    .filter(|(_, choice)| *choice != Choice::Overwrite || pending.allow_overwrite)
+                    .map(|(label, choice)| {
+                        let server = server.to_owned();
+                        dialog_button(label, label, t).on_press(move |s: &mut App| {
+                            if let Some(files) = files_mut(s, &server) {
+                                files.transfers.answer(choice);
+                            }
+                        })
+                    }),
+            );
         let title = format!(
             "“{}” already exists at the destination",
-            conflict.existing.name.to_string_lossy()
+            short_name(&conflict.existing.name)
         );
         return Some(modal::overlay(
             "transfer-dialog",
@@ -1041,8 +1065,11 @@ pub fn dialog(queue: &Transfers, server: &str, t: &Theme) -> Option<El> {
     }
     let deletion = queue.deletion.as_ref()?;
     let count = deletion.paths.len();
-    let items = if count == 1 {
-        "1 item".into()
+    let items = if let [path] = deletion.paths.as_slice() {
+        format!(
+            "“{}”",
+            short_name(path.file_name().unwrap_or(path.as_os_str()))
+        )
     } else {
         format!("{count} items")
     };
@@ -1060,10 +1087,16 @@ pub fn dialog(queue: &Transfers, server: &str, t: &Theme) -> Option<El> {
             .font(type_::BODY)
             .color(t.danger)
     }));
-    let confirm = on(server, Transfers::delete);
+    // Only what can't be undone takes the danger fill.
+    let confirm = if remote {
+        danger("confirm-delete", "Delete", t)
+    } else {
+        button("confirm-delete", "Move to Trash", Variant::Primary, t)
+    }
+    .on_press(on(server, Transfers::delete));
     let footer = modal::footer()
         .child(dialog_button("cancel-delete", "Cancel", t).on_press(on(server, Transfers::escape)))
-        .child(danger_button(if remote { "Delete" } else { "Move to Trash" }, t).on_press(confirm));
+        .child(confirm);
     Some(modal::overlay(
         "transfer-dialog",
         &title,
@@ -1074,18 +1107,6 @@ pub fn dialog(queue: &Transfers, server: &str, t: &Theme) -> Option<El> {
         false,
         on(server, Transfers::escape),
     ))
-}
-
-/// The confirm button's label takes the danger colour.
-fn danger_button(label: &str, t: &Theme) -> El {
-    crate::components::button::shell("confirm-delete", Variant::Secondary, t)
-        .label(label)
-        .child(
-            text(label)
-                .font(type_::BODY_MEDIUM)
-                .color(t.danger)
-                .a11y_hidden(),
-        )
 }
 
 #[cfg(test)]

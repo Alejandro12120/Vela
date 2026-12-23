@@ -382,28 +382,26 @@ fn appearance_changes_reach_running_terminals() {
     let Some((mut f, _)) = fixture() else {
         return;
     };
+    use vela_core::appearance::{ANSI_DARK, ANSI_LIGHT, Scheme};
     let rt = &mut f.rt;
-    let before = rt.state.ws.terminal("a", 1).unwrap().palette;
-    rt.update(|s: &mut App, _| {
-        s.ws.appearance.settings.scheme = vela_core::appearance::Scheme::Dark;
-        s.ws.appearance.settings.dark_theme = "bosque".into();
-    });
-    frames(rt, 3);
-    let pane = rt.state.ws.terminal("a", 1).unwrap();
-    assert_ne!(pane.palette, before);
-    assert_eq!(pane.palette.background, 0x171f1b);
-    assert_eq!(
-        pane.terminal
-            .as_ref()
-            .unwrap()
-            .listener
-            .io
-            .lock()
-            .unwrap()
-            .palette
-            .background,
-        0x171f1b
-    );
+    for (scheme, dark_theme, background, ansi) in [
+        (Scheme::Light, "vela", 0xffffff, ANSI_LIGHT),
+        (Scheme::Dark, "vela", 0x1c1c1c, ANSI_DARK),
+        (Scheme::Dark, "bosque", 0x171f1b, ANSI_DARK),
+        (Scheme::Light, "bosque", 0xffffff, ANSI_LIGHT),
+    ] {
+        rt.update(|s: &mut App, _| {
+            s.ws.appearance.settings.scheme = scheme;
+            s.ws.appearance.settings.dark_theme = dark_theme.into();
+        });
+        frames(rt, 3);
+        let pane = rt.state.ws.terminal("a", 1).unwrap();
+        assert_eq!(pane.palette.background, background);
+        assert_eq!(pane.palette.ansi, ansi.map(|color| color >> 8));
+        // What programs that ask for the colors are told.
+        let told = pane.terminal.as_ref().unwrap().listener.io.lock().unwrap();
+        assert_eq!(told.palette.background, background);
+    }
 }
 
 /// The session views on screen, leaving ones included.
@@ -640,7 +638,7 @@ fn a_servers_menu_acts_on_its_own_server() {
     typing_continues(rt, &sink);
 
     choose(rt, "b", "Delete…");
-    let question = "Remove “Bravo” from the server list?";
+    let question = "Delete “Bravo” from the server list?";
     let texts = rt.elements().into_iter().filter_map(|e| e.text);
     assert!(texts.into_iter().any(|text| text == question));
     rt.click(dialogs::CONFIRM);

@@ -212,6 +212,23 @@ fn scrolling_the_file_list_dismisses_its_menu() {
 }
 
 #[test]
+fn the_arrows_step_over_the_file_menus_lines_and_disabled_items() {
+    let dir = files_in(2);
+    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    select(rt, true, &["000.txt", "001.txt"]);
+    update(rt, true, |pane, tx| pane.open_menu(Some(0), 200., 130., tx));
+    // From New Folder, past Rename, which takes one item, to the end.
+    for item in [1, 3, 4, 5, 5] {
+        press(rt, Key::Down, Mods::NONE);
+        let key = crate::files::menu::item_key(left(rt).key(), item);
+        assert_eq!(rt.focused_key(), Some(key));
+    }
+}
+
+#[test]
 fn a_press_on_a_trackpad_keeps_the_file_menu_open() {
     let dir = files_in(100);
     let Some((mut fixture, _remote)) = open_local(dir.path()) else {
@@ -1634,4 +1651,34 @@ fn a_fast_drag_from_outside_leaves_no_copies() {
     rt.drag_files_leave();
     frames(rt, 2);
     assert_no_ghosts(rt, false, "left");
+}
+
+/// The row and the question name the file with its hidden characters written
+/// out, and what goes is that file, not the one really called so.
+#[cfg(unix)]
+#[test]
+fn a_name_with_hidden_characters_is_shown_whole_and_deleted_as_it_is() {
+    let (_dir, local, remote) = sides();
+    let (name, shown) = ("a\u{202e}gpj\n.sh", r"a\u{202e}gpj\u{a}.sh");
+    for name in [name, shown] {
+        fs::write(remote.join(name), "").unwrap();
+    }
+    let Some(mut f) = open(&local, &remote) else {
+        return;
+    };
+    let rt = &mut f.rt;
+    let drawn = |rt: &Runtime<App>, text: &str| {
+        let elements = rt.elements();
+        elements
+            .iter()
+            .filter(|e| e.text.as_deref() == Some(text))
+            .count()
+    };
+    assert_eq!((drawn(rt, shown), drawn(rt, name)), (2, 0));
+    select(rt, false, &[name]);
+    update(rt, false, |pane, _| pane.delete_selected());
+    assert_eq!(drawn(rt, &format!("Delete “{shown}” from a?")), 1);
+    rt.click("confirm-delete");
+    settle(rt, |app| files_of(app).remote.tree.rows.len() == 1);
+    assert_eq!(names(&remote), [shown]);
 }

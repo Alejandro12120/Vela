@@ -37,8 +37,8 @@ impl Zone {
 
     fn description(self) -> &'static str {
         match self {
-            Self::Chrome => "How much of the desktop shows through the sidebar and headers.",
-            Self::Content => "How much of the desktop shows through file lists and terminals.",
+            Self::Chrome => "How opaque the sidebar and headers are.",
+            Self::Content => "How opaque file lists and terminals are.",
         }
     }
 

@@ -7,6 +7,7 @@ use vela_core::{
     agent::AgentError,
     appearance::{Scheme, builtin_themes, load_user_themes, save_user_theme},
     settings::Settings,
+    updater::CheckOutcome,
 };
 
 use super::{
@@ -22,9 +23,9 @@ use super::{
 };
 use crate::{
     App, dev, dialogs,
-    tests::{focus, frames, press as press_with, runtime, server, settle},
+    tests::{focus, frames, press as press_with, rect, runtime, server, settle},
     theme::{Appearance, Variant},
-    workspace::{Dialog, UpdateState},
+    workspace::{Dialog, Event, UpdateState, fake_release},
 };
 
 fn press(rt: &mut Runtime<App>, key: Key) {
@@ -163,15 +164,49 @@ fn arrows_move_between_the_visible_nav_items() {
 }
 
 #[test]
+fn the_search_opens_its_first_match_while_the_field_keeps_the_focus() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = open(dir.path());
+    focus(&mut rt, nav::SEARCH);
+    let section = |rt: &Runtime<App>| rt.state.ws.settings_page.section;
+    let mut opened = Vec::new();
+    for letter in "socket".chars() {
+        press(&mut rt, Key::Text(letter.into()));
+        let first = nav::visible_sections(&rt.state.ws.settings_page.search.text)[0];
+        assert_eq!(section(&rt), first);
+        assert_focused(&rt, nav::SEARCH);
+        opened.push(first);
+    }
+    assert_ne!(opened.first(), opened.last());
+    assert!(rt.find("settings/change-agent").is_some());
+    // Neither no match nor taking the text away again moves.
+    press(&mut rt, Key::Text("zzz".into()));
+    assert!(rt.find("settings/no-match").is_some());
+    assert_eq!(section(&rt), Section::Agent);
+    while !rt.state.ws.settings_page.search.text.is_empty() {
+        press(&mut rt, Key::Backspace);
+        assert_eq!(section(&rt), Section::Agent);
+    }
+    // The same word again is a new search.
+    rt.click(&nav::item_key(Section::Editor));
+    search(&mut rt, "font");
+    assert_eq!(section(&rt), Section::Terminal);
+    press(&mut rt, Key::Escape);
+    assert_eq!(section(&rt), Section::Terminal);
+    rt.click(&nav::item_key(Section::Editor));
+    search(&mut rt, "font");
+    assert_eq!(section(&rt), Section::Terminal);
+}
+
+#[test]
 fn enter_in_the_search_selects_the_first_match() {
     let dir = tempfile::tempdir().unwrap();
     let mut rt = open(dir.path());
     search(&mut rt, "font");
+    // Another page chosen since: Enter goes back to the match.
+    rt.update(|s, tx| s.ws.select_settings_section(Section::Editor, tx));
     press(&mut rt, Key::Enter);
     assert_eq!(rt.state.ws.settings_page.section, Section::Terminal);
-    search(&mut rt, "socket");
-    press(&mut rt, Key::Enter);
-    assert_eq!(rt.state.ws.settings_page.section, Section::Agent);
     // Down moves from the search to the first visible nav item.
     search(&mut rt, "update");
     press(&mut rt, Key::Down);
@@ -383,7 +418,7 @@ fn the_live_preview_ignores_the_scheme_and_escape_restores_it() {
     let active = background(&rt);
     rt.click(pages::CREATE_THEME);
     rest(&mut rt);
-    rt.click(theme_editor::variant_key(Variant::Dark));
+    rt.click(&format!("{}/1", theme_editor::VARIANTS));
     frames(&mut rt, 2);
     assert_ne!(background(&rt), active);
     press(&mut rt, Key::Escape);
@@ -517,6 +552,22 @@ fn glass_previews_until_release_and_respects_reduce_transparency() {
     assert_eq!(chrome(&rt, true), 1.);
 }
 
+/// Without this layer a transparent window shows the desktop sharp.
+#[cfg(target_os = "macos")]
+#[test]
+fn glass_blurs_the_whole_window_only_while_it_is_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = open_at(dir.path(), Section::Interface);
+    assert!(rt.system_materials().is_empty());
+    rt.click(glass::ENABLED);
+    rest(&mut rt);
+    assert_eq!(rt.system_materials().len(), 1);
+    assert_eq!(rect(&rt, "glass"), rect(&rt, "root"));
+    rt.update(|s, _| s.ws.appearance.reduce_transparency = Some(true));
+    rest(&mut rt);
+    assert!(rt.system_materials().is_empty());
+}
+
 // ----- SSH Agent -----
 
 #[test]
@@ -535,7 +586,12 @@ fn a_typed_agent_socket_is_saved_and_probed() {
     settle(&mut rt, |app| app.ws.settings_page.agent_probe.is_some());
     rt.click("settings/change-agent");
     rest(&mut rt);
-    assert_focused(&rt, AGENT_INPUT);
+    // Tab goes the way the row reads.
+    for key in [AGENT_INPUT, "settings/cancel-agent", "settings/save-agent"] {
+        assert_focused(&rt, key);
+        press(&mut rt, Key::Tab);
+    }
+    focus(&mut rt, AGENT_INPUT);
     // Escape only leaves the field.
     press(&mut rt, Key::Escape);
     assert!(rt.state.ws.settings_page.agent_input.is_none());
@@ -656,6 +712,9 @@ fn switching_pages_closes_the_menu_and_returns_to_the_top() {
     rt.update(|_, tx| tx.scroll_to_instant(SCROLL, 0., 20.));
     rest(&mut rt);
     assert!(rt.find(pages::CREATE_THEME).unwrap().1 < top);
+    let [bar, panel] = ["bar", PANEL].map(|key| rect(&rt, key));
+    let gap = panel[0] + panel[2] - (bar[0] + bar[2]);
+    assert!((4. ..=5.).contains(&gap), "{gap} px beside the scroll bar");
     rt.update(|s, tx| s.ws.select_settings_section(Section::Updates, tx));
     rest(&mut rt);
     rt.update(|s, tx| s.ws.select_settings_section(Section::Appearance, tx));
@@ -782,4 +841,50 @@ fn toggling_prereleases_saves_the_setting_and_starts_a_check() {
             !matches!(app.ws.update_state, UpdateState::Checking)
         });
     }
+}
+
+#[test]
+fn check_now_tells_how_the_check_ended_and_never_runs_two() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = open_at(dir.path(), Section::Updates);
+    let status = |rt: &Runtime<App>| pages::update_status(&rt.state.ws);
+    assert_eq!(status(&rt), ("Not checked yet.".into(), false));
+    focus(&mut rt, pages::CHECK_NOW);
+    press(&mut rt, Key::Enter);
+    assert_eq!(rt.state.ws.update_checks, 1);
+    assert_focused(&rt, pages::CHECK_NOW);
+    // There is no manifest in the test's folder.
+    settle(&mut rt, |app| !app.ws.updating());
+    assert!(status(&rt).1, "{:?}", status(&rt));
+
+    // While one runs, neither the button nor what it calls starts another.
+    rt.state.ws.update_state = UpdateState::Checking;
+    rest(&mut rt);
+    assert_eq!(status(&rt), ("Checking for updates…".into(), false));
+    rt.click(pages::CHECK_NOW);
+    press(&mut rt, Key::Enter);
+    rt.update(|s, _| s.ws.check_now());
+    assert_eq!(rt.state.ws.update_checks, 1);
+    assert_focused(&rt, pages::CHECK_NOW);
+    rt.update(|s, tx| {
+        let answer = Event::UpdateChecked(1, Ok(CheckOutcome::UpToDate));
+        s.ws.apply(answer, tx);
+    });
+    assert_eq!(status(&rt), ("Vela is up to date.".into(), false));
+
+    let release = fake_release();
+    rt.state.ws.update_state = UpdateState::Installing {
+        release: release.clone(),
+        progress: 0.45,
+    };
+    rest(&mut rt);
+    rt.click(pages::CHECK_NOW);
+    assert_eq!(rt.state.ws.update_checks, 1);
+    assert_eq!(status(&rt), ("Installing v0.2.0… 45%".into(), false));
+    let failed = UpdateState::Available {
+        release,
+        error: Some("No space left.".into()),
+    };
+    rt.state.ws.update_state = failed;
+    assert_eq!(status(&rt), ("No space left.".into(), true));
 }

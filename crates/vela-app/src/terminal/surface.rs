@@ -663,6 +663,8 @@ impl TermPane {
             .resize_with(rows, || Rc::new(GridRow::new("", Vec::new(), style)));
         self.hashes.resize(rows, 0);
         let mut text = String::with_capacity(cols);
+        // The last pair asked for: neighbours mostly share theirs.
+        let mut legible = None;
         for row in 0..rows {
             let line = Line(row as i32 - offset);
             let cells = &grid.grid()[line];
@@ -711,8 +713,20 @@ impl TermPane {
                     std::mem::swap(&mut fg, &mut bg);
                     explicit = true;
                 }
+                // Lines and blocks join their neighbours' backgrounds, so their
+                // colour stays.
+                if cell.c != ' ' && !joins(cell.c) {
+                    fg = match legible {
+                        Some((of, on, ink)) if (of, on) == (fg, bg) => ink,
+                        _ => {
+                            let ink = palette.legible(fg, bg);
+                            legible = Some((fg, bg, ink));
+                            ink
+                        }
+                    };
+                }
                 if flags.contains(Flags::DIM) {
-                    fg = dim(fg, bg);
+                    fg = palette.dim(fg, bg);
                 }
                 if selection.is_some_and(|s| {
                     s.contains(point)
@@ -1333,13 +1347,9 @@ fn handlers(body: El, server: String, id: u64) -> El {
     })
 }
 
-fn dim(foreground: u32, background: u32) -> u32 {
-    let channel = |shift: u32| {
-        let fg = (foreground >> shift) & 255_u32;
-        let bg = (background >> shift) & 255_u32;
-        (fg * 2 + bg * 3) / 5
-    };
-    (channel(16) << 16) | (channel(8) << 8) | channel(0)
+/// Box drawing, blocks and Powerline separators.
+fn joins(character: char) -> bool {
+    matches!(character, '\u{2500}'..='\u{259f}' | '\u{e0b0}'..='\u{e0d7}')
 }
 
 /// Wakes the UI whenever the PTY marks the grid dirty or the session's

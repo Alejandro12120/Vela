@@ -45,6 +45,8 @@ use theme_editor::ThemeEditor;
 pub const KEY: &str = "settings";
 pub const PANEL: &str = "settings/panel";
 pub const SCROLL: &str = "settings/scroll";
+/// Between the page's scroll bar and the modal's edges.
+const BAR_INSET: f32 = 4.;
 pub const VIEWPORT: &str = "settings/viewport";
 pub const CLOSE: &str = "settings/close";
 pub const AGENT_INPUT: &str = "settings/agent-socket";
@@ -122,6 +124,8 @@ pub struct SettingsPage {
     switches: u64,
     generation: u64,
     pub search: TextEdit,
+    /// The search as last followed, to tell a longer one from a shorter one.
+    searched: String,
     /// The text field with the focus, which draws the accent border.
     pub focused: Option<String>,
     /// The page's scroll offset, overflow and viewport height.
@@ -151,6 +155,13 @@ pub struct SettingsPage {
     samplers: u64,
     /// Live sampling while Statistics is on screen; `None` costs nothing.
     pub statistics: Option<statistics::Statistics>,
+}
+
+impl SettingsPage {
+    fn clear_search(&mut self) {
+        self.search = TextEdit::default();
+        self.searched.clear();
+    }
 }
 
 fn bitwarden_tooltip(socket: Option<&Path>) -> String {
@@ -235,7 +246,7 @@ impl Workspace {
         page.editor_menu_pending = false;
         page.agent_input = None;
         page.focused = None;
-        page.search = TextEdit::default();
+        page.clear_search();
         self.sync_statistics();
     }
 
@@ -255,6 +266,18 @@ impl Workspace {
         self.sync_statistics();
     }
 
+    /// The search changed: opens its first match. Taking text away, up to an
+    /// empty search, leaves the page as it is, since that page still matches.
+    pub fn follow_settings_search(&mut self, tx: &mut Tx) {
+        let page = &mut self.settings_page;
+        let query = page.search.text.trim().to_lowercase();
+        let shorter = page.searched.contains(&query);
+        page.searched.clone_from(&query);
+        if !shorter && let Some(first) = nav::visible_sections(&query).first() {
+            self.select_settings_section(*first, tx);
+        }
+    }
+
     /// Closes the innermost layer. The dropdown and the colour picker are
     /// modals of their own and answer Escape before this. Escape clears the
     /// search before Settings closes; a click on the backdrop does not.
@@ -267,7 +290,7 @@ impl Workspace {
         }
         let page = &mut self.settings_page;
         if escape && page.focused.as_deref() == Some(nav::SEARCH) && !page.search.text.is_empty() {
-            page.search = TextEdit::default();
+            page.clear_search();
             return;
         }
         self.close_settings(tx);
@@ -695,6 +718,7 @@ impl Workspace {
         }
         if let Some(query) = dev::settings_search() {
             self.settings_page.search = TextEdit::new(query.as_str());
+            self.follow_settings_search(tx);
         }
         if dev::agent_edit() {
             self.settings_page.section = Section::Agent;
@@ -765,12 +789,8 @@ pub fn view(ws: &Workspace, t: &Theme) -> Vec<El> {
         .absolute(0., 0.)
         .w_full()
         .h_full()
-        .fill(t.overlay)
-        .transition(Transition::opacity())
-        .transition_motion(
-            rune::Curve::tween(motion::BASE, rune::Easing::EASE_OUT),
-            rune::Curve::tween(motion::FAST, rune::Easing::EASE_OUT),
-        );
+        .fill(t.overlay);
+    let backdrop = motion::dim(modal::over_titlebar(backdrop, t), t.still);
     let panel = row()
         .key(PANEL)
         .role("dialog")
@@ -802,7 +822,7 @@ pub fn view(ws: &Workspace, t: &Theme) -> Vec<El> {
         .child(panel);
     let mut layers = vec![
         backdrop,
-        motion::rise(layer, 12., motion::BASE, 6., motion::FAST),
+        motion::rise(layer, 12., motion::BASE, 6., motion::FAST, t.still),
     ];
     layers.extend(menu::view(ws, t));
     layers.extend(color_picker::view(ws, t));
@@ -852,7 +872,7 @@ fn content(ws: &Workspace, layout: Layout, t: &Theme) -> El {
     }
     .key(format!("settings/page/{}", page.switches));
     let body = if page.switches > 0 {
-        motion::enter(body, 4., motion::FAST)
+        motion::enter(body, 4., motion::FAST, t.still)
     } else {
         body
     };
@@ -885,7 +905,20 @@ fn content(ws: &Workspace, layout: Layout, t: &Theme) -> El {
                 .shrink()
                 .min_h(0.)
                 .child(scroller)
-                .children(modal::scroll_bar(page.scroll, t)),
+                .child(
+                    // Clear of the modal's rounded corner.
+                    el().pin(None, Some(BAR_INSET), Some(BAR_INSET), Some(BAR_INSET))
+                        .w(4.)
+                        .inert()
+                        .children(modal::scroll_bar(
+                            [
+                                page.scroll[0],
+                                page.scroll[1],
+                                page.scroll[2] - 2. * BAR_INSET,
+                            ],
+                            t,
+                        )),
+                ),
         )
 }
 

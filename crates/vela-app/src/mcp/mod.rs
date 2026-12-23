@@ -30,6 +30,7 @@ use crate::{
         button::{self, Variant, button, small_button},
         dropdown, modal, motion,
         text_input::{self, Edits as _},
+        tooltip,
     },
     dev,
     icons::{IconName, icon, sized},
@@ -621,6 +622,7 @@ pub fn tip(ws: &Workspace, t: &Theme) -> Option<El> {
         .radius(6.)
         .border(1., t.border)
         .fill(t.raised)
+        .shadow(tooltip::SHADOW[0], tooltip::SHADOW[1], t.overlay)
         .hit()
         .scroll(rune::ScrollSpec::default())
         .on_hover_change(|s: &mut App, over, tx: &mut Tx| {
@@ -864,7 +866,7 @@ pub fn menu(ws: &Workspace, t: &Theme) -> Option<El> {
                         })
                 }),
         );
-    Some(motion::rise(panel, -4., motion::FAST, -4., motion::FAST))
+    Some(motion::pop(panel, -4., t.still))
 }
 
 /// The control that shows the choice and opens its menu, as wide as its row.

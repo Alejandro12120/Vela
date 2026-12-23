@@ -774,8 +774,8 @@ Each phase lists here what still differs from GPUI and why.
   asks for focus-visible. Text fields keep GPUI's border on any focus (F1), as
   browsers do for `:focus-visible` on inputs.
 - **Tooltips** (F0): Rune's `El::help` tooltips use GPUI's surface: raised,
-  1 px border, 6 px radius, 8×4 px padding, 12 px text. Their delay and fade
-  are Rune's.
+  1 px border, 6 px radius, 8×4 px padding, 12 px text. Their delay is Rune's.
+  They later got a small shadow (see [Intended differences](#intended-differences-after-the-migration)).
 - **F1 captures** (`/var/tmp/vela-rune-f1-captures/`, light and dark, 736
   and 1100 px; changes a–c aside):
   - Text in the details pane, the row menu and dialogs sits 1–2 px lower
@@ -828,6 +828,92 @@ Each phase lists here what still differs from GPUI and why.
     Profile…. GPUI shows only the text.
   - The Agents button and the chosen activity filter show their open or
     selected state with change e's neutral border instead of the accent.
+
+## Intended differences after the migration
+
+A review of every screen after the switch-over (`feat/ui-polish`, 2026-12-22)
+changed these on purpose. They replace "1:1 with GPUI" where the two differ.
+Places, controls and flows are the same but for the menu, Updates, agent and
+search changes below, which were proposed and approved first. The MCP approvals'
+texts, order, focus rules and guard are the same.
+
+- **Colours.** In the built-in Vela theme, `selection` and `hover` step further
+  from the surfaces (light `#ebebeb` and `#f4f4f4`, dark `#343434` and
+  `#2b2b2b`), hover less than selection. The dark `border` is `#303030`. The
+  other built-in themes derive these from their own colours and user themes keep
+  the values in their files. There are no new tokens.
+- **Frosted glass.** Rune's `WindowBackdrop::Blur` exists only on Wayland. On
+  macOS a layer under the whole window (`glass` in `lib.rs`) asks for the
+  system's blur through `SystemMaterial::Backdrop`, untinted like GPUI's; it
+  needs Rune's `macos-backdrop` feature, which uses private QuartzCore classes
+  and falls back to the popover material. `macos.rs` gives the window an almost
+  clear background, as GPUI did: with a clear one macOS draws the window's
+  shadow inside the glass. On Windows 11 the window has Acrylic,
+  which Windows draws flat while the window is not in front.
+- **Dimming.** On macOS, Settings and dialogs dim the title bar with the rest of
+  the window. It still drags the window, and AppKit keeps the traffic lights
+  bright.
+- **Status dots** are 8 px, so they are round at 125 % and 150 %.
+- **Motion.** Menus and popovers take 0.12 s both ways (`motion::pop`), dialogs
+  0.18 s in and 0.12 s out. A menu opened at the pointer comes from below, so
+  that none of its items is under the pointer while it moves. A dialog's panel
+  only moves, since the layer behind it already fades.
+- **Reduce Motion.** Rune drops movement but still fades. `Theme::still` carries
+  the setting to the motion helpers, which then show the end state at once. That
+  includes MCP approvals; their grant buttons still wait the full 700 ms.
+- **Menus over the window.** The file menu and the source menu are layers of the
+  window (`files::view::menus`), because Rune clips an anchored overlay to its
+  clipping ancestors. Settings menus end where their button ends.
+- **File menu.** Its items are in groups: new items, the selection, running and
+  Open Terminal Here, Refresh and, last and alone, Delete. The arrow keys step
+  over the lines and disabled items.
+- **Destructive actions.** What cannot be undone has one red button
+  (`button::danger`): Delete in remote panes, Delete Server and clearing edit
+  copies. Move to Trash has the ordinary primary button. Delete questions name
+  the item.
+- **File panes.** The item count waits for the first listing, a folder that
+  can't be read says so with the server's reason, long names end in an ellipsis,
+  dates start 6 px after sizes, and a path field shows an ellipsis when the start
+  of its path is out of view. The permissions, in the system's monospace font,
+  stand on the baseline of the other columns.
+- **Hidden characters.** Control characters, line breaks and the marks that set
+  the text direction are written out as their code, such as `\u{202e}`, in names
+  and server messages (`vela_core::text::visible`). Operations, the clipboard and
+  the field of an inline rename keep the original.
+- **Transfers.** The closed strip shows why a transfer failed. Errors carry the
+  server's message instead of the library's debug text. Conflicts have Cancel
+  Job on the left and the three answers on the right, in one row.
+- **Header.** In a narrow or crowded header the buttons give up their labels
+  before the server's name shrinks.
+- **Terminal tabs.** The active tab stays in view, the last one together with
+  the + button, and tabs beyond an edge fade.
+- **Terminal colours.** The built-in themes no longer leave the terminal black:
+  what a theme does not set for it comes from the theme (`Colors::terminal_colors`),
+  in light and in dark, with one set of ANSI colours for each. See
+  [Terminal colors](TERMINALS.md#terminal-colors).
+- **Updates.** Settings → Updates says how the last check ended, or what is under
+  way, and has Check Now. It is the check of the sidebar, never a second one.
+- **SSH Agent.** The socket editor has Cancel before Save, as dialogs do.
+- **Settings search.** Typing opens the first section that matches, with the
+  focus still in the field. Deleting text keeps the section that is open, and so
+  does a search without matches.
+- **Settings.** The glass sliders say "How opaque …", the scroll bar keeps clear
+  of the rounded corner, and the theme editor uses the segmented control, the
+  field icon and the plain close button of the other pages.
+- **Surfaces.** Tooltips, the connection security card and the MCP conflict
+  notice have an edge and a shadow. The dragged server card shows its whole
+  shadow.
+
+Measured against the commit before (`57ab5d7`), both `dev` release builds,
+alternating on the same machine: startup 50.5 against 51.4 ms (median of 12),
+private memory with a connection 15.7–16.0 against 15.6–17.2 MiB (three runs),
+0 ticks of idle CPU in 10 s after animations, in Files and in Terminal, and 126
+against 137 ticks for the same eight seconds of opening and closing Settings and
+menus.
+
+Verified on Linux only. macOS and Windows share all of this code; check the
+menus near the window's edge and under the macOS title bar, Reduce Motion and
+the tooltips there.
 
 ## Final measurements
 
@@ -1019,8 +1105,9 @@ Use a test server with files you can lose. In order of risk:
     variables. A read passes. A write asks: the buttons stay dimmed for the first
     700 ms, and both Deny and Allow reach the agent. On Windows this is the first
     run of the named pipe.
-12. **Settings.** Each page, a theme change, glass (with the system's reduced
-    transparency on and off), reduced motion, Statistics, and that they persist
+12. **Settings.** Each page, a theme change, glass (what is behind the window is
+    blurred, also under the title bar, while resizing and, on macOS, with
+    another window in front; with the system's reduced transparency on and off), reduced motion, Statistics, and that they persist
     after a restart.
 13. **Update.** On a copy of an installed release, not on your own: with a
     prerelease published, update from the GPUI version, which replaces

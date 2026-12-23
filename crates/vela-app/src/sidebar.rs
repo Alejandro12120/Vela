@@ -298,7 +298,7 @@ pub fn view(ws: &Workspace, t: &Theme) -> El {
         .clip_soft(0.)
         .frame_motion(motion::spring());
     if ws.sidebar_visible {
-        column.child(body(ws, t).transition(Transition::opacity()))
+        column.child(motion::fade(body(ws, t), t.still))
     } else {
         column
     }
@@ -446,6 +446,9 @@ fn body(ws: &Workspace, t: &Theme) -> El {
                 .key(LIST_KEY)
                 .grow(1.)
                 .min_h(0.)
+                // To the sidebar's edges, so a lifted card's shadow is whole.
+                .mx(-12.)
+                .px(12.)
                 .scroll(rune::ScrollSpec::default())
                 .child(content),
         )
@@ -489,6 +492,7 @@ fn update_banner(ws: &Workspace, t: &Theme) -> Option<El> {
                                 .frame_motion(motion::spring()),
                         ),
                 ),
+                t.still,
             ))
         }
         UpdateState::Available {
@@ -501,6 +505,7 @@ fn update_banner(ws: &Workspace, t: &Theme) -> Option<El> {
                 .color(t.danger)
                 .truncate()
                 .pb(8.),
+            t.still,
         )),
         _ => None,
     }
@@ -909,7 +914,7 @@ pub fn row_menu(menu: &RowMenu, server: &Server, connection: Option<&Connection>
         }
     };
     let last = items.len() - 1;
-    motion::appear(
+    motion::pop(
         col()
             .key(MENU_KEY)
             .role("menu")
@@ -938,7 +943,9 @@ pub fn row_menu(menu: &RowMenu, server: &Server, connection: Option<&Connection>
             .children((0..last).map(item))
             .child(separator(t).key(format!("{MENU_KEY}/separator")).mx(4.))
             .child(item(last)),
-        3.,
+        // From below, so that no item is under the pointer that opened it.
+        4.,
+        t.still,
     )
 }
 

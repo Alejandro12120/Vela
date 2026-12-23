@@ -16,6 +16,7 @@ use rune::{El, Key, TextEdit, Transition, Tx, col, el, row, text};
 use vela_core::{
     EntryKind, Session,
     permissions::{self, BitState, ChmodOutcome, Draft, GRID, SPECIAL, Scope, Summary},
+    text::visible,
 };
 
 use super::{Files, pane::Pane, source::Source};
@@ -87,10 +88,10 @@ pub fn shared_id<'a>(ids: impl IntoIterator<Item = (Option<&'a str>, Option<u32>
     if !same {
         return "Mixed".into();
     }
-    let name = known.iter().find_map(|(name, _)| *name);
+    let name = known.iter().find_map(|(name, _)| *name).map(visible);
     match (name, first_id) {
         (Some(name), Some(id)) => format!("{name} ({id})"),
-        (Some(name), None) => name.to_owned(),
+        (Some(name), None) => name.into_owned(),
         (None, Some(id)) => id.to_string(),
         (None, None) => unreachable!("filtered"),
     }
@@ -145,7 +146,7 @@ impl Target {
                     groups.push((entry.group_name.as_deref(), entry.gid));
                 }
             }
-            name = Some(entry.name.to_string_lossy().into_owned());
+            name = Some(visible(&entry.name.to_string_lossy()).into_owned());
             paths.push(path);
         }
         let subtitle = match paths.len() {
@@ -816,7 +817,7 @@ fn summary(
             .errors
             .iter()
             .take(SUMMARY_ERRORS)
-            .map(|(path, error)| format!("{} · {error}", path_text(path))),
+            .map(|(path, error)| visible(&format!("{} · {error}", path_text(path))).into_owned()),
     );
     if outcome.errors.len() > SUMMARY_ERRORS {
         lines.push(format!(

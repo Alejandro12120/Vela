@@ -4,7 +4,7 @@ use std::{
 };
 
 use super::SharedString;
-use vela_core::{Entry, EntryKind};
+use vela_core::{Entry, EntryKind, text::visible};
 
 const EMPTY: &str = "—";
 
@@ -224,7 +224,7 @@ pub fn size_shared(entry: &Entry) -> SharedString {
 /// otherwise numeric ids, `?` for a missing half and `—` when both are missing.
 pub fn owner_shared(entry: &Entry) -> SharedString {
     fn part(name: Option<&str>, id: Option<u32>) -> Option<Cow<'_, str>> {
-        name.map(Cow::Borrowed)
+        name.map(visible)
             .or_else(|| id.map(|id| id.to_string().into()))
     }
     let owner = part(entry.owner_name.as_deref(), entry.uid);

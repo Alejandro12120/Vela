@@ -266,7 +266,7 @@ pub fn view(ws: &Workspace, t: &Theme) -> Option<El> {
         .role("menu")
         .label(menu.picker.label())
         .scroll(rune::ScrollSpec::default())
-        .anchored_fit(menu.picker.key(), Side::Bottom, Align::Start, dropdown::GAP)
+        .anchored_fit(menu.picker.key(), Side::Bottom, Align::End, dropdown::GAP)
         .anchored_in(VIEWPORT)
         .anchored_margin(0.)
         .modal_tx(true, |s: &mut App, tx: &mut Tx| {
@@ -293,7 +293,7 @@ pub fn view(ws: &Workspace, t: &Theme) -> Option<El> {
                 }),
         );
     }
-    Some(motion::rise(panel, -4., motion::FAST, -4., motion::FAST))
+    Some(motion::pop(panel, -4., t.still))
 }
 
 /// The page's error line, shared by Editor and Terminal.

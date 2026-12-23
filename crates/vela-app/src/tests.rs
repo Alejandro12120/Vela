@@ -988,6 +988,40 @@ fn scrolling_the_server_list_dismisses_its_row_menu() {
     assert!(rt.state.ws.row_menu.is_none());
 }
 
+/// Rune still fades under Reduce Motion, so the overlays must not.
+#[test]
+fn reduce_motion_opens_and_closes_overlays_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = three(dir.path());
+    rt.set_system_reduced_motion(true);
+    frames(&mut rt, 30);
+    let shown = |rt: &Runtime<App>, part: &str| -> Vec<f32> {
+        rt.elements()
+            .into_iter()
+            .filter(|e| e.path.contains(part))
+            .map(|e| e.opacity)
+            .collect()
+    };
+    let check = |rt: &mut Runtime<App>, part: &str, close: fn(&mut Runtime<App>)| {
+        frames(rt, 2);
+        let open = shown(rt, part);
+        assert!(
+            !open.is_empty() && open.iter().all(|o| *o == 1.),
+            "{part}: {open:?}"
+        );
+        close(rt);
+        frames(rt, 2);
+        assert_eq!(shown(rt, part), Vec::<f32>::new(), "{part} stays");
+    };
+    let escape = |rt: &mut Runtime<App>| press(rt, Key::Escape, Mods::NONE);
+    right_click(&mut rt, "b");
+    check(&mut rt, sidebar::MENU_KEY, escape);
+    rt.click("sidebar/add");
+    check(&mut rt, "%2Fbackdrop", escape);
+    press(&mut rt, Key::Command(','), secondary());
+    check(&mut rt, "settings%2F", escape);
+}
+
 /// macOS draws the title bar in the view: every column and overlay starts
 /// below it.
 #[test]
@@ -1008,6 +1042,8 @@ fn the_title_bar_moves_the_workspace_and_its_overlays_down() {
     frames(&mut rt, 60);
     let backdrop = rect(&rt, "settings/backdrop");
     assert_eq!(backdrop, [0., 32., 1100., 668.]);
+    // What dims the window goes on over the title bar.
+    assert_eq!(rect(&rt, "over-titlebar"), rect(&rt, "titlebar"));
     let panel = rect(&rt, crate::settings::PANEL);
     assert!(panel[1] >= 32. && panel[1] + panel[3] <= 700.);
     crate::dev::TEST_TITLEBAR.set(None);

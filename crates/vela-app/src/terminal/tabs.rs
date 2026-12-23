@@ -19,6 +19,7 @@ use crate::{
 
 pub const TAB_WIDTH: f32 = 180.;
 pub const STRIP_HEIGHT: f32 = 30.;
+const ADD_KEY: &str = "terminal-tabs-add";
 pub const STRIP_KEY: &str = "terminal-tabs-scroll";
 
 #[derive(Default)]
@@ -92,6 +93,15 @@ pub(crate) fn ssh_command(session: &Session, command: &str) -> vela_core::Termin
         return command;
     }
     session.terminal_command(command)
+}
+
+/// What to scroll to for `active` to be in view: the last tab brings the +
+/// button after it along.
+fn reveal_key(terminals: &Terminals, active: u64) -> String {
+    match terminals.tabs.last() {
+        Some(tab) if tab.id == active => ADD_KEY.to_owned(),
+        _ => tab_key(active),
+    }
 }
 
 pub fn tab_key(id: u64) -> String {
@@ -207,6 +217,9 @@ impl Workspace {
             && *view == SessionView::Terminal
             && let Some(active) = terminals.active
         {
+            if terminals.tabs.len() > 1 {
+                tx.scroll_into_view_in(STRIP_KEY, reveal_key(terminals, active));
+            }
             tx.focus(format!("terminal/{active}"), false);
         }
     }
@@ -236,7 +249,6 @@ impl Workspace {
             return;
         };
         self.start_terminal(&server, id, Self::start_command(&session, &directory));
-        tx.scroll_into_view_in(STRIP_KEY, tab_key(id));
         self.focus_terminal(tx);
     }
 
@@ -286,7 +298,7 @@ impl Workspace {
             closed.stop();
         }
         if let Some(active) = terminals.active {
-            tx.scroll_into_view_in(STRIP_KEY, tab_key(active));
+            tx.scroll_into_view_in(STRIP_KEY, reveal_key(terminals, active));
         }
         if terminals.tabs.is_empty() {
             *view = SessionView::Files;
@@ -315,9 +327,6 @@ impl Workspace {
         }
         let ids: Vec<u64> = terminals.tabs.iter().map(|tab| tab.id).collect();
         cycle_tab(&ids, &mut terminals.active, next);
-        if let Some(active) = terminals.active {
-            tx.scroll_into_view_in(STRIP_KEY, tab_key(active));
-        }
         self.focus_terminal(tx);
     }
 
@@ -693,7 +702,9 @@ pub fn strip(server: &str, terminals: &Terminals, t: &Theme) -> Option<El> {
         .h(STRIP_HEIGHT)
         .min_w(0.)
         .items_center()
-        .scroll_x();
+        .scroll_x()
+        // Tabs past an edge show as a fade over it.
+        .scroll_fade(rune::ScrollFade::strength(24.));
     for tab in &terminals.tabs {
         let active = terminals.active == Some(tab.id);
         let (background, foreground) = tab.strip_colors();
@@ -757,7 +768,7 @@ pub fn strip(server: &str, terminals: &Terminals, t: &Theme) -> Option<El> {
         strip = strip.child(item.child(close));
     }
     let mut add = row()
-        .key("terminal-tabs-add")
+        .key(ADD_KEY)
         .h_full()
         .items_center()
         .px(4.)

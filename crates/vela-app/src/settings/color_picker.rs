@@ -7,7 +7,7 @@ use rune::{Align, Color, El, Key, Side, TextEdit, Tx, col, el, row};
 use vela_core::appearance::{Hsv, hex};
 
 use super::{
-    theme_editor::{current_hex, fallback_color, hex_field, swatch_key},
+    theme_editor::{current_hex, drawn_color, hex_field, swatch_key},
     theme_tokens::Token,
 };
 use crate::{
@@ -117,12 +117,13 @@ impl ColorPicker {
 
 impl Workspace {
     pub fn open_color_picker(&mut self, token: Token) {
-        let defaults = self.editor_palette().as_theme();
         let Some(editor) = &mut self.settings_page.editor else {
             return;
         };
-        let fallback = fallback_color(token, &defaults);
-        let shown = token.get(editor.colors()).unwrap_or(fallback);
+        let mut unset = *editor.colors();
+        token.set(&mut unset, None);
+        let fallback = drawn_color(token, &unset);
+        let shown = drawn_color(token, editor.colors());
         editor.picker = Some(ColorPicker {
             token,
             hex: TextEdit::new(current_hex(token, editor.colors()).as_str()),

@@ -54,8 +54,9 @@ pub struct SessionHeaderLayout {
 }
 
 impl SessionHeaderLayout {
-    /// `identity_width` is the room the identity asks for beside the actions
-    /// while the Agents button shows.
+    /// `identity_width` is the room the identity asks for beside the actions.
+    /// They give up their labels for it, and with the Agents button they move to
+    /// a row of their own.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         pane_width: f32,
@@ -85,16 +86,22 @@ impl SessionHeaderLayout {
         }
         let compact = pane_width < COMPACT_BELOW
             || (agents.is_some() && available < identity_width + 4. + actions);
-        let terminal_icon_only = compact && actions > available && terminal.is_some();
+        // On one row the actions leave the identity its room.
+        let room = if compact {
+            available
+        } else {
+            available - identity_width - 4.
+        };
+        let terminal_icon_only = actions > room && terminal.is_some();
         if terminal_icon_only {
             actions -= terminal.unwrap_or_default() - ICON_BUTTON_WIDTH;
         }
-        let disconnect_icon_only = compact && actions > available;
+        let disconnect_icon_only = actions > room;
         if disconnect_icon_only {
             actions -= disconnect - ICON_BUTTON_WIDTH;
         }
-        let mcp_label_max = if compact && actions > available {
-            (mcp_label.unwrap_or_default() - (actions - available)).max(0.)
+        let mcp_label_max = if actions > room {
+            (mcp_label.unwrap_or_default() - (actions - room)).max(0.)
         } else {
             MCP_LABEL_MAX
         };
@@ -451,6 +458,8 @@ fn unconnected(ws: &Workspace, t: &Theme) -> El {
         panel = panel.children(agents.map(El::self_start));
         let hint = if ws.loading {
             "Loading servers…"
+        } else if ws.servers.is_empty() {
+            "Add a server to get started"
         } else {
             "Connect to a server to get started"
         };
@@ -518,6 +527,7 @@ fn unconnected(ws: &Workspace, t: &Theme) -> El {
                 .radius(8.)
                 .fill(t.warning_bg),
             -4.,
+            t.still,
         )));
     }
     details = match ws.connections.get(id) {
@@ -538,6 +548,7 @@ fn unconnected(ws: &Workspace, t: &Theme) -> El {
                     .key(format!("cancel-connect/{attempt}"))
                     .on_press(move |s: &mut App, tx: &mut Tx| s.ws.cancel_connect(&server_id, tx)),
                     4.,
+                    t.still,
                 )));
             }
             state
@@ -613,8 +624,14 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
     let (agents, agents_width) = crate::mcp::live::agents_button(ws, t).unzip();
     let layout = SessionHeaderLayout::new(
         pane_width,
-        // Room for a 120 px name and 80 px of the destination.
-        24. + 16. + switch_width + 120. + 80.,
+        // Room for up to 120 px of the name and of the destination, and for
+        // the key exchange icon.
+        24. + 16.
+            + switch_width
+            + label_width(server.display_name(), 13.).min(120.)
+            + label_width(&destination, 13.).clamp(80., 120.)
+            + 8.
+            + security::ICON_ONLY_WIDTH,
         SecurityWidths {
             identity,
             widest,
@@ -783,7 +800,6 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
             &server.id,
             &ws.files_layout,
             &ws.left_picker(&server.id),
-            ws.terminals_shared.external.selected(),
             still,
             t,
         )

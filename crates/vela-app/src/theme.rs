@@ -42,6 +42,10 @@ pub struct Theme {
     pub terminal: TerminalColors,
     /// Frosted glass is on and the platform allows transparency.
     pub glassy: bool,
+    /// Reduce Motion is on: what comes and goes does so at once.
+    pub still: bool,
+    /// The height of the title bar the view draws above the overlays, or 0.
+    pub titlebar: f32,
     chrome_opacity: f32,
     content_opacity: f32,
 }
@@ -75,11 +79,23 @@ impl Theme {
             warning_bg: color(colors.warning_bg),
             danger: color(colors.danger),
             danger_bg: color(colors.danger_bg),
-            terminal: colors.terminal,
+            terminal: colors.terminal_colors(),
             glassy: false,
+            still: false,
+            titlebar: 0.,
             chrome_opacity: 1.,
             content_opacity: 1.,
         }
+    }
+
+    pub fn with_still(mut self, still: bool) -> Self {
+        self.still = still;
+        self
+    }
+
+    pub fn with_titlebar(mut self, height: f32) -> Self {
+        self.titlebar = height;
+        self
     }
 
     pub fn with_glass(mut self, glass: Glass) -> Self {
@@ -424,7 +440,7 @@ mod tests {
         assert!(!theme.dark);
         let theme = appearance.current(true, false);
         assert_eq!(theme.background, color(dark.dark.background));
-        assert_eq!(theme.terminal, dark.dark.terminal);
+        assert_eq!(theme.terminal, dark.dark.terminal_colors());
 
         appearance.settings.light_theme = "missing".into();
         assert_eq!(

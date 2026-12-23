@@ -17,12 +17,13 @@ use vela_core::{
         self, DirectoryWatch, Edit, Index, IndexWriter, OpenRemote, Schedule, Snapshot, Stamp,
         State, Target, Upload,
     },
+    text::visible,
 };
 
 use crate::{
     App,
     components::{
-        button::{Variant, button, icon_text_button},
+        button::{Variant, button, danger, icon_text_button},
         modal, motion,
     },
     dev,
@@ -162,13 +163,11 @@ fn activity<'a>(ws: &'a mut Workspace, target: &Target) -> &'a mut Activity {
     ws.edits.activity.entry(target.clone()).or_default()
 }
 
+/// The file's name, for display.
 fn name(target: &Target) -> String {
-    target
-        .remote_path
-        .file_name()
-        .unwrap_or(target.remote_path.as_os_str())
-        .to_string_lossy()
-        .into_owned()
+    let path = &target.remote_path;
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    visible(&name.to_string_lossy()).into_owned()
 }
 
 fn remote(target: &Target) -> String {
@@ -898,7 +897,7 @@ pub fn dialog(dialog: &EditDialog, t: &Theme) -> El {
         ),
         EditDialog::Conflict(target, stamp) => (
             "The remote file changed since you opened it".to_owned(),
-            remote(target),
+            visible(&remote(target)).into_owned(),
             stamp.as_ref().map(|_| "Overwrite Remote File"),
             "Later",
         ),
@@ -926,17 +925,14 @@ pub fn dialog(dialog: &EditDialog, t: &Theme) -> El {
         );
     }
     if let Some(label) = confirm {
-        let mut confirm = button(
-            crate::dialogs::CONFIRM,
-            label,
-            if conflict {
-                Variant::Secondary
-            } else {
-                Variant::Primary
-            },
-            t,
-        )
-        .on_press(|s: &mut App, tx: &mut Tx| s.ws.confirm_edit(tx));
+        let confirm = match dialog {
+            EditDialog::Large(..) => button(crate::dialogs::CONFIRM, label, Variant::Primary, t),
+            EditDialog::Discard(_) => danger(crate::dialogs::CONFIRM, label, t),
+            EditDialog::Conflict(..) => {
+                button(crate::dialogs::CONFIRM, label, Variant::Secondary, t)
+            }
+        };
+        let mut confirm = confirm.on_press(|s: &mut App, tx: &mut Tx| s.ws.confirm_edit(tx));
         if conflict {
             confirm = confirm.font(type_::META).color(t.danger);
         }
@@ -1002,7 +998,7 @@ pub fn popover(ws: &Workspace, t: &Theme) -> Option<El> {
     for (i, row) in rows.into_iter().enumerate() {
         list = list.child(edit_row(ws, row, i, t));
     }
-    Some(motion::appear(
+    Some(motion::pop(
         col()
             .key("edit-popover")
             .anchored("edits", Side::Bottom, Align::End, 4.)
@@ -1020,7 +1016,8 @@ pub fn popover(ws: &Workspace, t: &Theme) -> Option<El> {
                     .py(8.),
             )
             .child(list),
-        3.,
+        -4.,
+        t.still,
     ))
 }
 
@@ -1054,7 +1051,7 @@ fn edit_row(ws: &Workspace, edit: &Edit, i: usize, t: &Theme) -> El {
         .font(type_::META)
         .on_press(move |s: &mut App, tx: &mut Tx| run(&mut s.ws, target.clone(), tx))
     };
-    let path = remote(target);
+    let path = visible(&remote(target)).into_owned();
     let mut first = row_bar().child(action(
         "edit-open",
         IconName::ExternalLink,
@@ -1200,6 +1197,7 @@ pub fn status(ws: &Workspace, id: &str, t: &Theme) -> El {
                         }),
                 ),
             -4.,
+            t.still,
         ));
     }
     if let Some((target, (_, notice))) = ws

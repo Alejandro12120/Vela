@@ -18,7 +18,8 @@ use vela_mcp_host::{
 use super::{
     live::{
         ACTIVITY, ACTIVITY_DISMISS, ADD_REASON, AGENTS, APPROVAL, APPROVAL_GUARD, GRANTS, Grant,
-        KILL, NEXT, REASON, TARGET, TEMPORARY, TEMPORARY_COUNT, deny_key, filter_key, revoke_key,
+        KILL, NEXT, OVERLAY, REASON, TARGET, TEMPORARY, TEMPORARY_COUNT, deny_key, filter_key,
+        revoke_key,
     },
     tests::{private_dir, settled},
 };
@@ -944,6 +945,81 @@ fn the_reason_and_the_steps_come_and_go_at_once() {
     rt.update(|_, tx| tx.animated());
     check(&mut rt, "it no longer waits");
     assert_eq!(rt.state.ws.mcp_live.selected(), Some(first));
+}
+
+/// Rune still fades under Reduce Motion, so nothing here may: the first frame
+/// after a change is the one that stays.
+#[test]
+fn reduce_motion_shows_and_removes_requests_at_once() {
+    let dir = private_dir();
+    let (mut rt, broker) = open(dir.path());
+    rt.set_system_reduced_motion(true);
+    frames(&mut rt, 30);
+    let overlay = format!("/{OVERLAY}");
+    let drawn = |rt: &Runtime<App>| -> Vec<(String, f32, [f32; 4])> {
+        rt.elements()
+            .into_iter()
+            .filter(|e| e.path.contains(&overlay))
+            .map(|e| (e.path, e.opacity, e.rect))
+            .collect()
+    };
+    let check = |rt: &mut Runtime<App>, change: &str| {
+        frames(rt, 2);
+        let first = drawn(rt);
+        frames(rt, 60);
+        assert_eq!(first, drawn(rt), "{change}");
+        first.len()
+    };
+    let (first, _reply) = broker.preview_approval(full("alpha"));
+    rt.update(|_, tx| tx.animated());
+    assert!(check(&mut rt, "a request arrives") > 0);
+    rt.state.ws.mcp_live.expire_guard();
+    rt.update(|_, tx| tx.animated());
+    check(&mut rt, "its guard ends");
+    assert!(rt.find(&Grant::Once.key(first, true)).is_some());
+    rt.click(ADD_REASON);
+    check(&mut rt, "the reason opens");
+    let (second, _second_reply) = broker.preview_approval(bare("beta"));
+    rt.update(|_, tx| tx.animated());
+    check(&mut rt, "another request waits");
+    rt.click(&deny_key(first));
+    check(&mut rt, "it takes its place");
+    rt.click(&deny_key(second));
+    assert_eq!(check(&mut rt, "the last request ends"), 0);
+    rt.update(|s, tx| {
+        s.ws.mcp_live.popover = true;
+        tx.animated();
+    });
+    assert!(check(&mut rt, "the activity opens") > 0);
+    rt.click(ACTIVITY_DISMISS);
+    assert_eq!(check(&mut rt, "the activity closes"), 0);
+}
+
+/// A request that is whole at once is not one that can be granted sooner.
+#[test]
+fn the_guard_holds_for_its_whole_time_under_reduce_motion() {
+    let dir = private_dir();
+    let (mut rt, broker) = open(dir.path());
+    rt.set_system_reduced_motion(true);
+    rt.state.ws.mcp_live.real_guard = true;
+    let start = Instant::now();
+    let (id, mut reply) = request(&broker, "/tmp/first");
+    show(&mut rt);
+    let guarded = Grant::Once.key(id, false);
+    let (x, y) = rt.find(&guarded).unwrap();
+    let answer = loop {
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.update(move |s, tx| s.ws.grant_approval(id, Grant::Once, tx));
+        if let Ok(answer) = reply.try_recv() {
+            break answer;
+        }
+        assert!(start.elapsed() < Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(5));
+        frames(&mut rt, 1);
+    };
+    assert!(start.elapsed() >= APPROVAL_GUARD);
+    assert!(matches!(answer, Answer::Once));
 }
 
 /// The controls that serve every request keep the focus from one to the next;

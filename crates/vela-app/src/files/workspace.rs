@@ -5,7 +5,7 @@
 use std::{path::PathBuf, time::Duration};
 
 use rune::Tx;
-use vela_core::{Session, settings::SortColumn};
+use vela_core::{Session, settings::SortColumn, text::visible};
 
 use super::{
     Files, Pane, PaneOut, Source,
@@ -20,13 +20,6 @@ use crate::{
 };
 
 impl Workspace {
-    pub fn files(&self, server: &str) -> Option<&Files> {
-        match self.connections.get(server) {
-            Some(Connection::Connected { files, .. }) => Some(files),
-            _ => None,
-        }
-    }
-
     pub fn files_mut(&mut self, server: &str) -> Option<&mut Files> {
         match self.connections.get_mut(server) {
             Some(Connection::Connected { files, .. }) => Some(files),
@@ -532,8 +525,8 @@ impl Workspace {
                     let name = path
                         .file_name()
                         .unwrap_or(path.as_os_str())
-                        .to_string_lossy()
-                        .into_owned();
+                        .to_string_lossy();
+                    let name = visible(&name);
                     format!("Close any edits for “{name}” before moving it.")
                 });
                 let Some(files) = self.files_mut(owner) else {
@@ -568,7 +561,7 @@ impl Workspace {
                     paths,
                     pane: id,
                 });
-                tx.focus_when_shown("delete-cancel", false);
+                tx.focus_when_shown("cancel-delete", false);
             }
             PaneOut::Permissions => {
                 if files.transfers.has_dialog() || files.transfers.permissions.is_some() {

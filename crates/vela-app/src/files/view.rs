@@ -1049,8 +1049,19 @@ fn row_view(pane: &Pane, index: usize, style: &RowStyle) -> El {
             .child(disclosure)
             .child(handle),
     );
-    if editing.is_none() {
-        element = element.children(metadata(columns, child, style.now, t));
+    let cells = metadata(columns, child, style.now, t);
+    if editing.is_none() && !cells.is_empty() {
+        // The permissions' font has a baseline of its own, and moving to that
+        // of the others must not move them.
+        element = element.child(
+            row()
+                .key("metadata")
+                .child_exit(rune::Transition::none())
+                .h(type_::LINE)
+                .items_baseline()
+                .gap(8.)
+                .children(cells),
+        );
     }
     if let Some(error) = editing.and_then(|edit| edit.error) {
         element = element.child(

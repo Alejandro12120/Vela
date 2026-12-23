@@ -130,7 +130,7 @@ impl App {
 
 /// The height of the title bar the view draws: macOS only, and none in full
 /// screen, where AppKit hides it.
-fn titlebar_height(cx: &Cx<App>) -> f32 {
+fn titlebar_height<T>(cx: &Cx<T>) -> f32 {
     #[cfg(test)]
     if let Some(height) = dev::TEST_TITLEBAR.get() {
         return height;

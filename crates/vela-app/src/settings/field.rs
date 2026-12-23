@@ -5,6 +5,9 @@ use rune::{El, Transition, col, el, row, text};
 
 use crate::theme::{Theme, type_};
 
+/// How narrow a row's description gets beside its control.
+const DESCRIPTION_MIN: f32 = 150.;
+
 /// A Settings page: a centred column whose blocks sit 12 px apart. The
 /// section's name is in the breadcrumb and the scroll region's label. A block
 /// that goes leaves at once, so it never fades over the ones that take its
@@ -60,14 +63,16 @@ pub fn row_with(label: &str, description: Option<&str>, control: El, t: &Theme) 
 
 /// [`row_with`] whose description is an element of its own.
 pub fn row_with_note(label: &str, description: Option<El>, control: El, t: &Theme) -> El {
-    // Only a description wraps: a lone label keeps its width.
+    // Only a description wraps: a lone label keeps its width. Without room to
+    // read it, the control goes below.
     let labels = match description {
-        Some(_) => col().shrink().min_w(0.),
+        Some(_) => col().grow(1.).w(0.).min_w(DESCRIPTION_MIN),
         None => col(),
     };
     row()
         .key(format!("settings/row/{label}"))
         .w_full()
+        .flex_wrap()
         .items_center()
         .justify_between()
         .gap(16.)

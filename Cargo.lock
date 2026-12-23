@@ -2331,7 +2331,7 @@ dependencies = [
 
 [[package]]
 name = "vela-app"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "alacritty_terminal",
  "async-process",
@@ -2351,7 +2351,7 @@ dependencies = [
 
 [[package]]
 name = "vela-core"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "async-channel",
  "base64",

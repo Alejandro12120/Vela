@@ -8,6 +8,8 @@ The sidebar lists the saved servers in up to three groups. A group without serve
 
 Every group keeps the saved order. Connecting moves a server to Open and disconnecting returns it to its place; neither changes `servers.toml`. While the pointer is over the list nothing moves by itself, so that a click never lands on another server: what opened or closed changes groups when the pointer leaves, or at once when you open a server from the keyboard. A connection that fails leaves Open and shows a red dot.
 
+Selecting a server that isn't connected shows its **Connect** button beside your own files. See [Without a connection](FILES.md#without-a-connection).
+
 ## Rows
 
 Settings → Interface → **Server List** chooses the rows and applies at once (`server_list` in `settings.toml`):

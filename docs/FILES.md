@@ -14,6 +14,14 @@ Preferences belong to the left/right positions across server views. Changes save
 
 Each pane names its source beside its path, with its icon. Click the left one, or press Alt+L, to show this computer or another saved server there. The right pane is always the server selected in the sidebar: its menu lists the other servers with an open connection, and choosing one selects it. With no other open server it is only a label.
 
+### Without a connection
+
+A server that isn't connected keeps your files on the left. Its name and what can be done about it are on the right: **Connect**, the progress with **Cancel**, or the error with **Retry**. Connecting, disconnecting and losing the connection leave the left pane as it is: its folder, selection, scroll, filter and any name being typed. If the keyboard focus was in that pane it stays there, and Tab goes from its list to the button on the right.
+
+All the servers that aren't connected show the same left pane. It starts in the folder of the page you came from. The server on screen takes it when it connects, and from then on the server has a left pane of its own; one that connects in the background starts its own and leaves this one alone. Without a connection its source menu lists this computer and the open servers, and never connects to one. If the server it shows closes, it goes back to this computer.
+
+Opening, renaming, new folders, Trash, the clipboard and moving inside the pane work as usual. There is no copy to the other side: the **Copy to** button and item are not there and `F5` does nothing.
+
 While a pane has a selection, its footer offers **Copy to <name>** (`F5`), named after the other pane's source and with an arrow toward it. It runs the usual transfer queue and conflict dialog, and is not there while the other pane has no folder to copy into. The key applies to the active pane, so only its button shows it. The footer also counts the items, or the selection.
 
 A narrow pane leaves buttons out: Forward and Show Hidden Files under 420 pixels, and Refresh under 300. They stay in the context menu with their shortcuts, as New Folder does. The source keeps only its icon under 240 pixels.
@@ -77,7 +85,7 @@ Apply runs on the session's worker. During a long run the button counts the item
 
 ## Activity
 
-The strip at the bottom of a connected server's page shows what needs attention first: a transfer waiting for an answer, a failed one with its reason and **Retry**, a running one, then remote edits. It covers every server, so each entry names its route, such as `This computer → web-1`. **Activity** opens the whole list: transfers, remote edits and what the agents did. Its badge counts what needs you: transfers waiting or failed, edits in conflict or not uploaded, and pending agent approvals.
+The strip at the bottom of a server's page, connected or not, shows what needs attention first: a transfer waiting for an answer, a failed one with its reason and **Retry**, a running one, then remote edits. It covers every server, so each entry names its route, such as `This computer → web-1`. **Activity** opens the whole list: transfers, remote edits and what the agents did. Its badge counts what needs you: transfers waiting or failed, edits in conflict or not uploaded, and pending agent approvals.
 
 Transfers stay in Activity after their server disconnects, until **Clear** or until Vela quits. Past 50 that finished without errors, the oldest go; failed ones stay.
 

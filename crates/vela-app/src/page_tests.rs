@@ -5,12 +5,14 @@
 use std::time::Instant;
 
 use rune::{ElementInfo, Key, Mods, Runtime};
-use vela_core::{ConnectCancel, Error, askpass};
+use vela_core::{ConnectCancel, Error, askpass, edit};
 
 use crate::{
     App,
     components::session_switch::SessionView,
-    dialogs, form,
+    dialogs,
+    files::edits::EditDialog,
+    form,
     mcp::tests::private_dir,
     sidebar::select_key,
     test_support::{SftpServer, connected},
@@ -385,4 +387,28 @@ fn a_dialog_replaces_the_one_before_it_at_once() {
         p.rt.frame(1.);
         p.rt.frame(1.);
     }
+}
+
+/// The conflict of an edit comes up on its own, while the user may be typing.
+#[test]
+fn return_leaves_an_edited_file_that_changed_on_the_server() {
+    let Some(mut p) = Pages::new(false) else {
+        return;
+    };
+    p.rt.update(|s, tx| {
+        let target = edit::Target::new(&s.ws.servers[0], "/srv/notes.txt".into());
+        let stamp = edit::Stamp {
+            size: 1,
+            mtime: std::time::SystemTime::UNIX_EPOCH,
+        };
+        let conflict = EditDialog::Conflict(target, Some(stamp));
+        s.ws.open_dialog(Dialog::Edit(conflict), tx);
+    });
+    frames(&mut p.rt, 2);
+    assert_eq!(
+        p.rt.focused_key().as_deref(),
+        Some(crate::files::edits::CANCEL)
+    );
+    press(&mut p.rt, Key::Enter, Mods::NONE);
+    assert!(p.rt.state.ws.dialog.is_none());
 }

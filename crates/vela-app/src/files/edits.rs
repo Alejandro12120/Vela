@@ -33,6 +33,7 @@ use crate::{
     workspace::{Connection, Dialog, Workspace},
 };
 
+pub const CANCEL: &str = "edit-dialog-cancel";
 /// How long "Uploaded" stays in the dock.
 const UPLOADED_TIME: Duration = Duration::from_secs(5);
 
@@ -262,7 +263,11 @@ impl Workspace {
                 );
             }
             Err(error) => {
-                self.edits.error = Some(format!("Couldn't read the edit index: {error}"));
+                self.edits.error = Some(if error.kind() == io::ErrorKind::WouldBlock {
+                    "Another Vela window has the edited files open".to_owned()
+                } else {
+                    format!("Couldn't read the edit index: {error}")
+                });
                 return;
             }
         }
@@ -718,6 +723,7 @@ impl Workspace {
                             ws.edit_notice(&key, None);
                             let asked = ws.edits.asked.contains(&key);
                             if ws.dialog.is_none()
+                                && ws.palette.is_none()
                                 && (asked || ws.selected.as_deref() == Some(&key.server_id))
                             {
                                 ws.open_dialog(
@@ -945,7 +951,7 @@ pub fn dialog(dialog: &EditDialog, t: &Theme) -> El {
     let conflict = matches!(dialog, EditDialog::Conflict(..));
     let small = |el: El| if conflict { el.font(type_::META) } else { el };
     let mut footer = row().flex_wrap().justify_end().gap(4.).child(small(
-        button("edit-dialog-cancel", cancel, Variant::Secondary, t)
+        button(CANCEL, cancel, Variant::Secondary, t)
             .on_press(|s: &mut App, tx: &mut Tx| s.ws.finish_dialog(tx)),
     ));
     if let EditDialog::Conflict(target, _) = dialog {

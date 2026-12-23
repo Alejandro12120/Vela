@@ -1243,6 +1243,10 @@ impl Workspace {
         let focus = match &dialog {
             Dialog::Form(_) => form::input_key(Field::Name),
             Dialog::Prompt(prompt) if prompt.input.is_some() => crate::dialogs::PROMPT_INPUT.into(),
+            // It opens by itself: Return must not replace the remote file.
+            Dialog::Edit(crate::files::edits::EditDialog::Conflict(..)) => {
+                crate::files::edits::CANCEL.into()
+            }
             _ => crate::dialogs::CONFIRM.into(),
         };
         self.dialog = Some(dialog);

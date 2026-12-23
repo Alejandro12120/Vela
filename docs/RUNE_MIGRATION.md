@@ -842,6 +842,14 @@ texts, order, focus rules and guard are the same.
   `#2b2b2b`), hover less than selection. The dark `border` is `#303030`. The
   other built-in themes derive these from their own colours and user themes keep
   the values in their files. There are no new tokens.
+- **Frosted glass.** Rune's `WindowBackdrop::Blur` exists only on Wayland. On
+  macOS a layer under the whole window (`glass` in `lib.rs`) asks for the
+  system's blur through `SystemMaterial::Backdrop`, untinted like GPUI's; it
+  needs Rune's `macos-backdrop` feature, which uses private QuartzCore classes
+  and falls back to the popover material. `macos.rs` gives the window an almost
+  clear background, as GPUI did: with a clear one macOS draws the window's
+  shadow inside the glass. On Windows 11 the window has Acrylic,
+  which Windows draws flat while the window is not in front.
 - **Status dots** are 8 px, so they are round at 125 % and 150 %.
 - **Motion.** Menus and popovers take 0.12 s both ways (`motion::pop`), dialogs
   0.18 s in and 0.12 s out. A menu opened at the pointer comes from below, so
@@ -1094,8 +1102,9 @@ Use a test server with files you can lose. In order of risk:
     variables. A read passes. A write asks: the buttons stay dimmed for the first
     700 ms, and both Deny and Allow reach the agent. On Windows this is the first
     run of the named pipe.
-12. **Settings.** Each page, a theme change, glass (with the system's reduced
-    transparency on and off), reduced motion, Statistics, and that they persist
+12. **Settings.** Each page, a theme change, glass (what is behind the window is
+    blurred, also under the title bar, while resizing and, on macOS, with
+    another window in front; with the system's reduced transparency on and off), reduced motion, Statistics, and that they persist
     after a restart.
 13. **Update.** On a copy of an installed release, not on your own: with a
     prerelease published, update from the GPUI version, which replaces

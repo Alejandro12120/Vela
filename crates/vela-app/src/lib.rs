@@ -11,6 +11,8 @@ mod form;
 pub mod heap;
 mod icons;
 mod keys;
+#[cfg(all(target_os = "macos", not(test)))]
+mod macos;
 mod mcp;
 mod security;
 mod server_icons;
@@ -27,8 +29,8 @@ use std::{
 };
 
 use rune::{
-    AppSpec, Cx, El, FrameOutcome, Ime, Key, KeyEvent, QuitCleanup, Titlebar, Tx, Waker,
-    WindowBackdrop, col, el, row, text,
+    AppSpec, Cx, El, FrameOutcome, Ime, Key, KeyEvent, MaterialParams, QuitCleanup, SystemMaterial,
+    Titlebar, Tx, Waker, WindowBackdrop, col, el, row, text,
 };
 use vela_core::appearance::TerminalColors;
 
@@ -51,6 +53,16 @@ pub const MIN_WINDOW: (f32, f32) = (640., 420.);
 /// own is 32 pt high.
 const TITLEBAR: f32 = 32.;
 const TRAFFIC_LIGHTS: (f32, f32) = (9., 9.);
+
+/// The system's blur behind frosted glass. Rune has `Blur` on Wayland and
+/// `Acrylic` on Windows 11, and neither on macOS: see [`glass`].
+const BACKDROP: WindowBackdrop = if cfg!(windows) {
+    WindowBackdrop::Acrylic
+} else {
+    WindowBackdrop::Blur
+};
+/// The blur radius on macOS, in points: about that of AppKit's own materials.
+const GLASS_BLUR: f32 = 30.;
 
 /// How long quitting waits for agents, terminals and `ssh` to end.
 const QUIT_WAIT: Duration = Duration::from_secs(10);
@@ -148,6 +160,24 @@ fn titlebar(height: f32, t: &Theme) -> El {
         )
 }
 
+/// Blurs what is behind the window on macOS, under everything Vela draws. It
+/// has no tint or saturation of its own: the zones above bring the theme's
+/// colours. The fill only shows until the window is transparent.
+fn glass(t: &Theme) -> Option<El> {
+    (cfg!(target_os = "macos") && t.glassy).then(|| {
+        let blur = MaterialParams::new().blur(GLASS_BLUR);
+        let layer = el()
+            .key("glass")
+            .absolute(0., 0.)
+            .w_full()
+            .h_full()
+            .fill(t.background)
+            .system_material_with(SystemMaterial::Backdrop, blur)
+            .inert();
+        components::motion::plain(layer, true)
+    })
+}
+
 fn view(s: &App, cx: &mut Cx<App>) -> El {
     let titlebar_height = titlebar_height(cx);
     let (width, height) = cx.window_size();
@@ -180,6 +210,7 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
             .w_full()
             .h_full()
             .fill(t.chrome(t.background))
+            .children(glass(&t))
             .child(
                 text("Closing connections…")
                     .font(theme::type_::BODY)
@@ -203,14 +234,19 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
             )
             .child(details.w_full().min_h(0.));
     }
-    let mut root = el().key("root").w_full().h_full().child(
-        row()
-            .key("workspace")
-            .w_full()
-            .h_full()
-            .child(sidebar::view(ws, &t))
-            .child(details),
-    );
+    let mut root = el()
+        .key("root")
+        .w_full()
+        .h_full()
+        .children(glass(&t))
+        .child(
+            row()
+                .key("workspace")
+                .w_full()
+                .h_full()
+                .child(sidebar::view(ws, &t))
+                .child(details),
+        );
     // Each zone paints its own backdrop in glass mode.
     if !t.glassy {
         root = root.fill(t.background);
@@ -291,6 +327,10 @@ fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
     }
     let changed = changed | s.ws.poll(tx);
     sync_window(s, tx);
+    #[cfg(all(target_os = "macos", not(test)))]
+    if s.window.is_some_and(|(transparent, _)| transparent) {
+        macos::keep_shadow_outside();
+    }
     changed
 }
 
@@ -309,7 +349,7 @@ fn sync_window(s: &mut App, tx: &mut Tx) {
     if before.is_some_and(|(transparent, _)| transparent != wanted.0) {
         tx.set_window_transparent(wanted.0);
         tx.set_window_backdrop(if wanted.0 {
-            WindowBackdrop::Blur
+            BACKDROP
         } else {
             WindowBackdrop::None
         });
@@ -502,7 +542,7 @@ pub fn run() {
         window = window.float_on_open();
     }
     if transparent {
-        window = window.window_backdrop(WindowBackdrop::Blur);
+        window = window.window_backdrop(BACKDROP);
     }
     let _ = fonts.join();
     window.run();

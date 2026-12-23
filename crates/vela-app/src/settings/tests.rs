@@ -552,6 +552,22 @@ fn glass_previews_until_release_and_respects_reduce_transparency() {
     assert_eq!(chrome(&rt, true), 1.);
 }
 
+/// Without this layer a transparent window shows the desktop sharp.
+#[cfg(target_os = "macos")]
+#[test]
+fn glass_blurs_the_whole_window_only_while_it_is_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = open_at(dir.path(), Section::Interface);
+    assert!(rt.system_materials().is_empty());
+    rt.click(glass::ENABLED);
+    rest(&mut rt);
+    assert_eq!(rt.system_materials().len(), 1);
+    assert_eq!(rect(&rt, "glass"), rect(&rt, "root"));
+    rt.update(|s, _| s.ws.appearance.reduce_transparency = Some(true));
+    rest(&mut rt);
+    assert!(rt.system_materials().is_empty());
+}
+
 // ----- SSH Agent -----
 
 #[test]

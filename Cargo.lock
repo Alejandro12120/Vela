@@ -2336,6 +2336,7 @@ dependencies = [
  "alacritty_terminal",
  "async-process",
  "libc",
+ "objc2",
  "rune",
  "rune-runtime",
  "serde_json",

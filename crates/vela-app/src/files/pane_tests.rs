@@ -1718,9 +1718,11 @@ fn typing_filters_the_list_and_only_what_shows_is_copied_or_deleted() {
     assert_eq!(shown(rt, true), ["angle.txt", "nginx.conf", "Ring.log"]);
     assert!(drawn(rt, "ng") && drawn(rt, "3 matches · 3 selected"));
     assert_no_ghosts(rt, true, "filtered");
-    // Space, Ctrl and Alt type nothing.
+    // Space and Alt type nothing. Option types characters on macOS.
     type_text(rt, " ");
-    press(rt, Key::Text("x".into()), Mods::ALT);
+    if !cfg!(target_os = "macos") {
+        press(rt, Key::Text("x".into()), Mods::ALT);
+    }
     assert_eq!(left(rt).tree.filter().unwrap().text(), "ng");
 
     press(rt, Key::Function(5), Mods::NONE);

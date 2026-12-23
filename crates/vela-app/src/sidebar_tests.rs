@@ -10,8 +10,11 @@ use crate::{
     App,
     sidebar::{self, SEARCH, row_key, select_key},
     tests::{focus, frames, press, rect, runtime, server, settle},
-    workspace::{Connection, Event},
+    workspace::Connection,
 };
+
+#[cfg(unix)]
+use crate::workspace::Event;
 
 const ALT: Mods = Mods {
     alt: true,

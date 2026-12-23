@@ -64,7 +64,7 @@ Open **Actions > Release > Run workflow** and pick the branch to publish.
 
 Both `.sig` (raw 64-byte Ed25519) and `.sshsig` (OpenSSH SSHSIG, namespace `vela-release`) come from `VELA_SIGNING_KEY`. The public keys live in [packaging/vela-release.pub](../packaging/vela-release.pub) and [packaging/vela-release-public.pem](../packaging/vela-release-public.pem).
 
-The stable channel installs stable versions. When you turn off **Include Prereleases**, Vela can downgrade from a prerelease to an earlier stable release in the same major version, down to `0.1.4`.
+The stable channel installs stable versions. When you turn off **Include Prereleases**, Vela can downgrade from a prerelease to an earlier stable release in the same major version, down to `0.1.4`. Versions up to `0.2.3` can't read a `servers.toml` with servers added from `~/.ssh/config` (`kind = "ssh_config"`): they show an error and leave the file alone. Delete those servers before you downgrade.
 
 Vela extracts the signed archive with limits of 4096 entries and 512 MiB of unpacked data. On Windows, Vela validates `.zip` entries before extracting with system `tar.exe`, and replaces the running `vela.exe` by renaming it to `vela.exe.old`, which the next launch deletes. Archives contain only regular files and directories with relative paths, and extraction strips special permission bits. GitHub artifact URLs use two path segments, the tag and the file name. When you pass a version to the installer, the tag in the signed manifest must match it.
 

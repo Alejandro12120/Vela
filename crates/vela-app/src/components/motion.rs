@@ -32,6 +32,12 @@ fn whole(el: El) -> El {
     el.mount_whole().transition(Transition::none())
 }
 
+/// The element with the fade Rune gives everything that comes and goes, or
+/// without it when `still`. What is added to it later needs its own call.
+pub fn plain(el: El, still: bool) -> El {
+    if still { whole(el) } else { el }
+}
+
 /// Fades the element in from `rise` px below its place.
 pub fn appear(el: El, rise: f32, still: bool) -> El {
     if still {

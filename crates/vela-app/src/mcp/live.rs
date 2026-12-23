@@ -161,6 +161,9 @@ pub struct Live {
     /// Whether the grant buttons of `shown` respond yet.
     armed: bool,
     guard: Option<Instant>,
+    /// Guards for [`APPROVAL_GUARD`] in a test too.
+    #[cfg(test)]
+    pub real_guard: bool,
     waiting: Vec<Waiting>,
     #[cfg(feature = "dev")]
     hold_guard: bool,
@@ -188,6 +191,14 @@ impl Live {
     /// Whether the grant buttons of `id` respond.
     pub fn armed(&self, id: u64) -> bool {
         self.armed && self.shown == Some(id)
+    }
+
+    fn guard_time(&self) -> Duration {
+        #[cfg(test)]
+        if self.real_guard {
+            return APPROVAL_GUARD;
+        }
+        GUARD
     }
 
     #[cfg(test)]
@@ -549,7 +560,7 @@ impl Workspace {
         if live.shown != shown {
             live.shown = shown;
             live.armed = false;
-            live.guard = shown.map(|_| Instant::now() + GUARD);
+            live.guard = shown.map(|_| Instant::now() + live.guard_time());
             #[cfg(feature = "dev")]
             if live.hold_guard {
                 live.guard = None;
@@ -699,7 +710,11 @@ pub fn agents_button(ws: &Workspace, t: &Theme) -> Option<(El, f32)> {
             .chain(count.map(|count| {
                 pill(count, t.warning, t.warning_bg)
                     .key("mcp-pending-count")
-                    .transition(motion::only_in(Transition::opacity()))
+                    .transition(if t.still {
+                        Transition::none()
+                    } else {
+                        motion::only_in(Transition::opacity())
+                    })
             }))
             .chain((temporary > 0).then(|| temporary_pill(temporary, t))),
         t,
@@ -769,11 +784,12 @@ pub fn view(ws: &Workspace, t: &Theme, cx: &mut Cx<App>) -> Option<El> {
                         .shrink()
                         .wrap_anywhere(),
                 );
-            if approval.is_none() {
+            let banner = if approval.is_none() {
                 banner.pin(None, None, Some(12.), Some(12.))
             } else {
                 banner.pin(None, Some(94.), Some(12.), None)
-            }
+            };
+            motion::plain(banner, t.still)
         });
     let activity = live
         .popover
@@ -786,12 +802,15 @@ pub fn view(ws: &Workspace, t: &Theme, cx: &mut Cx<App>) -> Option<El> {
         .chain(activity)
         .collect();
     (!layers.is_empty()).then(|| {
-        el().key(OVERLAY)
+        let overlay = el()
+            .key(OVERLAY)
             .absolute(0., 0.)
             .w_full()
             .h_full()
             .modal_exempt(true)
-            .children(layers)
+            .children(layers);
+        // It leaves with its last layer, and would fade that one again.
+        motion::plain(overlay, t.still)
     })
 }
 
@@ -837,14 +856,10 @@ fn approval(
     };
     let of_request = |el: El, part: &str| {
         let el = el.key(format!("{APPROVAL}/{part}/{id}"));
-        if replaced {
-            el.mount_whole().transition(Transition::none())
-        } else {
-            el
-        }
+        motion::plain(el, replaced || t.still)
     };
     let width = window.min(600.) - 24.;
-    let mut panel = panel(APPROVAL, width, t)
+    let mut panel = motion::plain(panel(APPROVAL, width, t), t.still)
         .role("group")
         .label("Approval request")
         .pin(None, None, Some(12.), Some(12.))
@@ -1066,29 +1081,28 @@ fn approval_header(
             .child(icon(name).color(t.text))
             .on_press(move |s: &mut App, tx: &mut Tx| s.ws.show_approval(target, tx))
     };
-    header.child(
-        row()
-            .key("mcp-approval-steps")
-            .items_center()
-            .gap(4.)
-            .child(step(
-                PREVIOUS,
-                "Previous",
-                IconName::ArrowLeft,
-                (index + count - 1) % count,
-            ))
-            .child(
-                text(format!("{} / {count}", index + 1))
-                    .font(type_::MONO_META)
-                    .color(t.text),
-            )
-            .child(step(
-                NEXT,
-                "Next",
-                IconName::ArrowRight,
-                (index + 1) % count,
-            )),
-    )
+    let steps = row()
+        .key("mcp-approval-steps")
+        .items_center()
+        .gap(4.)
+        .child(step(
+            PREVIOUS,
+            "Previous",
+            IconName::ArrowLeft,
+            (index + count - 1) % count,
+        ))
+        .child(
+            text(format!("{} / {count}", index + 1))
+                .font(type_::MONO_META)
+                .color(t.text),
+        )
+        .child(step(
+            NEXT,
+            "Next",
+            IconName::ArrowRight,
+            (index + 1) % count,
+        ));
+    header.child(motion::plain(steps, t.still))
 }
 
 /// The denial reason's field, or the button that opens it.
@@ -1121,7 +1135,8 @@ fn reason(ws: &Workspace, id: u64, t: &Theme) -> El {
         .as_ref()
         .filter(|denial| denial.request == id);
     let Some(denial) = denial else {
-        return toggle("Add Reason…").self_start().ml(-6.);
+        let add = toggle("Add Reason…").self_start().ml(-6.);
+        return motion::plain(add, t.still);
     };
     let field = text_input::compact(text_input::field(
         REASON,
@@ -1144,12 +1159,13 @@ fn reason(ws: &Workspace, id: u64, t: &Theme) -> El {
         Key::Escape => s.ws.close_mcp_denial(tx),
         _ => false,
     });
-    row()
+    let open = row()
         .key(format!("{APPROVAL}/reason/{id}"))
         .items_center()
         .gap(8.)
         .child(focused_field(field, REASON))
-        .child(toggle("Remove Reason"))
+        .child(toggle("Remove Reason"));
+    motion::plain(open, t.still)
 }
 
 fn approval_button(key: String, name: IconName, label: &str, color: Color, t: &Theme) -> El {
@@ -1179,11 +1195,12 @@ fn grant_button(
 ) -> El {
     let key = grant.key(id, armed);
     if armed {
-        return approval_button(key, name, label, t.text, t)
+        let button = approval_button(key, name, label, t.text, t)
             .help(help)
             .on_press(move |s: &mut App, tx: &mut Tx| s.ws.grant_approval(id, grant, tx));
+        return motion::plain(button, t.still);
     }
-    row()
+    let guarded = row()
         .key(key)
         .role("button")
         .label(label)
@@ -1204,7 +1221,8 @@ fn grant_button(
                 .font(type_::META_MEDIUM)
                 .color(t.text)
                 .a11y_hidden(),
-        )
+        );
+    motion::plain(guarded, t.still)
 }
 
 /// Wrapped monospace lines, at most 144 px high. A diff shows its first 160
@@ -1354,7 +1372,7 @@ fn activity(ws: &Workspace, state: &State, window: f32, t: &Theme) -> [El; 2] {
             })
             .focusable(false)
             .a11y_hidden(),
-        panel(ACTIVITY, (window - 24.).min(620.), t)
+        motion::plain(panel(ACTIVITY, (window - 24.).min(620.), t), t.still)
             .role("dialog")
             .label("Agent Activity")
             .child_exit(Transition::none())

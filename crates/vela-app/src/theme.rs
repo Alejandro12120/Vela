@@ -77,7 +77,7 @@ impl Theme {
             warning_bg: color(colors.warning_bg),
             danger: color(colors.danger),
             danger_bg: color(colors.danger_bg),
-            terminal: colors.terminal,
+            terminal: colors.terminal_colors(),
             glassy: false,
             still: false,
             chrome_opacity: 1.,
@@ -432,7 +432,7 @@ mod tests {
         assert!(!theme.dark);
         let theme = appearance.current(true, false);
         assert_eq!(theme.background, color(dark.dark.background));
-        assert_eq!(theme.terminal, dark.dark.terminal);
+        assert_eq!(theme.terminal, dark.dark.terminal_colors());
 
         appearance.settings.light_theme = "missing".into();
         assert_eq!(

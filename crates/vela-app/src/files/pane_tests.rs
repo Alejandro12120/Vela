@@ -221,7 +221,7 @@ fn the_arrows_step_over_the_file_menus_lines_and_disabled_items() {
     select(rt, true, &["000.txt", "001.txt"]);
     update(rt, true, |pane, tx| pane.open_menu(Some(0), 200., 130., tx));
     // From New Folder, past Rename, which takes one item, to the end.
-    for item in [1, 3, 4, 5, 5] {
+    for item in [1, 3, 4, 5, 6, 6] {
         press(rt, Key::Down, Mods::NONE);
         let key = crate::files::menu::item_key(left(rt).key(), item);
         assert_eq!(rt.focused_key(), Some(key));

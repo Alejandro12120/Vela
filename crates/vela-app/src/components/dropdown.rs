@@ -29,6 +29,17 @@ pub fn panel(key: impl Into<String>, t: &Theme) -> El {
 }
 
 pub fn item(key: impl Into<String>, label: &str, checked: bool, t: &Theme) -> El {
+    icon_item(key, None, label, checked, t)
+}
+
+/// [`item`] with an icon before its label.
+pub fn icon_item(
+    key: impl Into<String>,
+    icon: Option<El>,
+    label: &str,
+    checked: bool,
+    t: &Theme,
+) -> El {
     row()
         .key(key.into())
         .role("menuitemradio")
@@ -43,6 +54,7 @@ pub fn item(key: impl Into<String>, label: &str, checked: bool, t: &Theme) -> El
         .hover_fill(t.hover)
         .focus_fill(t.selection)
         .no_focus_ring()
+        .children(icon)
         .child(
             text(label)
                 .font(type_::BODY)

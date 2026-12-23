@@ -268,7 +268,7 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
         if *view == SessionView::Files {
             layers.extend(files::view::menus(
                 files,
-                &ws.left_picker(&server.id),
+                &ws.pickers(&server.id),
                 ws.terminals_shared.external.selected(),
                 &t,
             ));
@@ -367,10 +367,11 @@ fn sync_window(s: &mut App, tx: &mut Tx) {
     }
 }
 
-/// Marked text and commits from the input method, for the focused terminal.
-fn on_ime(s: &mut App, ime: &Ime, _: &mut Tx) -> bool {
+/// Marked text and commits from the input method, for the focused terminal or
+/// file list.
+fn on_ime(s: &mut App, ime: &Ime, tx: &mut Tx) -> bool {
     let Some(pane) = s.ws.focused_terminal_mut() else {
-        return false;
+        return s.ws.filter_ime(ime, tx);
     };
     match ime {
         Ime::Preedit(text, ..) => pane.preedit(text),

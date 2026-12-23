@@ -798,7 +798,7 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
             files,
             &server.id,
             &ws.files_layout,
-            &ws.left_picker(&server.id),
+            &ws.pickers(&server.id),
             still,
             t,
         )

@@ -14,6 +14,7 @@ pub mod native_drag;
 pub mod pane;
 pub mod path_completion;
 pub mod permissions;
+pub mod places;
 pub mod rename;
 pub mod source;
 pub mod staging;

@@ -504,7 +504,7 @@ pub fn size_limit_message(handoff: Handoff) -> String {
             "Files over {limit} can't be pasted into other apps. Paste them in the other pane instead."
         ),
         Handoff::Clipboard { in_vela: false } => format!(
-            "Files over {limit} can't be pasted into other apps. Use Copy to Other Pane (F5) instead."
+            "Files over {limit} can't be pasted into other apps. Press F5 to copy to the other pane instead."
         ),
     }
 }
@@ -1276,7 +1276,7 @@ mod tests {
         );
         assert_eq!(
             size_limit_message(Handoff::Clipboard { in_vela: false }),
-            "Files over 2 GB can't be pasted into other apps. Use Copy to Other Pane (F5) instead."
+            "Files over 2 GB can't be pasted into other apps. Press F5 to copy to the other pane instead."
         );
     }
 

@@ -101,7 +101,8 @@ pub enum PaneOut {
     Delete(Vec<PathBuf>),
     Permissions,
     SwitchPane,
-    OpenLeftSource,
+    /// The menu of where the pane is from.
+    OpenSource,
 }
 
 pub struct Expansion {
@@ -116,8 +117,10 @@ pub struct Pane {
     pub server_name: Option<String>,
     /// The saved server this pane shows, for runs, terminals and edits.
     pub server_id: Option<String>,
-    /// The left pane offers the source picker in its footer.
     pub left: bool,
+    /// The menu of the right pane's source is open. The left one's is in
+    /// `Workspace::left_menu`.
+    pub source_menu: bool,
     pub left_waiting: bool,
     pub tree: Tree,
     pub history: History,
@@ -152,6 +155,8 @@ pub struct Pane {
     pub dragging: bool,
     /// That drag is a native one of staged files (`files::native_drag`).
     pub native_drag: bool,
+    /// Text the input method is composing over the list, for its filter.
+    pub composing: String,
     pub rename: Option<InlineRename>,
     pub menu: Option<Menu>,
     branch_generation: u64,
@@ -198,6 +203,7 @@ impl Pane {
             server_name: None,
             server_id: None,
             left: slot == Slot::Left,
+            source_menu: false,
             left_waiting: false,
             tree: Tree::new(root, false, expanded),
             history: History::default(),
@@ -228,6 +234,7 @@ impl Pane {
             dev_file_drag,
             dragging: false,
             native_drag: false,
+            composing: String::new(),
             rename: None,
             menu: None,
             branch_generation: 0,
@@ -891,6 +898,9 @@ impl Pane {
                     self.start_selected_rename(tx);
                 }
             }
+            Key::Escape if plain && self.marquee.is_none() && self.tree.filter().is_some() => {
+                self.set_filter("", tx)
+            }
             Key::Escape if plain => return self.cancel_marquee(),
             Key::Backspace if cfg!(target_os = "macos") && mods.cmd => self.delete_selected(),
             Key::Delete if !cfg!(target_os = "macos") && plain => self.delete_selected(),
@@ -910,7 +920,7 @@ impl Pane {
             }
             Key::Right if plain => self.horizontal(true, tx),
             Key::Left if plain => self.horizontal(false, tx),
-            _ => return self.pane_key_event(event, tx),
+            _ => return self.pane_key_event(event, tx) || self.filter_key_event(event, tx),
         }
         true
     }
@@ -927,9 +937,11 @@ impl Pane {
             Key::Text(text)
                 if mods.alt && !mods.cmd && !mods.ctrl && text.eq_ignore_ascii_case("l") =>
             {
-                self.open_left_source()
+                self.out.push(PaneOut::OpenSource)
             }
-            Key::Command('l') if mods.alt && !cfg!(target_os = "macos") => self.open_left_source(),
+            Key::Command('l') if mods.alt && !cfg!(target_os = "macos") => {
+                self.out.push(PaneOut::OpenSource)
+            }
             Key::Tab if !mods.cmd && !mods.alt => self.out.push(PaneOut::SwitchPane),
             Key::Escape if self.menu.is_some() => {
                 self.dismiss_menu();
@@ -938,12 +950,6 @@ impl Pane {
             _ => return false,
         }
         true
-    }
-
-    fn open_left_source(&mut self) {
-        if self.left {
-            self.out.push(PaneOut::OpenLeftSource);
-        }
     }
 
     pub fn open_menu(&mut self, index: Option<usize>, x: f32, y: f32, tx: &mut Tx) {
@@ -998,6 +1004,8 @@ impl Pane {
             }
             Action::Delete => self.delete_selected(),
             Action::Copy => self.out.push(PaneOut::CopyToOther),
+            Action::Forward => self.navigate(Navigation::Forward, tx),
+            Action::ToggleHidden => self.toggle_hidden(tx),
             Action::Refresh => self.refresh(),
         }
     }
@@ -1127,12 +1135,11 @@ impl Pane {
     }
 
     fn start_rename(&mut self, path: PathBuf, tx: &mut Tx) {
-        let Some(index) = self
-            .tree
-            .rows
-            .iter()
-            .position(|row| row.path().as_ref() == path)
-        else {
+        if self.row_index(&path).is_none() && self.tree.filter().is_some() {
+            // A new item starts with a name the filter doesn't show.
+            self.set_filter("", tx);
+        }
+        let Some(index) = self.row_index(&path) else {
             return;
         };
         let directory = self.tree.rows[index]
@@ -1392,6 +1399,8 @@ impl Pane {
                     self.out.push(PaneOut::Permissions);
                 }
             }
+            "source" => self.out.push(PaneOut::OpenSource),
+            _ if action.starts_with("filter-") => self.set_filter(&action["filter-".len()..], tx),
             "menu" => self.open_menu(Some(index), self.left_x + 54., 125., tx),
             _ => {}
         }

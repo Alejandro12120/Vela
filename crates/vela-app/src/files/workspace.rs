@@ -11,8 +11,8 @@ use super::{
     Files, Pane, PaneOut, Source,
     menu::Action,
     permissions::{PermissionsDialog, Target},
+    places::{Choice, Picker},
     transfers::Deletion,
-    view::Picker,
 };
 use crate::{
     dev,
@@ -157,7 +157,7 @@ impl Workspace {
 
     // ----- The left pane's source -----
 
-    /// The picker in the left pane's footer for the connection `owner`.
+    /// The left pane's picker for the connection `owner`.
     pub fn left_picker(&self, owner: &str) -> Picker {
         let selected = self.left_sources.get(owner);
         let server = selected.and_then(|id| self.servers.iter().find(|server| &server.id == id));
@@ -173,22 +173,20 @@ impl Workspace {
             name.to_owned()
         };
         let choices = (self.left_menu.as_deref() == Some(owner)).then(|| {
-            std::iter::once((None, "Local".to_owned(), None))
+            std::iter::once(Choice::local())
                 .chain(
                     self.servers
                         .iter()
                         .filter(|server| server.id != owner)
-                        .map(|server| {
-                            (
-                                Some(server.id.clone()),
-                                server.display_name().to_owned(),
-                                Some(format!("{}@{}", server.user, server.host)),
-                            )
-                        }),
+                        .map(Choice::server),
                 )
                 .collect()
         });
         Picker {
+            icon: server.map_or(&crate::icons::svg::LAPTOP, |server| {
+                crate::server_icons::glyph(server.icon.as_deref())
+            }),
+            enabled: true,
             label,
             selected: selected.cloned(),
             choices,
@@ -581,7 +579,7 @@ impl Workspace {
                     tx.focus(other.list_key(), false);
                 }
             }
-            PaneOut::OpenLeftSource => self.toggle_left_menu(id, tx),
+            PaneOut::OpenSource => self.toggle_source_menu(id, tx),
         }
     }
 

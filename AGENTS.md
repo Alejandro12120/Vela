@@ -76,8 +76,8 @@ Use an isolated configuration directory for development runs. The `dev` Cargo fe
 - `VELA_CONFIG_DIR` sets the directory for `servers.toml` and the OpenSSH `known_hosts` file.
 - `VELA_DEV_AUTOCONNECT` connects to the server with the given display name after loading the list.
 - `VELA_DEV_LEFT=<display name>` chooses another saved server for the left pane after autoconnect. The right pane keeps the autoconnected server.
-- `VELA_DEV_VIEW=terminal` opens the Terminal view after autoconnect.
-- `VELA_DEV_TERMINAL_TABS=<1–32>` opens that many SSH tabs with `VELA_DEV_VIEW=terminal` for layout captures.
+- `VELA_DEV_VIEW=terminal|both` opens the Terminal view or the Both view (files above the terminal) after autoconnect.
+- `VELA_DEV_TERMINAL_TABS=<1–32>` opens that many SSH tabs with `VELA_DEV_VIEW` for layout captures.
 - `VELA_DEV_TERMINAL_INPUT=<text>` sends the text once after starting a terminal. It decodes `\n`, `\r` and `\\`.
 - `VELA_DEV_TERMINAL_CONF=<id>:<path>` overrides file discovery for that configuration source. `VELA_DEV_KITTY_CONF=<path>` remains an alias for the Kitty override.
 - `VELA_DEV_TERMINAL_ROOT=<absolute path>` replaces the external-terminal detection roots. On Linux it takes a directory of executable files. On macOS it takes a directory of app bundles. Combine it with `VELA_DEV_EDITOR=none` when using fake launchers for captures.
@@ -158,6 +158,6 @@ Build natively with the MSVC toolchain from `rust-toolchain.toml`, with a task-o
 
 Windows includes the MCP server, CLI, harness registration and Agents UI. IPC uses `\\.\pipe\vela-mcp-<sid>` with a protected user-only DACL and mutual process SID verification. Exec and exclusive rename start a separate `ssh.exe` with cached-only askpass, strict host checking and no forwarding; an empty or rejected cache fails without a prompt. Harness paths start at `%USERPROFILE%`, and binary discovery respects `PATHEXT`. Native Windows end-to-end verification remains pending; Linux cross-checks cannot verify named-pipe runtime behavior.
 
-Files panes have a draggable split and metadata column widths, plus per-pane header sorting. These preferences persist under `[files]` in settings.toml. See [Files layout and sorting](docs/FILES.md) for defaults, clamps and ordering.
+Files panes have a draggable split and metadata column widths, plus per-pane header sorting, and the dock under them (`dock.rs`: terminal tabs, the terminal in Both, and Activity) a draggable height. These preferences persist under `[files]` in settings.toml. See [Files layout and sorting](docs/FILES.md) for defaults, clamps and ordering.
 
 Dragging within a file pane moves items. Dragging into the opposite pane copies through the transfer queue. Ctrl/Cmd+X then Ctrl/Cmd+V moves within the same server connection or between local panes only; see [Cut and paste](docs/FILES.md#cut-and-paste).

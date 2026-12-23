@@ -25,6 +25,10 @@ use crate::{
 };
 
 pub const STRIP_HEIGHT: f32 = 30.;
+/// Room for an icon, the first letters and the buttons of the strip's message.
+const NOTE_MIN: f32 = 200.;
+/// Windows up to this wide have no room for a transfer's route in the strip.
+const NARROW: f32 = 736.;
 /// What the dock leaves for the header and the files above it.
 const FILES_ROOM: f32 = 300.;
 pub const TOGGLE: &str = "toggle-activity";
@@ -105,7 +109,8 @@ impl Note {
         self
     }
 
-    fn view(self, t: &Theme) -> El {
+    /// `narrow` leaves the route to the tooltip.
+    fn view(self, narrow: bool, t: &Theme) -> El {
         let whole = [
             &self.name,
             self.route.as_deref().unwrap_or_default(),
@@ -154,7 +159,7 @@ impl Note {
         if !self.name.is_empty() {
             words = words.child(part("name", self.name, t.text).font(type_::META_MEDIUM));
         }
-        if let Some(route) = self.route {
+        if let Some(route) = self.route.filter(|_| !narrow) {
             words = words.child(part("route", route, t.secondary_text));
         }
         if !self.text.is_empty() {
@@ -437,14 +442,18 @@ fn strip(
         strip = strip.child(tabs::add_button(open, t));
     }
     // Activity says it all while it is open.
+    let note = note(ws, t).filter(|_| !activity);
+    let narrow = ws.environment.get().width <= NARROW;
     let middle = row()
         .key("dock-middle")
         .child_exit(Transition::none())
         .grow(1.)
         .shrink()
-        .min_w(0.)
+        // Its words are cut first; then the tabs scroll.
+        .min_w(if note.is_some() { NOTE_MIN } else { 0. })
         .h_full()
-        .children(note(ws, t).filter(|_| !activity).map(|note| note.view(t)));
+        .clip_rounded(0.)
+        .children(note.map(|note| note.view(narrow, t)));
     strip
         .child(tabs::edge(middle, open, t))
         .child(tabs::edge(toggle(ws, t), open && !activity, t))

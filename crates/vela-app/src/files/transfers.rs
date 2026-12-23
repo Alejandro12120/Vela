@@ -265,8 +265,9 @@ impl Transfers {
                     }
                     match trash.trash(&path) {
                         Ok(_) => removed.push(path),
-                        Err(error) => errors
-                            .push(visible(&format!("{} · {error}", path.display())).into_owned()),
+                        Err(error) => {
+                            errors.push(problem(&path.display().to_string(), &error.to_string()))
+                        }
                     }
                 }
             } else {
@@ -276,13 +277,10 @@ impl Transfers {
                     }
                     match crate::worker::block_on(deletion.source.delete(path.clone())) {
                         Ok(()) => removed.push(path),
-                        Err(error) => errors.push(
-                            visible(&format!(
-                                "{} · {error}",
-                                vela_core::path::remote_text(&path)
-                            ))
-                            .into_owned(),
-                        ),
+                        Err(error) => errors.push(problem(
+                            &vela_core::path::remote_text(&path),
+                            &error.to_string(),
+                        )),
                     }
                 }
             }
@@ -295,6 +293,11 @@ impl Transfers {
             })
         });
     }
+}
+
+/// A path and what went wrong with it, on one line.
+fn problem(path: &str, error: &str) -> String {
+    format!("{} · {}", visible(path), super::queue::one_line(error))
 }
 
 /// The banner over the dock with the errors of a move, a deletion or a change

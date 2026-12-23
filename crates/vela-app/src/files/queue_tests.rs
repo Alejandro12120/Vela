@@ -295,3 +295,11 @@ fn a_relay_waits_for_both_servers() {
     assert_eq!(f.finished(), Status::Completed);
     assert_eq!(text_of(f.remote("out/notes.txt")), "new");
 }
+
+#[test]
+fn a_reason_of_two_lines_reads_as_one() {
+    assert_eq!(
+        super::one_line("SFTP failed\nNo space\u{202e} left"),
+        r"SFTP failed: No space\u{202e} left"
+    );
+}

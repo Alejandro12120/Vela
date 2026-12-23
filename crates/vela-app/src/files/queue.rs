@@ -238,7 +238,7 @@ impl Row {
         }
         self.problems.push(Problem {
             path,
-            reason: visible(reason).replace('\n', ": "),
+            reason: one_line(reason),
             failed,
         });
     }
@@ -251,7 +251,7 @@ impl Row {
             0,
             Problem {
                 path: String::new(),
-                reason: visible(reason).into_owned(),
+                reason: one_line(reason),
                 failed: true,
             },
         );
@@ -381,6 +381,12 @@ impl Row {
         self.failed_whole = false;
         self.name = self.request.as_ref().map(title).unwrap_or_default();
     }
+}
+
+/// A message on one line, with its hidden characters written out.
+pub fn one_line(message: &str) -> String {
+    let lines: Vec<_> = message.lines().map(visible).collect();
+    lines.join(": ")
 }
 
 fn title(request: &Request) -> String {

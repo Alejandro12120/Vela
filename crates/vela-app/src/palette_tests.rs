@@ -302,6 +302,38 @@ fn an_approval_over_it_gets_none_of_its_keys() {
     assert!(reply.try_recv().is_err(), "nobody answered the request");
 }
 
+/// The request is drawn over Go to, and closing it leaves the request alone.
+#[test]
+fn an_approval_that_arrives_over_it_shows_and_waits() {
+    let root = root(&["one.txt"]);
+    let Some(mut f) = open(root.path(), Vec::new()) else {
+        return;
+    };
+    let before = f.rt.focused_key();
+    shortcut(&mut f.rt);
+    let broker = f.rt.state.ws.mcp_live.broker.clone();
+    let mut reply = request(&broker);
+    f.rt.update(|_, _| {});
+    frames(&mut f.rt, 30);
+    let elements = f.rt.elements();
+    let place = |key: &str| {
+        let shown = |e: &rune::ElementInfo| e.key.as_deref() == Some(key) && e.opacity > 0.99;
+        elements.iter().position(shown)
+    };
+    assert!(place(APPROVAL).unwrap() > place(FIELD).unwrap());
+    f.rt.state.ws.mcp_live.expire_guard();
+    for typed in [Key::Tab, Key::Text(" ".into()), Key::Down, Key::Tab] {
+        key(&mut f.rt, typed);
+        assert_eq!(f.rt.focused_key().as_deref(), Some(FIELD));
+    }
+    key(&mut f.rt, Key::Escape);
+    assert!(!is_open(&f.rt));
+    assert_eq!(f.rt.focused_key(), before);
+    key(&mut f.rt, Key::Enter);
+    assert!(f.rt.find(APPROVAL).is_some());
+    assert!(reply.try_recv().is_err(), "nobody answered the request");
+}
+
 #[test]
 fn a_terminal_keeps_ctrl_k() {
     let root = root(&["one.txt"]);

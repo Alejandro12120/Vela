@@ -696,6 +696,9 @@ fn switching_pages_closes_the_menu_and_returns_to_the_top() {
     rt.update(|_, tx| tx.scroll_to_instant(SCROLL, 0., 20.));
     rest(&mut rt);
     assert!(rt.find(pages::CREATE_THEME).unwrap().1 < top);
+    let [bar, panel] = ["bar", PANEL].map(|key| rect(&rt, key));
+    let gap = panel[0] + panel[2] - (bar[0] + bar[2]);
+    assert!((4. ..=5.).contains(&gap), "{gap} px beside the scroll bar");
     rt.update(|s, tx| s.ws.select_settings_section(Section::Updates, tx));
     rest(&mut rt);
     rt.update(|s, tx| s.ws.select_settings_section(Section::Appearance, tx));

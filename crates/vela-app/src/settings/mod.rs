@@ -908,7 +908,7 @@ fn content(ws: &Workspace, layout: Layout, t: &Theme) -> El {
                 .child(scroller)
                 .child(
                     // Clear of the modal's rounded corner.
-                    el().pin(Some(BAR_INSET), Some(BAR_INSET), Some(BAR_INSET), None)
+                    el().pin(None, Some(BAR_INSET), Some(BAR_INSET), Some(BAR_INSET))
                         .w(4.)
                         .inert()
                         .children(modal::scroll_bar(

@@ -645,27 +645,44 @@ pub fn tip(ws: &Workspace, t: &Theme) -> Option<El> {
     })
 }
 
-/// The server header's MCP button, with the label at most `label_max` wide.
-pub fn header_button(id: &str, status: &McpHeaderStatus, label_max: f32, t: &Theme) -> El {
+/// How wide the label of the server header's MCP button may be.
+const LABEL_MAX: f32 = 160.;
+
+/// The MCP button's width with its label and without it.
+pub fn header_widths(status: &McpHeaderStatus) -> [f32; 2] {
+    let label = crate::details::label_width(&status.button_label(), 13.);
+    [
+        crate::details::HEADER_BUTTON_CHROME + label.min(LABEL_MAX),
+        button::HEADER_HEIGHT,
+    ]
+}
+
+/// The server header's MCP button. Its hover card says what the label does.
+pub fn header_button(id: &str, status: &McpHeaderStatus, labelled: bool, t: &Theme) -> El {
     let color = if status.is_off() {
         t.secondary_text
     } else {
         t.text
+    };
+    // Without the label only the icon tells off from on.
+    let shield = if status.is_off() && !labelled {
+        IconName::ShieldOff
+    } else {
+        IconName::Shield
     };
     let id = id.to_owned();
     with_tip(
         button::header(
             HEADER,
             Variant::Secondary,
-            [
-                icon(IconName::Shield).color(color),
+            std::iter::once(icon(shield).color(color)).chain(labelled.then(|| {
                 text(status.button_label())
                     .font(type_::BODY_MEDIUM)
                     .color(color)
-                    .max_w(label_max)
+                    .max_w(LABEL_MAX)
                     .truncate()
-                    .a11y_hidden(),
-            ],
+                    .a11y_hidden()
+            })),
             t,
         ),
         HEADER,

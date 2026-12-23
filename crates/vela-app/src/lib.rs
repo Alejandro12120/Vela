@@ -20,6 +20,7 @@ mod mcp;
 mod palette;
 mod security;
 mod server_icons;
+mod server_menu;
 mod server_search;
 mod settings;
 mod sidebar;
@@ -289,16 +290,7 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     layers.extend(mcp::live::view(ws, &t, cx));
     layers.extend(dialogs::view(ws, &t));
     layers.extend(mcp::view(ws, &t));
-    if let Some(menu) = &ws.row_menu
-        && let Some(server) = ws.servers.iter().find(|server| server.id == menu.id)
-    {
-        layers.push(sidebar::row_menu(
-            menu,
-            server,
-            ws.connections.get(&menu.id),
-            &t,
-        ));
-    }
+    layers.extend(server_menu::view(ws, &t));
     layers.extend(mcp::menu(ws, &t));
     layers.extend(mcp::tip(ws, &t));
     root = if titlebar_height > 0. {
@@ -335,7 +327,7 @@ fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
     if let Some((colors, glassy)) = s.terminal_theme.get() {
         s.ws.set_terminal_theme(colors, glassy);
     }
-    let changed = changed | s.ws.poll(tx);
+    let changed = changed | s.ws.poll(tx) | s.ws.close_orphan_menu();
     sync_window(s, tx);
     #[cfg(all(target_os = "macos", not(test)))]
     if s.window.is_some_and(|(transparent, _)| transparent) {

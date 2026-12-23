@@ -243,8 +243,8 @@ fn right_click_opens_the_row_menu_and_escape_closes_it() {
         Some("c")
     );
     assert_eq!(rt.state.ws.selected, selected);
-    assert!(rt.find(sidebar::MENU_KEY).is_some());
-    for label in ["Connect", "Pin", "Edit…", "Duplicate…", "Delete…"] {
+    assert!(rt.find(crate::server_menu::KEY).is_some());
+    for label in ["Connect", "Pin", "Edit Server…", "Duplicate…", "Delete…"] {
         assert!(rt.find_by_role("menuitem", label).is_ok(), "{label}");
     }
     key(&mut rt, Key::Escape);
@@ -1020,7 +1020,7 @@ fn reduce_motion_opens_and_closes_overlays_at_once() {
     };
     let escape = |rt: &mut Runtime<App>| press(rt, Key::Escape, Mods::NONE);
     right_click(&mut rt, "b");
-    check(&mut rt, sidebar::MENU_KEY, escape);
+    check(&mut rt, crate::server_menu::KEY, escape);
     rt.click("sidebar/add");
     check(&mut rt, "%2Fbackdrop", escape);
     press(&mut rt, Key::Command(','), secondary());

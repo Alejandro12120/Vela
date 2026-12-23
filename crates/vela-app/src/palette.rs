@@ -255,7 +255,7 @@ impl Workspace {
             Action::ShowFiles => self.switch_session_view(SessionView::Files, tx),
             Action::ShowBoth => self.switch_session_view(SessionView::Both, tx),
             Action::ShowTerminal => self.switch_session_view(SessionView::Terminal, tx),
-            Action::OpenExternal => self.open_in_external_terminal(),
+            Action::OpenExternal => self.open_in_external_terminal(&id),
             Action::Disconnect => self.disconnect(&id),
             Action::CancelConnect => self.cancel_connect(&id, tx),
             Action::AddServer => self.open_form(None, tx),

@@ -12,8 +12,9 @@ use crate::{
     theme::{Theme, type_},
 };
 
-/// Width of the indicator when it shows only its icon.
-pub const ICON_ONLY_WIDTH: f32 = 26.;
+/// Width of the indicator when it shows only its lock, or its lock and mark.
+const LOCK_WIDTH: f32 = 26.;
+const MARKED_WIDTH: f32 = 32.;
 // Icon, gap and horizontal padding around the label.
 const LABEL_CHROME: f32 = 14. + 4. + 6. + 6.;
 pub const KEY: &str = "connection-security";
@@ -47,6 +48,28 @@ impl Security {
             Self::PostQuantum(_) => "Post-quantum",
             Self::Classical(_) => "Classical",
             Self::Unknown => "Unknown",
+        }
+    }
+
+    /// Stands for the label beside the lock where there is no room for it, so
+    /// that the states differ by more than their colour.
+    fn mark(&self) -> Option<&'static str> {
+        match self {
+            Self::PostQuantum(_) => None,
+            Self::Classical(_) => Some("!"),
+            Self::Unknown => Some("?"),
+        }
+    }
+
+    /// The indicator's width with its label and without it. A post-quantum
+    /// exchange, the good case, never has one.
+    pub fn widths(&self) -> [f32; 2] {
+        match self {
+            Self::PostQuantum(_) => [LOCK_WIDTH; 2],
+            Self::Classical(_) | Self::Unknown => {
+                let label = crate::details::label_width(self.label(), 12.);
+                [LABEL_CHROME + label, MARKED_WIDTH]
+            }
         }
     }
 
@@ -140,16 +163,11 @@ impl Security {
     }
 }
 
-/// Width of the indicator with its label, from the label's measured width.
-pub fn label_width(text_width: f32) -> f32 {
-    LABEL_CHROME + text_width
-}
-
-/// The indicator: a 14 px lock in the state's tone and, unless `icon_only`,
-/// the state's name in 12 px secondary text.
+/// The indicator: a 14 px lock in the state's tone and, unless the exchange is
+/// post-quantum, the state's name in 12 px secondary text or its mark.
 pub fn indicator<S: 'static>(
     security: &Security,
-    icon_only: bool,
+    labelled: bool,
     t: &Theme,
     hover: impl Fn(&mut S, bool, &mut Tx) + 'static,
 ) -> El {
@@ -160,21 +178,26 @@ pub fn indicator<S: 'static>(
         .h(24.)
         .items_center()
         .justify_center()
-        .gap(4.)
         .radius(6.)
         .hover_fill(t.hover)
         .on_hover_change(hover)
         .child(sized(IconName::Lock, 14.).color(security.tone(t)));
-    if icon_only {
-        chip.w(ICON_ONLY_WIDTH)
-    } else {
-        chip.px(6.).child(
-            text(security.label())
-                .key(format!("{KEY}/label"))
-                .font(type_::META)
-                .color(t.secondary_text)
-                .a11y_hidden(),
-        )
+    let word = |word: &'static str| {
+        text(word)
+            .key(format!("{KEY}/label"))
+            .font(type_::META)
+            .a11y_hidden()
+    };
+    match security.mark() {
+        None => chip.w(LOCK_WIDTH),
+        Some(_) if labelled => chip
+            .gap(4.)
+            .px(6.)
+            .child(word(security.label()).color(t.secondary_text)),
+        Some(mark) => chip
+            .gap(2.)
+            .w(MARKED_WIDTH)
+            .child(word(mark).font(type_::META_MEDIUM).color(security.tone(t))),
     }
 }
 

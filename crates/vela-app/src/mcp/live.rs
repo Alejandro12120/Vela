@@ -676,27 +676,44 @@ impl Workspace {
 
 // ----- View -----
 
-/// The header's Agents button and its width, while MCP is on and there is
-/// something to show.
-pub fn agents_button(ws: &Workspace, t: &Theme) -> Option<(El, f32)> {
+/// What the header's Agents button counts, while MCP is on and there is
+/// something to show: the pending requests and the temporary approvals.
+fn agents(ws: &Workspace) -> Option<(usize, usize)> {
     let state = ws.mcp_live.broker.state();
     if !state.config.enabled {
         return None;
     }
     let count = state.pending().len();
     let temporary = state.jit.active_count(SystemTime::now());
-    if count == 0 && temporary == 0 && state.agents.is_empty() && state.history.is_empty() {
-        return None;
-    }
-    let count = (count > 0).then(|| count.to_string());
-    let mut width = HEADER_BUTTON_CHROME + label_width("Agents", 13.);
-    if let Some(count) = &count {
-        width += 12. + 6. + label_width(count, 12.);
-    }
-    if temporary > 0 {
+    (count > 0 || temporary > 0 || !state.agents.is_empty() || !state.history.is_empty())
+        .then_some((count, temporary))
+}
+
+/// The Agents button's width with its label and without it.
+pub fn agents_widths(ws: &Workspace) -> Option<[f32; 2]> {
+    let (count, temporary) = agents(ws)?;
+    let pending = if count > 0 {
+        12. + 6. + label_width(&count.to_string(), 12.)
+    } else {
+        0.
+    };
+    let temporary = if temporary > 0 {
         // Padding, clock icon and its gap, plus the button gap.
-        width += 12. + 12. + 3. + 6. + label_width(&temporary.to_string(), 12.);
-    }
+        12. + 12. + 3. + 6. + label_width(&temporary.to_string(), 12.)
+    } else {
+        0.
+    };
+    Some([
+        HEADER_BUTTON_CHROME + label_width("Agents", 13.) + pending + temporary,
+        button::HEADER_HEIGHT + if count > 0 { pending } else { temporary },
+    ])
+}
+
+/// The header's Agents button. Without its label it counts only the most
+/// pressing: the requests, or else the temporary approvals.
+pub fn agents_button(ws: &Workspace, labelled: bool, t: &Theme) -> Option<El> {
+    let (count, temporary) = agents(ws)?;
+    let temporary = if labelled || count == 0 { temporary } else { 0 };
     let variant = if ws.mcp_live.popover {
         Variant::Selected
     } else {
@@ -707,8 +724,9 @@ pub fn agents_button(ws: &Workspace, t: &Theme) -> Option<(El, f32)> {
         variant,
         button::header_label(IconName::Activity, "Agents", variant, t)
             .into_iter()
-            .chain(count.map(|count| {
-                pill(count, t.warning, t.warning_bg)
+            .take(if labelled { 2 } else { 1 })
+            .chain((count > 0).then(|| {
+                pill(count.to_string(), t.warning, t.warning_bg)
                     .key("mcp-pending-count")
                     .transition(if t.still {
                         Transition::none()
@@ -723,7 +741,11 @@ pub fn agents_button(ws: &Workspace, t: &Theme) -> Option<(El, f32)> {
     .on_press(|s: &mut App| {
         s.ws.mcp_live.popover = !s.ws.mcp_live.popover;
     });
-    Some((button, width))
+    Some(if labelled {
+        button
+    } else {
+        button.help("Agents")
+    })
 }
 
 /// The Edits warning, the approval request and the activity popover, over the

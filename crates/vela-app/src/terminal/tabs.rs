@@ -554,16 +554,14 @@ impl Workspace {
 
     /// "Open in …": a separate SSH channel in the external terminal, in the
     /// remote pane's folder.
-    pub fn open_in_external_terminal(&mut self) {
-        let Some(server) = self.selected.clone() else {
-            return;
-        };
+    pub fn open_in_external_terminal(&mut self, server: &str) {
         let Some(Connection::Connected {
             session, terminals, ..
-        }) = self.connections.get(&server)
+        }) = self.connections.get(server)
         else {
             return;
         };
+        let server = server.to_owned();
         let directory = self.remote_directory(&server).unwrap_or_default();
         let ssh = Self::start_command(session, &directory);
         let tab = terminals.active;
@@ -576,6 +574,30 @@ impl Workspace {
                 result,
             }
         });
+    }
+
+    /// Says why the external terminal didn't open: in the server's terminal, or
+    /// over the dock while that is out of view.
+    pub fn external_launch_failed(&mut self, server: &str, tab: Option<u64>, error: String) {
+        let activity = self.dock.activity;
+        let Some(Connection::Connected {
+            view,
+            terminals,
+            files,
+            ..
+        }) = self.connections.get_mut(server)
+        else {
+            return;
+        };
+        let shown = view.shows_terminal() && !activity && terminals.active == tab;
+        match tab.filter(|_| shown) {
+            Some(id) => {
+                if let Some(pane) = self.terminal_mut(server, id) {
+                    pane.external_launch_error(error);
+                }
+            }
+            None => files.transfers.error = Some(error),
+        }
     }
 
     /// A key while a terminal has focus: its shortcuts, the workspace's

@@ -310,7 +310,7 @@ fn a_servers_menu_keeps_what_is_being_typed() {
     assert_eq!(left(rt).rename.as_ref().unwrap().input.text, "bc.txt");
     assert!(dir.path().join("a.txt").exists());
     right_click(rt, "b");
-    rt.click_by_role("menuitem", "Edit…");
+    rt.click_by_role("menuitem", "Edit Server…");
     settle(rt, |app| files_of(app).local.rename.is_none());
     assert!(dir.path().join("bc.txt").exists());
 }

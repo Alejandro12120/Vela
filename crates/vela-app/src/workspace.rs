@@ -24,8 +24,9 @@ use crate::{
     form::{self, Errors, Field, Form},
     palette::Palette,
     security::Security,
+    server_menu::{ServerAction, ServerMenu},
     settings::SettingsPage,
-    sidebar::{self, RowAction, RowMenu, ServerList, ServerReorder},
+    sidebar::{self, ServerList, ServerReorder},
     terminal::{self, Terminals},
     theme::Appearance,
     worker::{Inbox, block_on},
@@ -186,7 +187,8 @@ pub struct Workspace {
     pub first_run: crate::first_run::FirstRun,
     pub prompts: VecDeque<askpass::Request>,
     pub password_attempts: HashMap<String, u32>,
-    pub row_menu: Option<RowMenu>,
+    /// A server's menu, from its row or from the ⋯ button.
+    pub row_menu: Option<ServerMenu>,
     pub reorder: Option<ServerReorder>,
     pub server_list: ServerList,
     pub saving: bool,
@@ -635,11 +637,7 @@ impl Workspace {
             } => {
                 if let Err(error) = result {
                     dev::log(format_args!("External terminal: {error}"));
-                    if let Some(id) = tab
-                        && let Some(pane) = self.terminal_mut(&server, id)
-                    {
-                        pane.external_launch_error(error);
-                    }
+                    self.external_launch_failed(&server, tab, error);
                 }
             }
             Event::Tick => {}
@@ -1003,6 +1001,7 @@ impl Workspace {
             self.open_dev_terminals(&id, tx);
         }
         if connected {
+            self.dev_open_header_menu(tx);
             self.dev_open_palette(tx);
         }
     }
@@ -1057,13 +1056,7 @@ impl Workspace {
         if self.dialog.is_some() || self.reorder.is_some() {
             return;
         }
-        self.row_menu = Some(RowMenu {
-            id: id.to_owned(),
-            x,
-            y,
-            mcp: self.mcp_header_status(id).is_visible(),
-        });
-        tx.focus_when_shown(format!("{}/0", sidebar::MENU_KEY), false);
+        self.show_server_menu(id, Some((x, y)), tx);
     }
 
     /// Closes the menu. Rune gives the focus back to what had it before.
@@ -1071,36 +1064,30 @@ impl Workspace {
         self.row_menu = None;
     }
 
-    pub fn row_menu_action(&mut self, action: RowAction, tx: &mut Tx) {
+    pub fn row_menu_action(&mut self, action: ServerAction, tx: &mut Tx) {
         let Some(menu) = self.row_menu.take() else {
             return;
         };
         let id = menu.id;
-        let disconnect = matches!(action, RowAction::Session)
-            && matches!(
-                self.connections.get(&id),
-                Some(Connection::Connected { .. })
-            );
-        if !disconnect && !matches!(action, RowAction::Pin) {
+        if action.takes_focus() {
             // The menu kept a rename open. What follows takes its focus.
             self.commit_renames(tx);
         }
         match action {
-            RowAction::Session => {
-                if disconnect {
-                    self.disconnect(&id);
-                } else {
-                    // Its progress and prompts appear on its page.
-                    self.select(&id);
-                    tx.focus(sidebar::select_key(&id), false);
-                    self.connect(&id, tx);
-                }
+            ServerAction::Connect => {
+                // Its progress and prompts appear on its page.
+                self.select(&id);
+                tx.focus(sidebar::select_key(&id), false);
+                self.connect(&id, tx);
             }
-            RowAction::Pin => self.toggle_pin(&id),
-            RowAction::Edit => self.open_form(Some(&id), tx),
-            RowAction::Mcp => self.open_mcp_server(id, tx),
-            RowAction::Duplicate => self.open_duplicate_form(&id, tx),
-            RowAction::Delete => self.open_delete(id, tx),
+            ServerAction::NewTerminal => self.new_terminal_on(&id, tx),
+            ServerAction::OpenExternal => self.open_in_external_terminal(&id),
+            ServerAction::Mcp => self.open_mcp_server(id, tx),
+            ServerAction::Pin => self.toggle_pin(&id),
+            ServerAction::Edit => self.open_form(Some(&id), tx),
+            ServerAction::Duplicate => self.open_duplicate_form(&id, tx),
+            ServerAction::Delete => self.open_delete(id, tx),
+            ServerAction::Disconnect => self.disconnect(&id),
         }
     }
 

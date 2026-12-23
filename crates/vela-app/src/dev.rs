@@ -280,6 +280,11 @@ pub fn row_menu() -> Option<String> {
     value("VELA_DEV_ROW_MENU")
 }
 
+/// Opens the header's ⋯ menu once a server connects.
+pub fn server_menu() -> bool {
+    value("VELA_DEV_SERVER_MENU").as_deref() == Some("1")
+}
+
 /// Text that fills the server list's search.
 pub fn server_search() -> Option<String> {
     value("VELA_DEV_SERVER_SEARCH")

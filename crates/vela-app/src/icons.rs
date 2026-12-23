@@ -29,6 +29,7 @@ pub(crate) mod svg {
         CLOCK => "clock",
         COPY => "copy",
         DOWNLOAD => "download",
+        ELLIPSIS => "ellipsis",
         EXTERNAL_LINK => "external-link",
         EYE => "eye",
         EYE_OFF => "eye-off",
@@ -61,6 +62,7 @@ pub(crate) mod svg {
         SEARCH => "search",
         SETTINGS => "settings",
         SHIELD => "shield",
+        SHIELD_OFF => "shield-off",
         SQUARE_TERMINAL => "square-terminal",
         SUN => "sun",
         TRASH_2 => "trash-2",
@@ -125,6 +127,7 @@ pub enum IconName {
     Key,
     Lock,
     Shield,
+    ShieldOff,
     Activity,
     Plug,
     Unplug,
@@ -140,6 +143,7 @@ pub enum IconName {
     RefreshCw,
     CircleArrowDown,
     Minus,
+    Ellipsis,
 }
 
 impl IconName {
@@ -185,6 +189,7 @@ impl IconName {
             Self::Key => &svg::KEY_ROUND,
             Self::Lock => &svg::LOCK,
             Self::Shield => &svg::SHIELD,
+            Self::ShieldOff => &svg::SHIELD_OFF,
             Self::Activity => &svg::ACTIVITY,
             Self::Plug => &svg::PLUG,
             Self::Unplug => &svg::UNPLUG,
@@ -200,6 +205,7 @@ impl IconName {
             Self::RefreshCw => &svg::REFRESH_CW,
             Self::CircleArrowDown => &svg::CIRCLE_ARROW_DOWN,
             Self::Minus => &svg::MINUS,
+            Self::Ellipsis => &svg::ELLIPSIS,
         }
     }
 }

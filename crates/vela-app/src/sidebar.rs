@@ -7,8 +7,8 @@
 use std::collections::HashMap;
 
 use rune::{
-    Align, Anim, Color, Drag, El, Key, KeyEvent, Phase, PointerPress, ScrollPos, Side, Spring,
-    TextEdit, Transition, Tx, col, el, row, text,
+    Anim, Color, Drag, El, Key, KeyEvent, Phase, PointerPress, ScrollPos, Spring, TextEdit,
+    Transition, Tx, col, el, row, text,
 };
 use vela_core::{config::Server, settings::ServerListStyle};
 
@@ -17,7 +17,6 @@ use crate::{
     activity::{ServerActivity, server_activity},
     components::{
         button::{self, Variant, button, icon_button},
-        menu::{menu_item, separator},
         motion,
         status_dot::status_dot,
         text_input::{self, Edits as _},
@@ -52,7 +51,6 @@ const PIN_ROOM: f32 = PIN_W + 4.;
 const BADGE_ROOM: f32 = 32.;
 /// Pointer travel before a press on a row becomes a drag.
 const DRAG_THRESHOLD: f32 = 4.;
-pub const MENU_WIDTH: f32 = 200.;
 
 fn card_h(style: ServerListStyle) -> f32 {
     match style {
@@ -525,33 +523,10 @@ impl Workspace {
     }
 }
 
-/// The floating menu of a server row, at a point in window coordinates.
-#[derive(Clone, Debug)]
-pub struct RowMenu {
-    pub id: String,
-    pub x: f32,
-    pub y: f32,
-    /// Whether MCP was on when the menu opened. mcp.toml may finish loading
-    /// while the menu is open, and an item that goes then would leave another
-    /// one, such as Delete, under a press on its neighbour.
-    pub mcp: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RowAction {
-    Session,
-    Pin,
-    Edit,
-    Mcp,
-    Duplicate,
-    Delete,
-}
-
 // ----- View -----
 
 pub const SEARCH: &str = "sidebar/search";
 pub const LIST_KEY: &str = "sidebar/list";
-pub const MENU_KEY: &str = "server-menu";
 
 pub fn row_key(id: &str) -> String {
     format!("server-row/{id}")
@@ -1159,7 +1134,7 @@ fn server_row(server: &Server, y: f32, floating: bool, hit: bool, ws: &Workspace
     let id = server.id.clone();
     let style = ws.settings.server_list;
     let selected = ws.selected.as_deref() == Some(id.as_str());
-    let menu_open = ws.row_menu.as_ref().is_some_and(|menu| menu.id == id);
+    let menu_open = (ws.row_menu.as_ref()).is_some_and(|menu| menu.id == id && menu.at.is_some());
     let connection = ws.connections.get(&id);
     let (status_label, _) = status(connection, t);
     let preview = ws.server_list.preview.get(&id).copied();
@@ -1356,108 +1331,6 @@ fn row_drag(id: String) -> impl Fn(&mut App, &mut Drag, &mut Tx) + 'static {
             tx.animated();
         }
     }
-}
-
-/// The floating menu opened by right-clicking a server row.
-/// The menu of a server's row. MCP access is on it while MCP is on.
-pub fn row_menu(menu: &RowMenu, server: &Server, connection: Option<&Connection>, t: &Theme) -> El {
-    let connected = matches!(connection, Some(Connection::Connected { .. }));
-    let working = matches!(
-        connection,
-        Some(Connection::Connecting { .. } | Connection::Disconnecting)
-    );
-    let mut items: Vec<(RowAction, IconName, &'static str, bool, bool)> = vec![
-        (
-            RowAction::Session,
-            if connected {
-                IconName::Unplug
-            } else {
-                IconName::Plug
-            },
-            if connected { "Disconnect" } else { "Connect" },
-            !working,
-            false,
-        ),
-        (
-            RowAction::Pin,
-            if server.pinned {
-                IconName::PinOff
-            } else {
-                IconName::Pin
-            },
-            if server.pinned { "Unpin" } else { "Pin" },
-            true,
-            false,
-        ),
-        (RowAction::Edit, IconName::Pencil, "Edit…", !working, false),
-        (RowAction::Mcp, IconName::Shield, "MCP Access…", true, false),
-        (
-            RowAction::Duplicate,
-            IconName::Copy,
-            "Duplicate…",
-            true,
-            false,
-        ),
-        (
-            RowAction::Delete,
-            IconName::Trash,
-            "Delete…",
-            !working,
-            true,
-        ),
-    ];
-    items.retain(|(action, ..)| menu.mcp || !matches!(action, RowAction::Mcp));
-    let item = |index: usize| {
-        let (action, name, label, enabled, danger) = items[index];
-        let item = menu_item(
-            format!("{MENU_KEY}/{index}"),
-            name,
-            label,
-            "",
-            enabled,
-            danger,
-            t,
-        );
-        if enabled {
-            item.on_press(move |s: &mut App, tx: &mut Tx| s.ws.row_menu_action(action, tx))
-        } else {
-            item
-        }
-    };
-    let last = items.len() - 1;
-    motion::pop(
-        col()
-            .key(MENU_KEY)
-            .role("menu")
-            .label("Server")
-            .anchored_rect([menu.x, menu.y, 0., 0.], Side::Bottom, Align::Start, 0.)
-            .w(MENU_WIDTH)
-            .padding(4.)
-            .radius(8.)
-            .border(1., t.border)
-            .fill(t.raised)
-            .shadow(4., 16., t.overlay)
-            .modal(true, |s: &mut App| s.ws.dismiss_row_menu())
-            // Scrolling the list away from the menu closes it.
-            .modal_wheel_outside(true)
-            .on_key(|_: &mut App, event, tx: &mut Tx| match event.key {
-                Key::Down => {
-                    tx.focus_next_in(MENU_KEY, true);
-                    true
-                }
-                Key::Up => {
-                    tx.focus_previous_in(MENU_KEY, true);
-                    true
-                }
-                _ => false,
-            })
-            .children((0..last).map(item))
-            .child(separator(t).key(format!("{MENU_KEY}/separator")).mx(4.))
-            .child(item(last)),
-        // From below, so that no item is under the pointer that opened it.
-        4.,
-        t.still,
-    )
 }
 
 #[cfg(test)]

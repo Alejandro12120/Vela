@@ -719,7 +719,7 @@ fn a_servers_menu_acts_on_its_own_server() {
     assert!(!saved(rt, "a").unwrap().pinned);
     typing_continues(rt, &sink);
 
-    choose(rt, "c", "Edit…");
+    choose(rt, "c", "Edit Server…");
     let Some(Dialog::Form(form)) = &rt.state.ws.dialog else {
         panic!("form");
     };

@@ -13,9 +13,8 @@ use super::{
     settings,
 };
 use crate::{
-    App,
+    App, server_menu,
     settings::nav::{self, Section},
-    sidebar,
     tests::{click_at, focus, frames, rect, runtime, server, settle},
 };
 
@@ -128,7 +127,7 @@ fn the_global_switch_updates_the_header_and_the_menu_without_a_restart() {
         assert_eq!(rt.find(HEADER).is_some(), enabled);
         rt.update(|s, tx| s.ws.open_row_menu("fixture", 100., 100., tx));
         frames(&mut rt, 30);
-        let item = |index: usize| format!("{}/{index}", sidebar::MENU_KEY);
+        let item = |index: usize| format!("{}/{index}", server_menu::KEY);
         assert_eq!(rt.find_by_role("menuitem", "MCP Access…").is_ok(), enabled);
         let last = if enabled { 5 } else { 4 };
         assert!(rt.find(&item(last)).is_some());

@@ -238,6 +238,7 @@ fn toolbar(pane: &Pane, pickers: &Pickers, t: &Theme) -> El {
         ))
         .child(places::chip(pane, pickers.of(pane), t))
         .child(path_bar(pane, t))
+        .children((pane.width >= WIDE).then_some(hidden))
         .children((pane.width >= ROOMY).then(|| {
             tool_button(
                 format!("{key}/refresh"),
@@ -253,8 +254,7 @@ fn toolbar(pane: &Pane, pickers: &Pickers, t: &Theme) -> El {
                     pane.refresh();
                 });
             })
-        }))
-        .children((pane.width >= WIDE).then_some(hidden));
+        }));
     if t.glassy {
         bar = bar.fill(t.chrome(t.panel));
     }
@@ -1193,8 +1193,7 @@ fn footer(pane: &Pane, pickers: &Pickers, destination: Option<&str>, t: &Theme) 
         .h(30.)
         .items_center()
         .gap(8.)
-        .pl(8.)
-        .pr(4.)
+        .px(8.)
         .border_sides([1., 0., 0., 0.], if active { t.accent } else { t.border });
     if t.glassy {
         footer = footer.fill(t.content(t.panel));
@@ -1247,8 +1246,11 @@ fn list(pane: &Pane, columns: Columns, active: bool, still: bool, t: &Theme) -> 
         cut: pane.cut_rows(),
         still,
     });
+    // Another filter makes other rows: the ones that stay show in their new
+    // place at once instead of sliding there after each letter.
+    let filter = pane.tree.filter().map_or("", |filter| filter.text());
     let rows = col()
-        .key(format!("{}/rows", pane.key()))
+        .key(format!("{}/rows/{filter}", pane.key()))
         .w_full()
         .growth(rune::GrowthSpec::default())
         .virtual_rows(
@@ -1288,6 +1290,7 @@ fn list(pane: &Pane, columns: Columns, active: bool, still: bool, t: &Theme) -> 
                 .w_full()
                 .h_full()
                 .scroll(rune::ScrollSpec::default())
+                .child_exit(rune::Transition::none())
                 .on_scroll_offset_state(move |s: &mut App, pos: rune::ScrollPos, tx: &mut Tx| {
                     with_pane(s, id, tx, |pane, tx| pane.scrolled(pos.offset[1], tx));
                 })

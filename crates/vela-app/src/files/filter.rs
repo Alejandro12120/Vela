@@ -159,6 +159,7 @@ pub fn input_method(pane: &Pane) -> Option<El> {
         el().key("input-method")
             .pin(None, None, Some(0.), Some(8.))
             .size(1., type_::LINE)
+            .transition(rune::Transition::none())
             .ime_cursor()
             .inert()
     })

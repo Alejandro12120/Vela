@@ -19,8 +19,8 @@ use crate::{
     workspace::{Connection, Workspace},
 };
 
-/// Under this pane width the button keeps only its icon.
-const NAMED: f32 = 300.;
+/// Under this pane width the source keeps only its icon and Copy loses its key.
+const NAMED: f32 = 240.;
 
 pub struct Choice {
     /// None for this computer.
@@ -303,11 +303,12 @@ pub fn copy_button(pane: &Pane, destination: &str, active: bool, t: &Theme) -> E
             .truncate()
             .a11y_hidden(),
     )
-    .children(active.then(|| {
+    .children((active && pane.width >= NAMED).then(|| {
         text("F5")
             .key("shortcut")
             .font(type_::META)
             .color(t.secondary_text)
+            .ml(2.)
             .a11y_hidden()
     }))
     .on_press(move |s: &mut App, tx: &mut Tx| {

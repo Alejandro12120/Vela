@@ -1125,5 +1125,24 @@ Use a test server with files you can lose. In order of risk:
 13. **Update.** On a copy of an installed release, not on your own: with a
     prerelease published, update from the GPUI version, which replaces
     `Vela.app` or `vela.exe` and restarts. Only Linux has run this.
+14. **Workbench.** Its layout was only used on Linux:
+    - Without saved servers the window offers the hosts of `~/.ssh/config`
+      (`%USERPROFILE%\.ssh\config` on Windows). These steps set
+      `VELA_CONFIG_DIR`, so point `VELA_DEV_SSH_CONFIG` at a test file. Connect
+      and Add All work, and a host with a `ProxyJump` or its own key connects.
+    - Go to opens with ⌘K on macOS, also from the terminal. On Windows it is
+      Ctrl+K, and Ctrl+Shift+K in the terminal, where Ctrl+K reaches the shell.
+    - Files, Terminal and Both with ⌘1 to ⌘3 or Ctrl+1 to Ctrl+3, and F6
+      between the files and the terminal in Both. Drag the edge above the
+      terminal with `htop` open: it redraws once, and the keys stay in it.
+    - Type over a file list to filter it: accents by dead key, Option characters
+      on macOS and AltGr ones on Windows. Escape clears the filter.
+    - Drag servers in both row styles (Settings → Interface). On macOS the
+      search and its button are below the traffic lights, and dragging a server
+      does not move the window.
+    - ⋯ and a right click on a server open the same menu, which also works with
+      the arrows, Return and Escape.
+    - Lose the network during an upload. Activity keeps it as failed, on every
+      server's page, and Retry works after connecting again.
 
 Remove the `vela-check` directory and the target directory afterwards.

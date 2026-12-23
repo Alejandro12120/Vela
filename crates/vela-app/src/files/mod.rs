@@ -241,6 +241,7 @@ impl Files {
         if self.left_server.as_ref().map(|(id, _)| id) == server.as_ref().map(|(id, ..)| id) {
             return;
         }
+        let width = self.left().width;
         self.left_server = server.map(|(id, name, session, path)| {
             let mut pane = Pane::new(
                 next_pane_id(),
@@ -253,6 +254,7 @@ impl Files {
             );
             pane.server_name = Some(name);
             pane.server_id = Some(id.clone());
+            pane.width = width;
             pane.start(None);
             (id, pane)
         });

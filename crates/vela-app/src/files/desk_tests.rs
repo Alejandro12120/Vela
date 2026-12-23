@@ -90,6 +90,9 @@ impl Fixture {
                 result: Ok((session, remote)),
             };
             s.ws.apply(event, tx);
+            // Its first frame has the toolbar of the width it is about to get.
+            let pane = files(s, id).remote.as_ref().unwrap();
+            assert!(pane.width >= crate::files::view::WIDE, "{}", pane.width);
         });
         frames(&mut self.rt, 3);
         settle(&mut self.rt, move |app| {

@@ -90,7 +90,7 @@ impl Workspace {
             self.finder.clone(),
         );
         files.transfers.attach(DESK, self.queue.inbox.clone());
-        self.sort_new(&mut files);
+        self.lay_out_new(&mut files);
         self.desk = Some(Box::new(files));
         true
     }
@@ -129,7 +129,7 @@ impl Workspace {
         };
         files.transfers.attach(id, self.queue.inbox.clone());
         files.attach(id, name, session, path, memory.remote);
-        self.sort_new(&mut files);
+        self.lay_out_new(&mut files);
         files
     }
 

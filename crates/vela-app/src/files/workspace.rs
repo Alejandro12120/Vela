@@ -94,10 +94,22 @@ impl Workspace {
         }
     }
 
-    /// Sorts new panes as the others of their side.
-    pub fn sort_new(&self, files: &mut Files) {
+    /// Sorts new panes as the others of their side and gives them the width
+    /// they are about to have: the toolbar and the columns depend on it, and it
+    /// is measured only after the first frame.
+    pub fn lay_out_new(&self, files: &mut Files) {
         let layout = &self.files_layout;
         sort_panes(files, [layout.pane(false).sort, layout.pane(true).sort]);
+        let sidebar = if self.sidebar_visible {
+            crate::sidebar::WIDTH
+        } else {
+            0.
+        };
+        let width = (self.environment.get().width - sidebar).max(0.);
+        let left = width * layout.settings.effective_ratio(width);
+        for pane in files.panes_mut().filter(|pane| pane.width == 0.) {
+            pane.width = if pane.left { left } else { width - left };
+        }
     }
 
     /// Saves `[files]` once a drag or a sort committed a change.

@@ -4,7 +4,7 @@ use std::path::Path;
 
 use rune::{Key, KeyEvent, Mods, Runtime};
 use vela_core::config::Server;
-use vela_mcp::Decision;
+use vela_mcp::{Decision, ServerAvailability, ServerMcpPolicy};
 use vela_mcp_host::permissions::{FolderScope, Rule};
 
 use super::{
@@ -111,7 +111,19 @@ fn the_global_switch_updates_the_header_and_the_menu_without_a_restart() {
     let mut rt = settled(dir.path(), vec![server("fixture", "Fixture", false)]);
     assert!(rt.find(HEADER).is_none());
     for enabled in [true, false, true] {
-        rt.update(move |s, tx| s.ws.save_mcp(false, tx, |config| config.enabled = enabled));
+        rt.update(move |s, tx| {
+            s.ws.save_mcp(false, tx, |config| {
+                config.enabled = enabled;
+                config.servers.insert(
+                    "fixture".into(),
+                    ServerMcpPolicy {
+                        availability: ServerAvailability::ConnectedOnly,
+                        profile_id: "readonly".into(),
+                        ..Default::default()
+                    },
+                );
+            });
+        });
         saved(&mut rt);
         assert_eq!(rt.find(HEADER).is_some(), enabled);
         rt.update(|s, tx| s.ws.open_row_menu("fixture", 100., 100., tx));

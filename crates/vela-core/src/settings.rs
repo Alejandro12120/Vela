@@ -32,6 +32,30 @@ pub enum TerminalConfigSource {
     Auto,
 }
 
+/// How the sidebar shows each server.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ServerListStyle {
+    /// One line: icon and name.
+    Compact,
+    /// Two lines: icon and name, then status and `user@host`.
+    #[default]
+    #[serde(other)]
+    Detailed,
+}
+
+/// When a server's header shows its MCP access.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum McpHeader {
+    Always,
+    Never,
+    /// Only when the server has a usable permission profile.
+    #[default]
+    #[serde(other)]
+    Active,
+}
+
 /// Files view preferences. Widths are logical pixels; Name takes remaining space.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -149,6 +173,8 @@ pub struct Settings {
     pub terminal_colors: TerminalColorSource,
     #[serde(default)]
     pub include_prereleases: bool,
+    pub server_list: ServerListStyle,
+    pub mcp_header: McpHeader,
     pub appearance: AppearanceSettings,
 }
 
@@ -332,7 +358,13 @@ mod tests {
         use crate::appearance::Scheme;
 
         type Change = fn(&mut Settings);
-        let changes: [(&str, &str, Change); 14] = [
+        let changes: [(&str, &str, Change); 16] = [
+            ("server list", "server_list = \"compact\"", |settings| {
+                settings.server_list = ServerListStyle::Compact;
+            }),
+            ("MCP in the header", "mcp_header = \"never\"", |settings| {
+                settings.mcp_header = McpHeader::Never;
+            }),
             ("prereleases", "include_prereleases = true", |settings| {
                 settings.include_prereleases = true;
             }),
@@ -437,7 +469,12 @@ mod tests {
     #[test]
     fn older_files_and_values_load_with_the_current_defaults() {
         type Change = fn(&mut Settings);
-        let cases: [(&str, &str, Change); 11] = [
+        let cases: [(&str, &str, Change); 12] = [
+            (
+                "unknown interface choices",
+                "server_list = 'grid'\nmcp_header = 'sometimes'\nterminal_font_size = 14",
+                |settings| settings.terminal_font_size = Some(14.),
+            ),
             (
                 "before terminal colors and prereleases",
                 "terminal_font_size = 14",

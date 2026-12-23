@@ -202,8 +202,8 @@ fn mcp_actions(
     t: &Theme,
 ) -> Option<El> {
     let status = ws.mcp_header_status(id);
-    let access = status
-        .is_visible()
+    let access = ws
+        .shows_mcp(&status)
         .then(|| crate::mcp::header_button(id, &status, label_max, t));
     (agents.is_some() || access.is_some()).then(|| {
         row()
@@ -638,8 +638,7 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
             label: security::label_width(label_width(security.label(), 12.)),
         },
         agents_width,
-        mcp_status
-            .is_visible()
+        ws.shows_mcp(&mcp_status)
             .then(|| label_width(&mcp_status.button_label(), 13.).min(MCP_LABEL_MAX)),
         HEADER_BUTTON_CHROME + label_width("Edits", 13.) - 4. + edits_badge,
         (

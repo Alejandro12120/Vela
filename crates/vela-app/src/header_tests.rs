@@ -39,6 +39,8 @@ profile_id = "readonly"
     let servers = ids.map(|id| server(id, id, false)).to_vec();
     let mut rt = runtime_sized(dir.path(), servers, width);
     settle(&mut rt, |app| app.ws.mcp.snapshot.is_some());
+    // `off` and `other` show their "MCP: Off" too.
+    rt.state.ws.settings.mcp_header = vela_core::settings::McpHeader::Always;
     for id in ids {
         let session = sftp.session.clone();
         rt.update(move |s: &mut App, _| {

@@ -5,6 +5,7 @@
 pub mod color_picker;
 pub mod field;
 pub mod glass;
+pub mod interface;
 pub mod menu;
 pub mod nav;
 pub mod pages;
@@ -273,8 +274,8 @@ impl Workspace {
         let query = page.search.text.trim().to_lowercase();
         let shorter = page.searched.contains(&query);
         page.searched.clone_from(&query);
-        if !shorter && let Some(first) = nav::visible_sections(&query).first() {
-            self.select_settings_section(*first, tx);
+        if !shorter && let Some(first) = nav::first_match(&query) {
+            self.select_settings_section(first, tx);
         }
     }
 
@@ -862,7 +863,7 @@ fn content(ws: &Workspace, layout: Layout, t: &Theme) -> El {
         );
     let body = match page.section {
         Section::Appearance => pages::appearance(ws, layout.columns, t),
-        Section::Interface => glass::view(ws, t),
+        Section::Interface => interface::view(ws, t),
         Section::Agent => pages::agent(ws, t),
         Section::Editor => pages::editor(ws, t),
         Section::Terminal => pages::terminal(ws, t),

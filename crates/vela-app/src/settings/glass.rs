@@ -1,10 +1,10 @@
-//! Settings → Interface: frosted glass and its two opacity sliders. Moving a
-//! slider previews live; settings.toml is written when the drag ends.
+//! Frosted glass and its two opacity sliders, in Settings → Interface. Moving
+//! a slider previews live; settings.toml is written when the drag ends.
 
 use rune::{El, Phase, Tx, el, row, text};
 use vela_core::appearance::Glass;
 
-use super::field::{group, note, row_with, section};
+use super::field::{group, note, row_with};
 use crate::{
     App,
     components::{slider, switch::switch},
@@ -102,7 +102,7 @@ impl Workspace {
     }
 }
 
-pub fn view(ws: &Workspace, t: &Theme) -> El {
+pub fn view(ws: &Workspace, t: &Theme) -> Vec<El> {
     let glass = ws.appearance.glass();
     let reduced = ws
         .appearance
@@ -116,13 +116,17 @@ pub fn view(ws: &Workspace, t: &Theme) -> El {
         t,
     )];
     rows.extend([Zone::Chrome, Zone::Content].map(|zone| zone_row(zone, glass, enabled, t)));
-    section().child(group(rows, t)).children(reduced.then(|| {
-        note(
-            "Reduce Transparency is on in macOS. The window stays opaque.",
-            t,
-        )
-        .key("settings/reduced-transparency")
-    }))
+    let mut blocks = vec![group(rows, t).key("settings/glass")];
+    if reduced {
+        blocks.push(
+            note(
+                "Reduce Transparency is on in macOS. The window stays opaque.",
+                t,
+            )
+            .key("settings/reduced-transparency"),
+        );
+    }
+    blocks
 }
 
 fn zone_row(zone: Zone, glass: Glass, enabled: bool, t: &Theme) -> El {

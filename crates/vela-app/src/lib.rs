@@ -17,6 +17,7 @@ mod macos;
 mod mcp;
 mod security;
 mod server_icons;
+mod server_search;
 mod settings;
 mod sidebar;
 mod terminal;

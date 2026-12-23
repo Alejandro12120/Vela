@@ -21,6 +21,7 @@ Vela puts a dual-pane SFTP file manager and an SSH terminal in one native binary
 ## What Vela does
 
 - **Dual-pane SFTP browser.** The selected server is in the right pane. Use the left pane's Local selector to browse another saved server and copy files directly between the two SFTP sessions through this machine. Each open server view remembers its left pane choice. Folders expand in place, as in Finder, and long lists are virtualized. Right-click either pane to create a New Folder or New Text File. Dragging inside a pane moves items, and dragging to the opposite pane copies them through a transfer queue.
+- **Server list with search.** The sidebar groups the servers into Open, Pinned and Servers, finds them by name, user or host, and shows on each row a running or failed transfer and edits that are not uploaded. Rows take two lines or one. See [Server list](docs/SERVERS.md).
 - **System OpenSSH transport.** Vela reads `~/.ssh/config` and uses its `ProxyJump` and `known_hosts` settings. It keeps one `ControlMaster` connection per server, so OpenSSH asks for a password, passphrase, or agent approval once per session.
 - **Post-quantum key exchange indicator.** The connected server's header shows whether the connection negotiated a post-quantum key exchange (ML-KEM or sntrup761 hybrids, which OpenSSH 9.0 and later offer by default). **Post-quantum**, **Classical**, or **Unknown** sits next to `user@host`; hover it to see the key exchange, host key, cipher and, unless the cipher includes it, MAC. Vela reads these from the connection's own `ssh` with `LogVerbose` limited to the OpenSSH functions that report them, so it reflects the target host even through `ProxyJump`, and other debug output is neither stored nor shown in error messages. Clients older than OpenSSH 8.5 report Unknown. On Windows, the indicator reflects the file-transfer `ssh.exe`; each terminal opens its own connection.
 - **Bitwarden SSH agent and password auth.** The server form lists keys from your Bitwarden SSH agent and passes `IdentitiesOnly=yes` with the chosen public key, so extra keys do not exhaust authentication attempts. Password authentication prompts at connection time and never writes passwords to disk.
@@ -122,6 +123,7 @@ Hover over the operation in an MCP approval to read the full paths or command. T
 | Switch to Files or Terminal | `⌘1`, `⌘2` | `Ctrl+1`, `Ctrl+2` |
 | Toggle server sidebar | `⌘S` | `Ctrl+S` |
 | Open Settings | `⌘,` | `Ctrl+,` |
+| Move the focused server in the list | `⌥↑`, `⌥↓` | `Alt+↑`, `Alt+↓` |
 | Refresh active pane | `⌘R` | `Ctrl+R` |
 | Toggle hidden files | `⌘⇧.` | `Ctrl+Shift+.` |
 | Back, forward, and parent folder | `⌘[`, `⌘]`, `⌘↑` | `Ctrl+[`, `Ctrl+]`, `Ctrl+↑` |

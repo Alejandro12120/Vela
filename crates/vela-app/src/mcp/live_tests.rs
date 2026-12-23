@@ -9,7 +9,6 @@ use std::{
 
 use rune::{Key, KeyEvent, Mods, Runtime};
 use tokio::sync::oneshot::{self, error::TryRecvError};
-use vela_core::ConnectCancel;
 use vela_mcp::{McpConfig, ServerMcpPolicy, config::ServerAvailability, executor::ApprovalPreview};
 use vela_mcp_host::{
     broker::{Activity, Answer, Approval, Broker, Status},
@@ -28,9 +27,8 @@ use crate::{
     App,
     settings::nav,
     sidebar,
-    test_support::SftpServer,
     tests::{click_at, focus, frames, rect, server},
-    workspace::{Connection, Dialog, Event},
+    workspace::Dialog,
 };
 
 type Reply = oneshot::Receiver<Answer>;
@@ -259,8 +257,15 @@ fn escape_closes_the_reason_and_gives_the_focus_back() {
     waiting(&mut reply);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_server_that_connects_leaves_the_keys_to_the_reason() {
+    use crate::{
+        test_support::SftpServer,
+        workspace::{Connection, Event},
+    };
+    use vela_core::ConnectCancel;
+
     let Some(sftp) = SftpServer::start() else {
         return;
     };

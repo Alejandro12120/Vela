@@ -114,6 +114,19 @@ the GPUI app is `15fb4c4`. The go/no-go spike is on `spike/rune-ui`.
       modal does this). A file being renamed stays open while the menu is up,
       and an action that leaves it commits the name, like any other click.
     - `VELA_DEV_ROW_MENU` still selects the server.
+  - **j. Workbench** (user decision 2026-12-23) redesigns the window and
+    replaces these rules where they differ:
+    - The connected header is one row at every width, and no longer has
+      Edits, "Open in …" or Disconnect (e, g). Edits are in Activity. The
+      other two are in the server's menu, which the header's ⋯ button and a
+      right click open alike. See [Server header](SERVERS.md#server-header).
+    - The name, the sidebar button and ⋯ are unfilled at rest, as toolbar
+      icons are (e). The open ⋯ is raised.
+    - The switch has Both between Files and Terminal (c).
+    - "New Terminal" in a server's menu selects the server, as "Connect"
+      does, because the terminal shows on its page (i).
+    - "MCP Access…" is in the menu while MCP is off too.
+    - Compact server rows have one line (a), and no pin button (h).
 
   Anything the spike added that GPUI does not have is out: no "This
   Computer" sidebar card, no "This Computer / Local shell · 142×64" header,
@@ -883,8 +896,8 @@ texts, order, focus rules and guard are the same.
 - **Transfers.** The closed strip shows why a transfer failed. Errors carry the
   server's message instead of the library's debug text. Conflicts have Cancel
   Job on the left and the three answers on the right, in one row.
-- **Header.** In a narrow or crowded header the buttons give up their labels
-  before the server's name shrinks.
+- **Header.** In a narrow or crowded header the labels go before the server's
+  name shrinks, in the order that `SessionHeaderLayout` sets.
 - **Terminal tabs.** The active tab stays in view, the last one together with
   the + button, and tabs beyond an edge fade.
 - **Terminal colours.** The built-in themes no longer leave the terminal black:

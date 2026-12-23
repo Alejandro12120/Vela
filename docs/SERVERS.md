@@ -27,6 +27,34 @@ At its end a row shows the most pressing thing that happens on its server: a fai
 
 Return or Space on a focused row does the same as a double click: it selects the server and connects it.
 
+## Server header
+
+A connected server has one row above its files and terminal, in this order: the sidebar button, the server's icon and name, `user@host`, the key exchange, its [MCP access](MCP.md), **Agents** when there is something to show, **Files | Both | Terminal** and **⋯**. Click the name to open [Go to](#go-to).
+
+In a narrow window the row stays one row and gives things up in this order, so that the name stays readable:
+
+1. the word beside a **Classical** or **Unknown** key exchange, which leaves the lock with `!` or `?`. A post-quantum exchange shows only its lock at every width;
+2. the labels of Files, Both and Terminal;
+3. the label of **Agents**;
+4. part of the address;
+5. the label of **MCP**;
+6. the rest of the address, which is then in the tooltip of the name;
+7. the server's icon.
+
+Only then is the name cut. What loses its label keeps it in a tooltip.
+
+## Server menu
+
+**⋯** in the header and a right click on a server in the sidebar open the same menu. The right click does not select the server, and the menu acts on the server it was opened on.
+
+- **New Terminal** and **Open in ...** ([the external terminal](TERMINALS.md)), or **Connect** while the server is not connected. New Terminal and Connect go to that server's page.
+- **MCP Access...**, also while MCP is off or its button is hidden from the header.
+- **Pin** or **Unpin**, **Edit Server...** and **Duplicate...**.
+- **Delete...**, which asks first.
+- **Disconnect**, alone at the end. It does not ask: it closes the server's terminals and its running transfers fail. They stay in [Activity](FILES.md#activity), where **Retry** sends what did not finish once the server is connected again.
+
+Up, Down, Home and End move through the menu, Return chooses and Esc closes it and gives the focus back.
+
 ## Order
 
 Drag a row within Pinned or Servers to move it, or across to pin or unpin it. Without a Pinned group, drop it on the top of the sidebar to pin it. Alt+Up and Alt+Down (Option on macOS) move the focused row one place within its group. Rows in Open and search results do not move.

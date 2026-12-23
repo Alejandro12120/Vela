@@ -35,7 +35,7 @@ Drag a row within Pinned or Servers to move it, or across to pin or unpin it. Wi
 
 Ctrl+K (Cmd+K on macOS) opens one field for servers, files and actions. With a terminal focused on Linux and Windows it is Ctrl+Shift+K, because Ctrl+K cuts to the end of the line in the shell. Up and Down choose, Return goes there, and Esc, the same shortcut or a click outside closes it and gives the focus back.
 
-- **Servers**: an open one is shown and a closed one is connected. The same words as in **Find Server** find them. Open servers come first, then pinned ones.
+- **Servers**: an open one is shown and a closed one is connected. The same words as in **Find Server** find them. Open servers come first, then pinned ones. The connected server on screen is left out.
 - **Listed Files**: the files and folders in the two panes of the selected server whose name holds every word. Return selects the file in its pane. Only folders you have opened are searched: Vela lists nothing for this, on your disk or on the server. It looks at up to 20,000 items per pane and shows five.
 - **Actions**: what can be done now, such as a new terminal, disconnecting, the MCP access of the server or Settings, with its shortcut. Each one does the same as its button, with the same confirmations.
 

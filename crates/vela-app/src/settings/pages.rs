@@ -13,7 +13,7 @@ use vela_terminal::colors::{effective_source, terminal_palette};
 
 use super::{
     AGENT_INPUT, arrow_target,
-    field::{controls, group, note, row_with, section, subtitle, value},
+    field::{controls, group, note, row_with, row_with_note, section, subtitle, value},
     focused_field,
     menu::{self, Picker},
 };
@@ -33,11 +33,13 @@ use crate::{
     icons::{IconName, sized},
     terminal::{MAX_FONT, MIN_FONT},
     theme::{Theme, Variant, color, type_},
-    workspace::{Dialog, Workspace},
+    workspace::{Dialog, UpdateState, Workspace},
 };
 
 pub const CREATE_THEME: &str = "settings/create-theme";
 pub const PRERELEASES: &str = "settings/include-prereleases";
+pub const CHECK_NOW: &str = "settings/check-now";
+pub const UPDATE_STATUS: &str = "settings/update-status";
 pub const COPY_ON_SELECT: &str = "settings/copy-on-select";
 pub const TERMINAL_COLORS: &str = "settings/terminal-colors";
 
@@ -963,12 +965,79 @@ pub fn terminal(ws: &Workspace, t: &Theme) -> El {
         .children(menu::error(ws, t))
 }
 
-// ----- Updates and MCP -----
+// ----- Updates -----
+
+/// What the updater is doing, and whether it went wrong.
+pub fn update_status(ws: &Workspace) -> (String, bool) {
+    match (&ws.update_state, &ws.update_outcome) {
+        (UpdateState::Checking, _) => ("Checking for updates…".into(), false),
+        (UpdateState::Installing { release, progress }, _) => (
+            format!("Installing v{}… {:.0}%", release.version, progress * 100.),
+            false,
+        ),
+        (
+            UpdateState::Available {
+                error: Some(error), ..
+            },
+            _,
+        ) => (error.clone(), true),
+        (UpdateState::Available { release, .. }, _) if release.is_downgrade => (
+            format!(
+                "v{} is the latest stable version. Go back to it from the sidebar.",
+                release.version
+            ),
+            false,
+        ),
+        (UpdateState::Available { release, .. }, _) => (
+            format!(
+                "v{} is available. Install it from the sidebar.",
+                release.version
+            ),
+            false,
+        ),
+        (UpdateState::Idle, Some(Err(error))) => (error.clone(), true),
+        (UpdateState::Idle, Some(Ok(()))) => ("Vela is up to date.".into(), false),
+        (UpdateState::Idle, None) => ("Not checked yet.".into(), false),
+    }
+}
+
+/// Keeps the focus while it can't be pressed, so that the keyboard stays on it
+/// until the check it started ends.
+fn check_button(ws: &Workspace, t: &Theme) -> El {
+    let button = small_icon_text_button(
+        CHECK_NOW,
+        IconName::RefreshCw,
+        "Check Now",
+        Button::Secondary,
+        t,
+    );
+    if ws.updating() {
+        let rest = button::neutral(t).0;
+        button
+            .aria_disabled(true)
+            .hover_fill(rest)
+            .press_fill(rest)
+            .opacity(0.55)
+    } else {
+        button.on_press(|s: &mut App, _: &mut Tx| s.ws.check_now())
+    }
+}
 
 pub fn updates(ws: &Workspace, t: &Theme) -> El {
+    let (status, failed) = update_status(ws);
+    let tone = if failed { t.danger } else { t.secondary_text };
+    let version = controls()
+        .gap(12.)
+        .child(value(super::nav::VERSION, t))
+        .child(check_button(ws, t));
     section().child(group(
         vec![
-            row_with("Current Version", None, value(super::nav::VERSION, t), t),
+            row_with_note(
+                "Current Version",
+                Some(note(&status, t).key(UPDATE_STATUS).color(tone)),
+                version,
+                t,
+            ),
             row_with(
                 "Include Prereleases",
                 Some("Get early versions of Vela through the updater."),

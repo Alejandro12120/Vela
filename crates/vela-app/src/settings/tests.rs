@@ -7,6 +7,7 @@ use vela_core::{
     agent::AgentError,
     appearance::{Scheme, builtin_themes, load_user_themes, save_user_theme},
     settings::Settings,
+    updater::CheckOutcome,
 };
 
 use super::{
@@ -24,7 +25,7 @@ use crate::{
     App, dev, dialogs,
     tests::{focus, frames, press as press_with, runtime, server, settle},
     theme::{Appearance, Variant},
-    workspace::{Dialog, UpdateState},
+    workspace::{Dialog, Event, UpdateState, fake_release},
 };
 
 fn press(rt: &mut Runtime<App>, key: Key) {
@@ -782,4 +783,50 @@ fn toggling_prereleases_saves_the_setting_and_starts_a_check() {
             !matches!(app.ws.update_state, UpdateState::Checking)
         });
     }
+}
+
+#[test]
+fn check_now_tells_how_the_check_ended_and_never_runs_two() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = open_at(dir.path(), Section::Updates);
+    let status = |rt: &Runtime<App>| pages::update_status(&rt.state.ws);
+    assert_eq!(status(&rt), ("Not checked yet.".into(), false));
+    focus(&mut rt, pages::CHECK_NOW);
+    press(&mut rt, Key::Enter);
+    assert_eq!(rt.state.ws.update_checks, 1);
+    assert_focused(&rt, pages::CHECK_NOW);
+    // There is no manifest in the test's folder.
+    settle(&mut rt, |app| !app.ws.updating());
+    assert!(status(&rt).1, "{:?}", status(&rt));
+
+    // While one runs, neither the button nor what it calls starts another.
+    rt.state.ws.update_state = UpdateState::Checking;
+    rest(&mut rt);
+    assert_eq!(status(&rt), ("Checking for updates…".into(), false));
+    rt.click(pages::CHECK_NOW);
+    press(&mut rt, Key::Enter);
+    rt.update(|s, _| s.ws.check_now());
+    assert_eq!(rt.state.ws.update_checks, 1);
+    assert_focused(&rt, pages::CHECK_NOW);
+    rt.update(|s, tx| {
+        let answer = Event::UpdateChecked(1, Ok(CheckOutcome::UpToDate));
+        s.ws.apply(answer, tx);
+    });
+    assert_eq!(status(&rt), ("Vela is up to date.".into(), false));
+
+    let release = fake_release();
+    rt.state.ws.update_state = UpdateState::Installing {
+        release: release.clone(),
+        progress: 0.45,
+    };
+    rest(&mut rt);
+    rt.click(pages::CHECK_NOW);
+    assert_eq!(rt.state.ws.update_checks, 1);
+    assert_eq!(status(&rt), ("Installing v0.2.0… 45%".into(), false));
+    let failed = UpdateState::Available {
+        release,
+        error: Some("No space left.".into()),
+    };
+    rt.state.ws.update_state = failed;
+    assert_eq!(status(&rt), ("No space left.".into(), true));
 }

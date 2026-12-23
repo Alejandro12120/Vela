@@ -1286,7 +1286,7 @@ fn agents_summary(state: &State) -> String {
 }
 
 fn disconnect_agents(scope: &str, t: &Theme) -> El {
-    small_danger(&format!("{scope}{KILL}"), "Disconnect Agents", t).on_press(
+    small_danger(format!("{scope}{KILL}"), "Disconnect Agents", t).on_press(
         |s: &mut App, tx: &mut Tx| {
             s.ws.mcp_live.broker.kill();
             s.ws.close_mcp_denial(tx);
@@ -1484,7 +1484,7 @@ fn temporary_rows(ws: &Workspace, state: &State, scope: &str, t: &Theme) -> Vec<
                     .label(format!("Expires in {remaining}")),
             )
             .child(
-                small(&format!("{scope}{}", revoke_key(id)), "Revoke", t)
+                small(format!("{scope}{}", revoke_key(id)), "Revoke", t)
                     .label(format!("Revoke {}", line.text))
                     .on_press(move |s: &mut App| s.ws.mcp_live.broker.revoke_grant(id)),
             )

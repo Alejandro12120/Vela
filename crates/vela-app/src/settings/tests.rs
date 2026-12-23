@@ -164,15 +164,49 @@ fn arrows_move_between_the_visible_nav_items() {
 }
 
 #[test]
+fn the_search_opens_its_first_match_while_the_field_keeps_the_focus() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = open(dir.path());
+    focus(&mut rt, nav::SEARCH);
+    let section = |rt: &Runtime<App>| rt.state.ws.settings_page.section;
+    let mut opened = Vec::new();
+    for letter in "socket".chars() {
+        press(&mut rt, Key::Text(letter.into()));
+        let first = nav::visible_sections(&rt.state.ws.settings_page.search.text)[0];
+        assert_eq!(section(&rt), first);
+        assert_focused(&rt, nav::SEARCH);
+        opened.push(first);
+    }
+    assert_ne!(opened.first(), opened.last());
+    assert!(rt.find("settings/change-agent").is_some());
+    // Neither no match nor taking the text away again moves.
+    press(&mut rt, Key::Text("zzz".into()));
+    assert!(rt.find("settings/no-match").is_some());
+    assert_eq!(section(&rt), Section::Agent);
+    while !rt.state.ws.settings_page.search.text.is_empty() {
+        press(&mut rt, Key::Backspace);
+        assert_eq!(section(&rt), Section::Agent);
+    }
+    // The same word again is a new search.
+    rt.click(&nav::item_key(Section::Editor));
+    search(&mut rt, "font");
+    assert_eq!(section(&rt), Section::Terminal);
+    press(&mut rt, Key::Escape);
+    assert_eq!(section(&rt), Section::Terminal);
+    rt.click(&nav::item_key(Section::Editor));
+    search(&mut rt, "font");
+    assert_eq!(section(&rt), Section::Terminal);
+}
+
+#[test]
 fn enter_in_the_search_selects_the_first_match() {
     let dir = tempfile::tempdir().unwrap();
     let mut rt = open(dir.path());
     search(&mut rt, "font");
+    // Another page chosen since: Enter goes back to the match.
+    rt.update(|s, tx| s.ws.select_settings_section(Section::Editor, tx));
     press(&mut rt, Key::Enter);
     assert_eq!(rt.state.ws.settings_page.section, Section::Terminal);
-    search(&mut rt, "socket");
-    press(&mut rt, Key::Enter);
-    assert_eq!(rt.state.ws.settings_page.section, Section::Agent);
     // Down moves from the search to the first visible nav item.
     search(&mut rt, "update");
     press(&mut rt, Key::Down);

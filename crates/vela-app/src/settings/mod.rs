@@ -124,6 +124,8 @@ pub struct SettingsPage {
     switches: u64,
     generation: u64,
     pub search: TextEdit,
+    /// The search as last followed, to tell a longer one from a shorter one.
+    searched: String,
     /// The text field with the focus, which draws the accent border.
     pub focused: Option<String>,
     /// The page's scroll offset, overflow and viewport height.
@@ -153,6 +155,13 @@ pub struct SettingsPage {
     samplers: u64,
     /// Live sampling while Statistics is on screen; `None` costs nothing.
     pub statistics: Option<statistics::Statistics>,
+}
+
+impl SettingsPage {
+    fn clear_search(&mut self) {
+        self.search = TextEdit::default();
+        self.searched.clear();
+    }
 }
 
 fn bitwarden_tooltip(socket: Option<&Path>) -> String {
@@ -237,7 +246,7 @@ impl Workspace {
         page.editor_menu_pending = false;
         page.agent_input = None;
         page.focused = None;
-        page.search = TextEdit::default();
+        page.clear_search();
         self.sync_statistics();
     }
 
@@ -257,6 +266,18 @@ impl Workspace {
         self.sync_statistics();
     }
 
+    /// The search changed: opens its first match. Taking text away, up to an
+    /// empty search, leaves the page as it is, since that page still matches.
+    pub fn follow_settings_search(&mut self, tx: &mut Tx) {
+        let page = &mut self.settings_page;
+        let query = page.search.text.trim().to_lowercase();
+        let shorter = page.searched.contains(&query);
+        page.searched.clone_from(&query);
+        if !shorter && let Some(first) = nav::visible_sections(&query).first() {
+            self.select_settings_section(*first, tx);
+        }
+    }
+
     /// Closes the innermost layer. The dropdown and the colour picker are
     /// modals of their own and answer Escape before this. Escape clears the
     /// search before Settings closes; a click on the backdrop does not.
@@ -269,7 +290,7 @@ impl Workspace {
         }
         let page = &mut self.settings_page;
         if escape && page.focused.as_deref() == Some(nav::SEARCH) && !page.search.text.is_empty() {
-            page.search = TextEdit::default();
+            page.clear_search();
             return;
         }
         self.close_settings(tx);
@@ -697,6 +718,7 @@ impl Workspace {
         }
         if let Some(query) = dev::settings_search() {
             self.settings_page.search = TextEdit::new(query.as_str());
+            self.follow_settings_search(tx);
         }
         if dev::agent_edit() {
             self.settings_page.section = Section::Agent;

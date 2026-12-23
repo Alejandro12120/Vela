@@ -309,6 +309,14 @@ impl Row {
             } else {
                 remote_text(&source).into_owned()
             };
+            // The server's own words: "permission denied".
+            let mut chars = reason.chars();
+            let reason: String = chars
+                .next()
+                .into_iter()
+                .flat_map(char::to_uppercase)
+                .chain(chars)
+                .collect();
             self.problem(visible(&path).into_owned(), &reason, failed);
         }
     }
@@ -661,10 +669,15 @@ impl Workspace {
             return;
         }
         let changed: Vec<PathBuf> = changed.into_iter().collect();
+        self.refresh_folders(server, &changed);
+    }
+
+    /// Lists `folders` again in every pane that shows `server`, or this computer.
+    pub fn refresh_folders(&mut self, server: Option<&str>, folders: &[PathBuf]) {
         for (_, files) in self.all_files_mut() {
             for pane in files.panes_mut() {
                 if pane.server_id.as_deref() == server {
-                    pane.refresh_peer(&changed);
+                    pane.refresh_peer(folders);
                 }
             }
         }

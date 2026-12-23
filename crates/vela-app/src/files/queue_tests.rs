@@ -143,7 +143,9 @@ fn a_retry_repeats_only_what_failed() {
     }
     f.upload(&["done.txt", "locked.txt"]);
     assert_eq!(f.finished(), Status::CompletedWithErrors);
-    assert!(f.row().reason().unwrap().path.ends_with("locked.txt"));
+    let reason = f.row().reason().unwrap();
+    assert!(reason.path.ends_with("locked.txt"));
+    assert!(reason.reason.starts_with(char::is_uppercase));
     assert_eq!(crate::activity::attention(&f.rt.state.ws), (1, true));
     fs::write(f.remote("done.txt"), "edited since").unwrap();
 

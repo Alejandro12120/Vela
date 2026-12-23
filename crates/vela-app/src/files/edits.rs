@@ -691,6 +691,11 @@ impl Workspace {
                             remote(&target),
                             baseline.sha256
                         ));
+                        if let Some(folder) = target.remote_path.parent() {
+                            // Its size and date are new.
+                            let folders = [folder.to_owned()];
+                            ws.refresh_folders(Some(&target.server_id), &folders);
+                        }
                         row.baseline = baseline;
                         row.state = State::Synced;
                         None

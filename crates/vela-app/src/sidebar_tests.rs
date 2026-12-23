@@ -10,7 +10,7 @@ use crate::{
     App,
     sidebar::{self, SEARCH, row_key, select_key},
     tests::{focus, frames, press, rect, runtime, server, settle},
-    workspace::Connection,
+    workspace::{Connection, Event},
 };
 
 const ALT: Mods = Mods {
@@ -113,22 +113,28 @@ fn no_row_moves_while_the_pointer_is_over_the_list() {
     rt.update(|s, _| s.ws.connections.clear());
     frames(&mut rt, 60);
     assert_eq!(rows(&rt), ["b", "p", "q", "a", "c"]);
+    // Leaving the window counts too.
+    rt.pointer_leave();
+    frames(&mut rt, 60);
+    assert_eq!(rows(&rt), ["p", "q", "a", "b", "c"]);
+    rt.pointer_move(x, y);
+    frames(&mut rt, 2);
+    open(&mut rt, "b");
+    assert_eq!(rows(&rt), ["p", "q", "a", "b", "c"]);
     // Hiding the sidebar forgets it.
     rt.update(|s, _| s.ws.toggle_sidebar());
     frames(&mut rt, 60);
     rt.pointer_move(700., 300.);
     rt.update(|s, _| s.ws.toggle_sidebar());
     frames(&mut rt, 60);
-    assert_eq!(rows(&rt), ["p", "q", "a", "b", "c"]);
+    assert_eq!(rows(&rt), ["b", "p", "q", "a", "c"]);
 }
 
 #[test]
 fn the_search_finds_selects_with_the_arrows_and_opens_with_return() {
     let dir = tempfile::tempdir().unwrap();
     let mut rt = list(dir.path());
-    rt.update(|s, tx| s.ws.focus_server_search(tx));
-    frames(&mut rt, 2);
-    // Every host ends in ".example": all but Papa have an "a" in the name.
+    focus(&mut rt, SEARCH);
     press(&mut rt, Key::Text("br".into()), Mods::NONE);
     assert_eq!(rows(&rt), ["b"]);
     let selected = |rt: &Runtime<App>| rt.state.ws.selected.clone().unwrap();
@@ -204,4 +210,38 @@ fn open_servers_and_search_results_do_not_move() {
     focus(&mut rt, &select_key("b"));
     press(&mut rt, Key::Down, ALT);
     assert_eq!(saved(&mut rt, dir.path()), order);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_server_that_connects_leaves_the_focus_in_the_search() {
+    let Some(sftp) = crate::test_support::SftpServer::start() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = list(dir.path());
+    open(&mut rt, "p");
+    for searching in [true, false] {
+        let at = if searching {
+            SEARCH.to_owned()
+        } else {
+            select_key("p")
+        };
+        focus(&mut rt, &at);
+        open(&mut rt, "p");
+        let session = sftp.session.clone();
+        rt.update(move |s, tx| {
+            let event = Event::Connected {
+                id: "p".into(),
+                attempt: 1,
+                cancel: ConnectCancel::new(),
+                destination: "ana@p.example".into(),
+                socket: None,
+                result: Ok((session, "/".into())),
+            };
+            s.ws.apply(event, tx);
+        });
+        frames(&mut rt, 3);
+        assert_eq!(rt.focused_key().as_deref() == Some(&*at), searching);
+    }
 }

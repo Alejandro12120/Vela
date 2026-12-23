@@ -965,6 +965,7 @@ impl Workspace {
             if self.selected.as_deref() == Some(id.as_str())
                 && self.dialog.is_none()
                 && self.row_menu.is_none()
+                && !self.searching_servers()
             {
                 self.focus_session(tx);
             }

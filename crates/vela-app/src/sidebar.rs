@@ -48,8 +48,8 @@ const SLOT_HOLD: f32 = 4.;
 const PIN_W: f32 = 24.;
 /// The pin button's part of a card's text area, with a gap before it.
 const PIN_ROOM: f32 = PIN_W + 4.;
-/// The place of a badge at the end of a two-line card, as wide as "99 %".
-const BADGE_ROOM: f32 = 28.;
+/// The place of a badge at the end of a two-line card: "99 %" and a gap.
+const BADGE_ROOM: f32 = 32.;
 /// Pointer travel before a press on a row becomes a drag.
 const DRAG_THRESHOLD: f32 = 4.;
 pub const MENU_WIDTH: f32 = 200.;
@@ -183,10 +183,10 @@ impl Workspace {
         tx.scroll_into_view_in(LIST_KEY, row_key(id));
     }
 
-    /// Shows the sidebar if it is hidden and puts the focus in its search.
-    pub fn focus_server_search(&mut self, tx: &mut Tx) {
-        self.sidebar_visible = true;
-        tx.focus_when_shown(SEARCH, true);
+    /// The search has the focus: a server that connects meanwhile must not take
+    /// what the user types.
+    pub fn searching_servers(&self) -> bool {
+        self.server_list.focused
     }
 
     fn clear_server_search(&mut self) {
@@ -614,7 +614,10 @@ fn heading(ws: &Workspace, pin_zone: Option<bool>, t: &Theme) -> El {
     .edits(|s: &mut App| Some(&mut s.ws.server_list.search))
     .on_focus_change(|s: &mut App, focused, _: &mut Tx| s.ws.server_list.focused = focused)
     // The rows left are found where they are, not on their way there.
-    .on_input_change(|_: &mut App, tx: &mut Tx| tx.instant())
+    .on_input_change(|_: &mut App, tx: &mut Tx| {
+        tx.scroll_to_instant(LIST_KEY, 0., 0.);
+        tx.instant();
+    })
     .on_input_key(search_key);
     let mut search = el()
         .key("sidebar/search-field")
@@ -1012,8 +1015,8 @@ impl Badge {
             Self::Failed(1) => "1 transfer failed".into(),
             Self::Failed(count) => format!("{count} transfers failed"),
             Self::Running(done) => format!("Transferring · {} %", Self::percent(done)),
-            Self::Unuploaded(1) => "1 edited file isn’t uploaded".into(),
-            Self::Unuploaded(count) => format!("{count} edited files aren’t uploaded"),
+            Self::Unuploaded(1) => "1 edited file isn't uploaded".into(),
+            Self::Unuploaded(count) => format!("{count} edited files aren't uploaded"),
         }
     }
 

@@ -10,13 +10,29 @@ Drag the left edge of a metadata header to resize its column: dragging left wide
 
 Preferences belong to the left/right positions across server views. Changes save after a header click, handle double-click or pointer release. Sorting cached roots and subdirectories does not contact the server. Incoming listings use the current sort, including when a request completes after a header click. Sort comparisons use raw metadata and prepared name keys, with in-place unstable sorting and deterministic name ties.
 
+## Source, copy button and toolbar
+
+Each pane names its source beside its path, with its icon. Click the left one, or press Alt+L, to show this computer or another saved server there. The right pane is always the server selected in the sidebar: its menu lists the other servers with an open connection, and choosing one selects it. With no other open server it is only a label.
+
+While a pane has a selection, its footer offers **Copy to <name>** (`F5`), named after the other pane's source and with an arrow toward it. It runs the usual transfer queue and conflict dialog, and is not there while the other pane has no folder to copy into. The key applies to the active pane, so only its button shows it. The footer also counts the items, or the selection.
+
+A narrow pane leaves buttons out: Forward and Show Hidden Files under 420 pixels, and Refresh under 300. They stay in the context menu with their shortcuts, as New Folder does. The source keeps only its icon under 240 pixels.
+
+## Filter by typing
+
+Type over a file list to show only the names that contain the text, in any case. "Find:" shows the text under the list, the footer counts the matches and each match is highlighted. Backspace removes the last letter. Escape, the × button and opening another folder clear it. Escape clears the filter first and a cut after that. Letters that need an input method or a dead key work too. Space and Delete keep what they do in a list, so a space cannot start or join the text, and shortcuts with Ctrl, Cmd or Alt stay shortcuts.
+
+The filter covers what is already loaded and never asks the server for a listing. A match inside a folder that was opened before shows under its folders, which are dimmed when their own name does not match. Opening a folder by hand shows everything in it until the text changes. Hidden files count only while they are shown.
+
+Only what the filter shows can be selected. An item it hides leaves the selection, so Copy, Cut, Move, Delete and Permissions never reach something out of sight, and Select All, ranges and the selection box skip the dimmed folders. Clearing the filter keeps the selection made with it. With nothing selected, the first match is.
+
 ## Owner column
 
 Remote panes show an Owner column as `owner:group`; local panes do not have it. OpenSSH servers name the owner and group in the `ls -l` style "longname" of each directory listing entry, and Vela reads the names from it. When the longname gives numeric ids, has another layout, or its size disagrees with the entry's attributes, the column shows the numeric `uid:gid` from the SFTP attributes instead, with `?` for a missing half and "—" when both are missing. Single-item lookups (stat) carry ids only, so names come from listings.
 
 ## Selection
 
-Click a row to select it. Shift+click selects a range; Ctrl+click (Cmd+click on macOS) toggles an item. Shift+Up/Down extends the range and Ctrl/Cmd+A selects all entries.
+Click a row to select it. Shift+click selects a range; Ctrl+click (Cmd+click on macOS) toggles an item. Shift+Up/Down extends the range and Ctrl/Cmd+A selects all entries, or all matches while a filter is on.
 
 Drag in blank list space, including metadata and the space beside a name on unselected rows, to draw a selection box. Movement under 4 pixels remains a click. A click below the rows clears selection. The box selects intersecting rows, including rows reached by scrolling. Hold Shift to add to the selection at mouse-down, or Ctrl/Cmd to toggle against it. The list scrolls while the pointer stays near its top or bottom edge. Escape cancels the box and restores the original selection. Disclosure-arrow clicks only expand or collapse folders and never start a selection box. If the list misses a mouse release, the next pointer movement without the left button held ends the box.
 

@@ -1901,6 +1901,183 @@ async fn cancelled_relay_removes_the_partial_and_keeps_the_existing_target() {
     disconnect(&to).await;
 }
 
+/// Kills the connection's `ssh` processes once the job has moved some bytes,
+/// answering conflicts with Overwrite, and returns every event result until the
+/// job ends. A dead connection may end it without a summary.
+async fn lose_connection(session: &Session, job: &Job, size: u64) -> Option<Status> {
+    let mut status = None;
+    while let Ok(event) = timeout(CONNECT_WAIT, job.events.recv())
+        .await
+        .expect("job stalled")
+    {
+        match event {
+            Event::Conflict(request) => request.answer(Answer {
+                choice: Choice::Overwrite,
+                apply_to_all: false,
+            }),
+            Event::Progress { bytes } if bytes > 1024 && !session.is_closed() => {
+                assert!(bytes < size, "finished before the connection was lost");
+                for pid in session.process_ids() {
+                    let _ = Command::new("kill")
+                        .args(["-9", &pid.to_string()])
+                        .stderr(Stdio::null())
+                        .status();
+                }
+                within(async {
+                    session.closed().await;
+                    Ok(())
+                })
+                .await;
+            }
+            Event::Finished(summary) => status = Some(summary.status),
+            _ => {}
+        }
+    }
+    status
+}
+
+#[tokio::test]
+async fn a_retry_replaces_only_the_partial_its_own_transfer_left() {
+    let fixture = Fixture::start();
+    let client = client();
+    let size = 200 * 1024 * 1024;
+    let (first, second) = (fixture.path("a-large"), fixture.path("b-foreign"));
+    let dest = fixture.path("dest");
+    File::create(&first).unwrap().set_len(size).unwrap();
+    fs::write(&second, b"mine").unwrap();
+    fs::create_dir(&dest).unwrap();
+    // Someone else's upload of the same name is in progress.
+    fs::write(dest.join(".b-foreign.vela-part"), b"theirs").unwrap();
+
+    let session = trust_first(&client, fixture.spec("b.pub")).await;
+    let spec = Spec {
+        direction: Direction::Upload,
+        sources: vec![first.clone(), second],
+        destination: dest.clone(),
+    };
+    let job = within(session.enqueue_transfer(spec.clone())).await;
+    let status = lose_connection(&session, &job, size).await;
+    assert_ne!(status, Some(Status::Completed));
+    let part = dest.join(".a-large.vela-part");
+    assert!(part.exists(), "the lost connection left its partial file");
+    assert!(!dest.join("a-large").exists());
+
+    let session = connect(&client, fixture.spec("b.pub"), unexpected)
+        .await
+        .unwrap();
+    let job = within(session.retry_transfer(spec, None, job.leftovers)).await;
+    let (summary, items) = collect(&job, &[]).await;
+    assert_eq!(
+        (summary.status, summary.copied, summary.errors),
+        (Status::CompletedWithErrors, 1, 1),
+        "{items:?}"
+    );
+    assert_eq!(sha256(&dest.join("a-large")), sha256(&first));
+    assert!(!part.exists());
+    assert_eq!(
+        fs::read(dest.join(".b-foreign.vela-part")).unwrap(),
+        b"theirs"
+    );
+    assert!(!dest.join("b-foreign").exists());
+    disconnect(&session).await;
+}
+
+#[tokio::test]
+async fn a_retry_asks_about_a_file_it_left_truncated_despite_skip_all() {
+    let fixture = Fixture::start();
+    let client = client();
+    let size = 200 * 1024 * 1024;
+    let (kept, large) = (fixture.path("a-kept"), fixture.path("b-large"));
+    let dest = fixture.path("dest");
+    fs::write(&kept, b"new").unwrap();
+    File::create(&large).unwrap().set_len(size).unwrap();
+    fs::create_dir(&dest).unwrap();
+    fs::write(dest.join("b-large"), b"original").unwrap();
+
+    let session = trust_first(&client, fixture.spec("b.pub")).await;
+    let mut spec = Spec {
+        direction: Direction::Upload,
+        sources: vec![large.clone()],
+        destination: dest.clone(),
+    };
+    let job = within(session.enqueue_transfer(spec.clone())).await;
+    lose_connection(&session, &job, size).await;
+    assert!(fs::metadata(dest.join("b-large")).unwrap().len() < size);
+
+    let session = connect(&client, fixture.spec("b.pub"), unexpected)
+        .await
+        .unwrap();
+    fs::write(dest.join("a-kept"), b"edited meanwhile").unwrap();
+    spec.sources.insert(0, kept);
+    let job = within(session.retry_transfer(spec, None, job.leftovers)).await;
+    let mut asked = Vec::new();
+    let summary = loop {
+        match event(&job).await {
+            Event::Conflict(request) => {
+                asked.push(request.incomplete);
+                let choice = if request.incomplete {
+                    Choice::Overwrite
+                } else {
+                    Choice::Skip
+                };
+                request.answer(Answer {
+                    choice,
+                    apply_to_all: true,
+                });
+            }
+            Event::Finished(summary) => break summary,
+            _ => {}
+        }
+    };
+    assert_eq!(asked, [false, true]);
+    assert_eq!(
+        (summary.status, summary.copied, summary.skipped),
+        (Status::Completed, 1, 1)
+    );
+    assert_eq!(fs::read(dest.join("a-kept")).unwrap(), b"edited meanwhile");
+    assert_eq!(sha256(&dest.join("b-large")), sha256(&large));
+    disconnect(&session).await;
+}
+
+#[tokio::test]
+async fn a_relay_that_loses_its_source_fails_and_can_be_retried() {
+    let fixture = Fixture::start();
+    let client = client();
+    let (from, to) = relay_sessions(&fixture, &client).await;
+    let size = 200 * 1024 * 1024;
+    let source = fixture.path("large");
+    let dest = fixture.path("dest");
+    File::create(&source).unwrap().set_len(size).unwrap();
+    let job = within(to.enqueue_relay(from.clone(), vec![source.clone()], dest.clone())).await;
+    assert_eq!(
+        lose_connection(&from, &job, size).await,
+        Some(Status::Error)
+    );
+    assert!(!dest.join("large").exists());
+
+    let mut spec = fixture.spec("b.pub");
+    spec.server_id = Some("from".into());
+    let from = connect(&client, spec, unexpected).await.unwrap();
+    let spec = Spec {
+        direction: Direction::Relay,
+        sources: vec![source.clone()],
+        destination: dest.clone(),
+    };
+    assert!(
+        to.retry_transfer(spec.clone(), None, job.leftovers.clone())
+            .await
+            .is_err(),
+        "a relay without its source"
+    );
+    let job = within(to.retry_transfer(spec, Some(from.clone()), job.leftovers)).await;
+    let (summary, items) = collect(&job, &[]).await;
+    assert_eq!(summary.status, Status::Completed, "{items:?}");
+    assert_eq!(sha256(&dest.join("large")), sha256(&source));
+    assert_eq!(fs::read_dir(dest).unwrap().count(), 1);
+    disconnect(&from).await;
+    disconnect(&to).await;
+}
+
 #[tokio::test]
 async fn queue_continues_after_a_source_cannot_be_read() {
     let fixture = Fixture::start();

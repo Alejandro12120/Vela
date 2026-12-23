@@ -44,6 +44,8 @@ pub struct Theme {
     pub glassy: bool,
     /// Reduce Motion is on: what comes and goes does so at once.
     pub still: bool,
+    /// The height of the title bar the view draws above the overlays, or 0.
+    pub titlebar: f32,
     chrome_opacity: f32,
     content_opacity: f32,
 }
@@ -80,6 +82,7 @@ impl Theme {
             terminal: colors.terminal_colors(),
             glassy: false,
             still: false,
+            titlebar: 0.,
             chrome_opacity: 1.,
             content_opacity: 1.,
         }
@@ -87,6 +90,11 @@ impl Theme {
 
     pub fn with_still(mut self, still: bool) -> Self {
         self.still = still;
+        self
+    }
+
+    pub fn with_titlebar(mut self, height: f32) -> Self {
+        self.titlebar = height;
         self
     }
 

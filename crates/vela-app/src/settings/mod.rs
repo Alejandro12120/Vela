@@ -784,14 +784,13 @@ pub fn view(ws: &Workspace, t: &Theme) -> Vec<El> {
     }
     let window = ws.environment.get();
     let layout = Layout::new(window.width, window.height);
-    let backdrop = motion::dim(
-        el().key("settings/backdrop")
-            .absolute(0., 0.)
-            .w_full()
-            .h_full()
-            .fill(t.overlay),
-        t.still,
-    );
+    let backdrop = el()
+        .key("settings/backdrop")
+        .absolute(0., 0.)
+        .w_full()
+        .h_full()
+        .fill(t.overlay);
+    let backdrop = motion::dim(modal::over_titlebar(backdrop, t), t.still);
     let panel = row()
         .key(PANEL)
         .role("dialog")

@@ -850,6 +850,9 @@ texts, order, focus rules and guard are the same.
   clear background, as GPUI did: with a clear one macOS draws the window's
   shadow inside the glass. On Windows 11 the window has Acrylic,
   which Windows draws flat while the window is not in front.
+- **Dimming.** On macOS, Settings and dialogs dim the title bar with the rest of
+  the window. It still drags the window, and AppKit keeps the traffic lights
+  bright.
 - **Status dots** are 8 px, so they are round at 125 % and 150 %.
 - **Motion.** Menus and popovers take 0.12 s both ways (`motion::pop`), dialogs
   0.18 s in and 0.12 s out. A menu opened at the pointer comes from below, so

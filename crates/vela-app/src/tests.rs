@@ -1042,6 +1042,8 @@ fn the_title_bar_moves_the_workspace_and_its_overlays_down() {
     frames(&mut rt, 60);
     let backdrop = rect(&rt, "settings/backdrop");
     assert_eq!(backdrop, [0., 32., 1100., 668.]);
+    // What dims the window goes on over the title bar.
+    assert_eq!(rect(&rt, "over-titlebar"), rect(&rt, "titlebar"));
     let panel = rect(&rt, crate::settings::PANEL);
     assert!(panel[1] >= 32. && panel[1] + panel[3] <= 700.);
     crate::dev::TEST_TITLEBAR.set(None);

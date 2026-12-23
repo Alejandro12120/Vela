@@ -124,6 +124,7 @@ impl App {
             .appearance
             .current(cx.system_dark(), cx.system_reduced_transparency())
             .with_still(cx.is_reduced_motion())
+            .with_titlebar(titlebar_height(cx))
     }
 }
 
@@ -293,7 +294,8 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     layers.extend(mcp::menu(ws, &t));
     layers.extend(mcp::tip(ws, &t));
     root = if titlebar_height > 0. {
-        // Overlays cover the workspace and leave the title bar alone.
+        // Overlays cover the workspace. Only what dims the window reaches the
+        // title bar (`modal::over_titlebar`), which still drags the window.
         root.child(
             el().key("overlays")
                 .absolute(0., titlebar_height)

@@ -98,6 +98,20 @@ pub fn panel<S: 'static>(
         .child(footer.key(format!("{key}/footer")))
 }
 
+/// Carries the fill that dims the window, `parent`, up over the title bar.
+/// Overlays start below it, so that nothing else is under the traffic lights.
+pub fn over_titlebar(parent: El, t: &Theme) -> El {
+    parent.children((t.titlebar > 0.).then(|| {
+        el().key("over-titlebar")
+            .absolute(0., -t.titlebar)
+            .w_full()
+            .h(t.titlebar)
+            .fill(t.overlay)
+            .inert()
+            .a11y_hidden()
+    }))
+}
+
 /// The faded overlay over the window, with `panel` centred on it. Dialogs that
 /// share the part of `key` before its slash share the overlay, so it stays while
 /// one follows another.
@@ -110,8 +124,8 @@ pub fn backdrop(key: &str, panel: El, t: &Theme) -> El {
         .h_full()
         .padding(16.)
         .center()
-        .fill(t.overlay)
-        .child(motion::lift(panel, 6., motion::BASE));
+        .fill(t.overlay);
+    let overlay = over_titlebar(overlay, t).child(motion::lift(panel, 6., motion::BASE));
     motion::dim(overlay, t.still)
 }
 

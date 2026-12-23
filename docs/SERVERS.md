@@ -31,7 +31,7 @@ Return or Space on a focused row does the same as a double click: it selects the
 
 ## Server header
 
-A connected server has one row above its files and terminal, in this order: the sidebar button, the server's icon and name, `user@host`, the key exchange, its [MCP access](MCP.md), **Agents** when there is something to show, **Files | Both | Terminal** and **⋯**. Click the name to open [Go to](#go-to).
+The selected server has one row above its files and terminal, in this order: the sidebar button, the server's icon and name, `user@host`, the key exchange, its [MCP access](MCP.md), **Agents** when there is something to show, **Files | Both | Terminal** and **⋯**. The key exchange and the view switch are there only while it is connected. Click the name to open [Go to](#go-to).
 
 In a narrow window the row stays one row and gives things up in this order, so that the name stays readable:
 

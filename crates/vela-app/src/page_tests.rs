@@ -4,7 +4,7 @@
 
 use std::time::Instant;
 
-use rune::{ElementInfo, Runtime};
+use rune::{ElementInfo, Key, Mods, Runtime};
 use vela_core::{ConnectCancel, Error, askpass};
 
 use crate::{
@@ -15,7 +15,7 @@ use crate::{
     sidebar::select_key,
     test_support::{SftpServer, connected},
     tests::{frames, press, runtime_sized, server},
-    workspace::{Connection, Event},
+    workspace::{Connection, Dialog, Event},
 };
 
 /// What the selected server may show, and no server at all.
@@ -358,6 +358,19 @@ fn a_dialog_replaces_the_one_before_it_at_once() {
         prompt(&mut p.rt, askpass::Kind::Password);
         assert!(p.rt.find(dialogs::PROMPT_INPUT).is_none(), "{first}");
         if first == "host key" {
+            // Return was meant for something else when it comes this early. The
+            // time is set, so a slow machine can't end the guard.
+            let asked = |p: &mut Pages, since: Instant| {
+                p.rt.update(move |s, _| match &mut s.ws.dialog {
+                    Some(Dialog::Prompt(prompt)) if prompt.input.is_none() => prompt.since = since,
+                    _ => panic!("trusted at once"),
+                });
+            };
+            let guard = crate::mcp::live::APPROVAL_GUARD;
+            asked(&mut p, Instant::now() + 1000 * guard);
+            press(&mut p.rt, Key::Enter, Mods::NONE);
+            p.rt.click(dialogs::CONFIRM);
+            asked(&mut p, Instant::now() - guard);
             p.rt.click(dialogs::CONFIRM);
         } else {
             p.rt.click(dialogs::CANCEL);

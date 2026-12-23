@@ -79,6 +79,16 @@ pub struct Prompt {
     /// `None` for a host key confirmation, which has no answer to type.
     pub input: Option<TextEdit>,
     pub rejected: bool,
+    pub since: Instant,
+}
+
+impl Prompt {
+    /// An unknown server key can't be trusted yet: Return may still be meant for
+    /// what had the keys when the question came up.
+    fn guarded(&self) -> bool {
+        matches!(self.request.kind, askpass::Kind::HostKeyConfirm { .. })
+            && self.since.elapsed() < crate::mcp::live::APPROVAL_GUARD
+    }
 }
 
 pub enum Dialog {
@@ -999,6 +1009,7 @@ impl Workspace {
                 && self.row_menu.is_none()
                 && self.palette.is_none()
                 && !self.searching_servers()
+                && !self.mcp_live.denial_open()
                 // The left pane came along, with what the user was doing there.
                 && !self.in_left_pane()
             {
@@ -1264,6 +1275,7 @@ impl Workspace {
                         request,
                         input,
                         rejected,
+                        since: Instant::now(),
                     })),
                     tx,
                 );
@@ -1290,6 +1302,7 @@ impl Workspace {
             return;
         }
         match self.dialog.as_mut() {
+            Some(Dialog::Prompt(prompt)) if prompt.guarded() => {}
             Some(Dialog::Prompt(_)) => {
                 if let Some(Dialog::Prompt(prompt)) = self.dialog.take() {
                     let prompt = *prompt;

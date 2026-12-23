@@ -201,7 +201,6 @@ impl Live {
         GUARD
     }
 
-    #[cfg(test)]
     pub fn denial_open(&self) -> bool {
         self.denial.is_some()
     }

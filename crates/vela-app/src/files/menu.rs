@@ -421,6 +421,7 @@ mod tests {
         Row {
             depth: 1,
             expanded: false,
+            context: false,
             state,
         }
     }

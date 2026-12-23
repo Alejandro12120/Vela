@@ -3,6 +3,7 @@
 
 pub mod drop_target;
 pub mod edits;
+pub mod filter;
 pub mod finder;
 pub mod layout;
 pub mod marquee;

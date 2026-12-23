@@ -792,6 +792,21 @@ impl Pane {
         self.report_rows();
     }
 
+    /// Selects a listed item, opening the folders it is in, and focuses the
+    /// list. False when it is not in [`Tree::loaded_entries`].
+    pub fn reveal(&mut self, path: &Path, tx: &mut Tx) -> bool {
+        if !self.tree.reveal(path) {
+            return false;
+        }
+        self.marquee = None;
+        self.check_copy_selection();
+        self.remember();
+        self.load_expanded();
+        self.scroll_to_cursor(tx);
+        tx.focus(self.list_key(), false);
+        true
+    }
+
     pub fn step(&mut self, down: bool, mode: Selection, tx: &mut Tx) {
         self.tree.step(down, mode);
         self.check_copy_selection();

@@ -23,7 +23,7 @@ use super::{
 };
 use crate::{
     App, dev, dialogs,
-    tests::{focus, frames, press as press_with, runtime, server, settle},
+    tests::{focus, frames, press as press_with, rect, runtime, server, settle},
     theme::{Appearance, Variant},
     workspace::{Dialog, Event, UpdateState, fake_release},
 };

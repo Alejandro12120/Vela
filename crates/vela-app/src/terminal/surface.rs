@@ -40,7 +40,10 @@ use vela_terminal::{
 
 use super::input;
 use crate::{
-    components::button::{Variant, button},
+    components::{
+        button::{Variant, button},
+        motion,
+    },
     theme::{Theme, type_},
 };
 
@@ -110,6 +113,10 @@ struct Refit {
     width: f32,
     height: f32,
     scale: f32,
+    /// The height the cursor's row is kept in meanwhile.
+    room: f32,
+    /// When to take it, unless the size changes again.
+    due: Instant,
     alarm: Instant,
 }
 
@@ -161,6 +168,11 @@ pub struct TermPane {
     /// When the pane last changed its size.
     resized: Option<Instant>,
     refit: Option<Refit>,
+    /// The size [`TermPane::move_to`] announced, which layout then reports.
+    announced: Option<GridSize>,
+    /// How many rows the text went down in the grid as it was resized. The grid
+    /// is drawn that much higher, so each line stays where it was on screen.
+    moved: i32,
     rows: Vec<Rc<GridRow>>,
     hashes: Vec<u64>,
     cursor: Option<Cursor>,
@@ -214,6 +226,8 @@ impl TermPane {
             size: None,
             resized: None,
             refit: None,
+            announced: None,
+            moved: 0,
             rows: Vec::new(),
             hashes: Vec::new(),
             cursor: None,
@@ -647,6 +661,10 @@ impl TermPane {
     /// would make the program in it draw everything again.
     pub fn layout(&mut self, width: f32, height: f32, scale: f32) {
         let now = Instant::now();
+        let announced = self.announced.take();
+        if scale == self.scale && announced == Some(self.grid_for(width, height)) {
+            return;
+        }
         let moving = self
             .resized
             .replace(now)
@@ -657,26 +675,72 @@ impl TermPane {
             self.fit(width, height, scale);
             return;
         }
+        let due = now + SETTLE;
         let alarm = match &self.refit {
             Some(refit) => refit.alarm,
-            None => self.alarm(now),
+            None => self.alarm(now, due),
         };
         self.refit = Some(Refit {
             width,
             height,
             scale,
+            room: height,
+            due,
             alarm,
         });
     }
 
-    /// Asks for a poll once the size has had time to settle.
-    fn alarm(&self, now: Instant) -> Instant {
+    /// The view changed and the pane moves to this size over
+    /// [`motion::MOVE`], or at once when `still`. The grid takes it once: a
+    /// larger one now, to fill the pane as it opens, and a smaller one at the
+    /// end, since the pane still shows the rows that go.
+    pub fn move_to(&mut self, width: f32, height: f32, still: bool) {
+        let Some(size) = self.size.filter(|_| self.terminal.is_some()) else {
+            return;
+        };
+        let target = self.grid_for(width, height);
+        self.refit = None;
+        self.announced = Some(target);
+        if target.rows >= size.rows || !self.selected || still {
+            self.fit_in_place(width, height, self.scale);
+            return;
+        }
+        let now = Instant::now();
+        let due = now + motion::MOVE;
+        self.refit = Some(Refit {
+            width,
+            height,
+            scale: self.scale,
+            // Whole rows, as the grid will have.
+            room: f32::from(target.rows) * self.cell.1 + PADDING * 2.,
+            due,
+            alarm: self.alarm(now, due),
+        });
+    }
+
+    /// [`fit`](Self::fit), with each line staying where it is on screen: the
+    /// grid moves lines to and from its history as it changes its height.
+    fn fit_in_place(&mut self, width: f32, height: f32, scale: f32) {
+        let before = self.cursor_line();
+        self.fit(width, height, scale);
+        self.moved += self.cursor_line() - before;
+    }
+
+    fn cursor_line(&self) -> i32 {
+        self.terminal.as_ref().map_or(0, |terminal| {
+            let grid = terminal.grid.lock();
+            grid.grid().cursor.point.line.0 + grid.grid().display_offset() as i32
+        })
+    }
+
+    /// Asks for a poll at `due`.
+    fn alarm(&self, now: Instant, due: Instant) -> Instant {
         let wake = self.wake.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(SETTLE);
+            std::thread::sleep(due - now);
             wake();
         });
-        now + SETTLE
+        due
     }
 
     /// Fits the grid to a size that stopped changing. True when it did.
@@ -685,27 +749,37 @@ impl TermPane {
             return false;
         };
         let now = Instant::now();
-        if self.resized.is_some_and(|last| now - last < SETTLE) {
+        if now < refit.due {
             let alarm = if now >= refit.alarm {
-                self.alarm(now)
+                self.alarm(now, refit.due)
             } else {
                 refit.alarm
             };
             self.refit = Some(Refit { alarm, ..refit });
             return false;
         }
-        self.fit(refit.width, refit.height, refit.scale);
+        self.fit_in_place(refit.width, refit.height, refit.scale);
         true
     }
 
     /// How far up the rows go to keep the cursor in view while the pane is
     /// lower than its grid.
     fn lift(&self) -> f32 {
-        let (Some(refit), Some(cursor)) = (&self.refit, self.cursor) else {
+        let (Some(refit), Some([_, y, _, h])) = (&self.refit, self.cursor_rect) else {
             return 0.;
         };
-        let bottom = f32::from(cursor.row + 1) * self.cell.1;
-        (bottom - (refit.height - PADDING * 2.)).max(0.)
+        (y + h - (refit.room - PADDING * 2.)).max(0.)
+    }
+
+    /// The grid that fits a pane of this size.
+    fn grid_for(&self, width: f32, height: f32) -> GridSize {
+        let (cw, ch) = self.cell;
+        GridSize {
+            cols: ((width - PADDING * 2.) / cw).floor().clamp(2., 1000.) as u16,
+            rows: ((height - PADDING * 2.) / ch).floor().clamp(1., 1000.) as u16,
+            cell_width: (cw * self.scale).round() as u16,
+            cell_height: (ch * self.scale).round() as u16,
+        }
     }
 
     /// Refits the grid, starts the shell on the first layout and resizes the
@@ -716,13 +790,7 @@ impl TermPane {
             self.measure();
             self.hashes.clear();
         }
-        let (cw, ch) = self.cell;
-        let size = GridSize {
-            cols: ((width - PADDING * 2.) / cw).floor().clamp(2., 1000.) as u16,
-            rows: ((height - PADDING * 2.) / ch).floor().clamp(1., 1000.) as u16,
-            cell_width: (cw * scale).round() as u16,
-            cell_height: (ch * scale).round() as u16,
-        };
+        let size = self.grid_for(width, height);
         if crate::dev::logging() && self.last_logged_size != Some(size) {
             self.last_logged_size = Some(size);
             crate::dev::log(format!("Terminal grid: {}×{}", size.cols, size.rows));
@@ -1029,9 +1097,13 @@ impl TermPane {
     pub fn view(&self, server: &str, t: &Theme) -> El {
         let (cw, ch) = self.cell;
         let cols = self.size.map_or(80, |size| size.cols);
+        // The sheet moves with the pane. The grid takes its place on it at
+        // once, in the frame its rows change.
+        let moved = self.moved as f32 * ch;
         let mut surface = el()
             .key(format!("{}/grid", self.key()))
-            .absolute(PADDING, PADDING - self.lift())
+            .absolute(0., -moved)
+            .frame_motion(rune::Anim::INSTANT)
             .child(grid(cols, cw, ch, self.rows.clone()));
         if let Some(cursor) = self.cursor {
             let (x, y, w) = (
@@ -1079,6 +1151,10 @@ impl TermPane {
             }
             surface = surface.child(caret);
         }
+        let sheet = el()
+            .key(format!("{}/sheet", self.key()))
+            .absolute(PADDING, PADDING + moved - self.lift())
+            .child(surface);
         let surface_bg = Color::srgb(self.background);
         let mut body = el()
             .key(self.key())
@@ -1097,7 +1173,7 @@ impl TermPane {
                 surface_bg
             })
             .cursor(rune::Cursor::Text)
-            .child(surface);
+            .child(sheet);
         body = handlers(body, server.to_owned(), self.id);
         let ended = self.terminal.as_ref().is_some_and(Terminal::ended) || self.error.is_some();
         let mut column = rune::col()

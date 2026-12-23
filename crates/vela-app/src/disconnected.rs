@@ -55,7 +55,7 @@ pub fn view(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El 
         .grow(1.)
         .shrink()
         .min_h(0.)
-        .child(details::body(view, true, t))
+        .child(details::body(Some(view), true, t))
         .children(crate::files::transfers::banner(&files.transfers, DESK, t));
     page.child(motion::fade_in(content, motion::FAST, true))
 }

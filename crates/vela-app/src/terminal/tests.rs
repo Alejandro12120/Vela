@@ -574,58 +574,97 @@ fn reduce_motion_switches_the_view_and_the_header_at_once() {
     }
 }
 
-/// The view and the texts in it.
-fn contents(rt: &Runtime<App>, view: &str) -> Vec<rune::ElementInfo> {
-    let elements = rt.elements();
-    let path = &elements
-        .iter()
-        .find(|e| e.key.as_deref() == Some(view) && !e.exiting)
-        .unwrap()
-        .path;
-    elements
-        .iter()
-        .filter(|e| e.path == *path || (e.path.starts_with(path) && e.text.is_some()))
-        .cloned()
-        .collect()
-}
-
-/// Frosted glass has no fill to hide one view behind the other, so only the
-/// new one may be drawn, from the first frame and with no input afterwards.
+/// The strip is one moving edge: the files end where it begins and the
+/// terminal begins where it ends, in every frame, so neither shows through the
+/// other on glass nor leaves a gap. The text goes with it, or stays if it
+/// already reaches the bottom, and the program hears of one new size at most:
+/// of none when the change is taken back halfway.
 #[test]
-fn a_switch_never_draws_both_views() {
+fn a_switch_moves_one_edge_between_the_files_and_the_terminal() {
+    use alacritty_terminal::vte::ansi::Processor;
     for glass in [false, true] {
         let Some((mut f, _)) = fixture() else {
             return;
         };
         let rt = &mut f.rt;
         rt.state.ws.appearance.settings.glass.enabled = glass;
-        // The terminal may still be fading in.
+        let shell = rt.state.ws.terminal("a", 1).unwrap();
+        let lines: String = (1..200).map(|line| format!("line {line}\r\n")).collect();
+        let engine = shell.terminal.as_ref().unwrap();
+        <Processor>::new().advance(&mut *engine.grid.lock(), lines.as_bytes());
+        engine.listener.send_event(TermEvent::Wakeup);
         frames(rt, 60);
-        for (key, shown) in [('1', "session-files"), ('2', "session-terminal")] {
+        let rows = |app: &App| app.ws.terminal("a", 1).unwrap().grid_size().unwrap().rows;
+        let whole = rows(&rt.state);
+        // Where the last line of the output is.
+        let text = |rt: &Runtime<App>, elements: &[rune::ElementInfo]| {
+            let pane = rt.state.ws.terminal("a", 1).unwrap();
+            let screen = pane.screen_text();
+            let row = screen.lines().position(|line| line == "line 199");
+            let row = row.expect("the last line is on screen") as f32;
+            let mut newest = elements.iter().rev();
+            newest
+                .find(|e| e.key.as_deref() == Some("terminal/1/grid"))
+                .map(|e| e.rect[1] + row * pane.cell().1)
+        };
+        // A change of view, whether the text stays, and the frames until the
+        // next one.
+        let changes = [
+            ('3', true, 4),
+            ('2', true, 20),
+            ('3', true, 20),
+            ('2', true, 20),
+            ('1', false, 20),
+            ('2', false, 20),
+            ('1', false, 4),
+            ('3', false, 20),
+        ];
+        for (key, stays, count) in if glass { &changes[2..6] } else { &changes } {
+            let (key, stays, count) = (*key, *stays, *count);
+            let before = rows(&rt.state);
+            let mut sizes = vec![before];
+            let mut last = text(rt, &rt.elements());
             rt.key(KeyEvent {
                 key: Key::Command(key),
                 mods: ctrl(),
             });
             rt.frame(0.);
-            for frame in 0..60 {
-                let drawn = drawn_views(rt);
-                assert!(
-                    drawn.is_empty() || drawn == [shown],
-                    "glass {glass}, frame {frame}: {drawn:?}"
-                );
-                // Glass has nothing behind the view to fade in over. On a panel
-                // the view and what it holds share one short fade.
-                if glass || frame > 11 {
-                    for part in contents(rt, shown) {
-                        assert!(
-                            part.opacity > 0.99,
-                            "glass {glass}, frame {frame}: {part:?}"
-                        );
+            for frame in 0..count {
+                let at = format!("glass {glass}, Ctrl+{key}, frame {frame}");
+                let [_, top, _, height] = rect(rt, "dock-strip");
+                let elements = rt.elements();
+                for part in &elements {
+                    let [_, y, _, h] = part.visible;
+                    match part.key.as_deref() {
+                        _ if h < 1. => {}
+                        Some("session-files") => {
+                            assert!((y + h - top).abs() < 1., "{at}: files to {}", y + h);
+                            assert!(part.opacity == 1. || h < 20., "{at}: {part:?}");
+                        }
+                        Some("session-terminal") => {
+                            assert!((y - top - height).abs() < 1., "{at}: terminal at {y}");
+                        }
+                        _ => {}
                     }
                 }
-                rt.frame(1. / 60.);
+                let now = text(rt, &elements);
+                if stays {
+                    let step = now.unwrap() - last.unwrap();
+                    assert!(step.abs() < 1., "{at}: the text jumps {step}");
+                }
+                last = now;
+                sizes.push(rows(&rt.state));
+                rt.frame(1. / 40.);
             }
-            assert_eq!(drawn_views(rt), [shown]);
+            // The smaller size follows once the terminal is in place.
+            match key {
+                '3' if count > 4 => settle(rt, |app| rows(app) < whole),
+                '2' => assert_eq!(rows(&rt.state), whole),
+                _ => assert_eq!(rows(&rt.state), before),
+            }
+            sizes.push(rows(&rt.state));
+            sizes.dedup();
+            assert!(sizes.len() <= 2, "glass {glass}, Ctrl+{key}: {sizes:?}");
         }
     }
 }

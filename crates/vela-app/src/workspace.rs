@@ -827,9 +827,7 @@ impl Workspace {
     pub fn select(&mut self, id: &str) {
         if self.selected.as_deref() != Some(id) {
             self.show_stderr = false;
-            if let Some(Connection::Connected { terminals, .. }) = self.connections.get_mut(id) {
-                terminals.switched = false;
-            }
+            self.dock.moves = false;
         }
         let folder = self
             .page_files()

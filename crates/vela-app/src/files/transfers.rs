@@ -76,6 +76,8 @@ pub struct Transfers {
     conflicts: Vec<PendingConflict>,
     pub deletion: Option<Deletion>,
     pub error: Option<String>,
+    /// The height of its notice, as laid out.
+    error_height: f32,
     finder_notice: Option<(Instant, String)>,
     pub permissions: Option<super::permissions::PermissionsDialog>,
     inbox: Inbox<Job>,
@@ -89,10 +91,16 @@ impl Transfers {
             conflicts: Vec::new(),
             deletion: None,
             error: None,
+            error_height: 0.,
             finder_notice: None,
             permissions: None,
             inbox,
         }
+    }
+
+    /// The room the notice of an error takes under the files.
+    pub fn banner_height(&self) -> f32 {
+        self.error.as_ref().map_or(0., |_| self.error_height)
     }
 
     /// Names the server whose Files view this is and the queue it hands its
@@ -311,12 +319,18 @@ fn problem(path: &str, error: &str) -> String {
 pub fn banner(files: &Transfers, server: &str, t: &Theme) -> Option<El> {
     let error = files.error.as_ref()?;
     let dismiss = server.to_owned();
+    let measured = server.to_owned();
     // The 30 px dismiss button sets the height of a one-line notice. The
     // icon is centred in that height and the text sits half a line below its
     // top, so a wrapped message keeps both on its first line.
     Some(
         row()
             .key("transfer-error")
+            .on_layout(move |s: &mut App, rect: [f32; 4]| {
+                if let Some(files) = s.ws.files_mut(&measured) {
+                    files.transfers.error_height = rect[3];
+                }
+            })
             .w_full()
             .border_sides([1., 0., 0., 0.], t.border)
             .fill(t.content(t.raised))

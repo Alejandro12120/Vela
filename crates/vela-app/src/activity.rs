@@ -72,6 +72,7 @@ pub fn panel(ws: &Workspace, t: &Theme) -> El {
         .scroll(ScrollSpec::default())
         .on_escape(|s: &mut App, tx: &mut Tx| {
             s.ws.dock.activity = false;
+            s.ws.move_dock(tx);
             tx.focus(dock::TOGGLE, false);
         });
     let edits = edits::rows(ws, t);

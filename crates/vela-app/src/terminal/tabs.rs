@@ -35,9 +35,6 @@ pub struct Terminals {
     pub tabs: Vec<TermPane>,
     pub active: Option<u64>,
     pub next_number: usize,
-    /// The view was switched since the server was selected, so the one shown
-    /// fades in. Selecting another server shows its view at once.
-    pub switched: bool,
     /// The file list that had the focus before the terminal took it.
     list: Option<String>,
 }
@@ -271,14 +268,12 @@ impl Workspace {
     fn show_terminal(&mut self, server: &str, tx: &mut Tx) {
         self.remember_list();
         self.dock.activity = false;
-        if let Some(Connection::Connected {
-            view, terminals, ..
-        }) = self.connections.get_mut(server)
+        if let Some(Connection::Connected { view, .. }) = self.connections.get_mut(server)
             && *view == SessionView::Files
         {
             *view = SessionView::Both;
-            terminals.switched = true;
         }
+        self.move_dock(tx);
         self.focus_terminal(tx);
     }
 
@@ -313,6 +308,7 @@ impl Workspace {
         } else {
             self.remember_list();
             self.dock.activity = false;
+            self.move_dock(tx);
             self.focus_terminal(tx);
         }
         true
@@ -393,7 +389,9 @@ impl Workspace {
         }
         if terminals.tabs.is_empty() {
             *view = SessionView::Files;
-            terminals.switched = false;
+            if selected {
+                self.move_dock(tx);
+            }
         }
         if focus_terminal && selected && !blocked {
             self.focus_session(tx);
@@ -440,17 +438,12 @@ impl Workspace {
             return;
         };
         self.remember_list();
-        let Some(Connection::Connected {
-            view, terminals, ..
-        }) = self.connections.get_mut(&server)
-        else {
+        let Some(Connection::Connected { view, .. }) = self.connections.get_mut(&server) else {
             return;
         };
-        if *view != target {
-            *view = target;
-            terminals.switched = true;
-        }
+        *view = target;
         self.dock.activity = false;
+        self.move_dock(tx);
         if target.shows_terminal() {
             let Some(id) = self.terminal_for(&server) else {
                 return;

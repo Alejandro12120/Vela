@@ -24,6 +24,7 @@ use crate::{
 pub const GO_TO: &str = "header/go-to";
 /// Icon, label gap, horizontal padding and borders of a header button.
 pub const HEADER_BUTTON_CHROME: f32 = 16. + 6. + 8. + 2.;
+pub const HEADER_HEIGHT: f32 = 41.;
 const SIDEBAR_BUTTON: f32 = 24.;
 const CHEVRON: f32 = 12.;
 /// Between two parts of the header, and before the view switch.
@@ -535,7 +536,7 @@ pub fn session_header(
     let mut header = row()
         .key("session-header")
         .w_full()
-        .h(41.)
+        .h(HEADER_HEIGHT)
         .px(8.)
         .items_center()
         .gap(HEADER_GAP)
@@ -587,7 +588,6 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
     let Some(Connection::Connected {
         security,
         view,
-        terminals,
         files,
         ..
     }) = ws.connections.get(&server.id)
@@ -604,42 +604,41 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
         .key(content_key(files))
         .child_exit(Transition::none())
         .w_full();
-    if current.shows_files() {
-        let view =
-            crate::files::view::view(files, &ws.files_layout, &ws.pickers(&server.id), still, t);
-        content =
-            content
-                .grow(1.)
-                .shrink()
-                .min_h(0.)
-                .child(body(view, still || !terminals.switched, t));
+    let view = current.shows_files().then(|| {
+        crate::files::view::view(files, &ws.files_layout, &ws.pickers(&server.id), still, t)
+    });
+    if view.is_some() {
+        content = content.grow(1.).shrink().min_h(0.);
     }
-    content = content.children(crate::files::transfers::banner(
-        &files.transfers,
-        &server.id,
-        t,
-    ));
+    content = content
+        .child(body(view, still || !ws.dock.moves, t))
+        .children(crate::files::transfers::banner(
+            &files.transfers,
+            &server.id,
+            t,
+        ));
     col()
         .child(header)
         .child(motion::fade_in(content, motion::FAST, true))
 }
 
-/// The files. After a switch from the terminal they fade in over the panel.
-/// Frosted glass has no panel behind them: the bare backdrop would flash, so
-/// there they are whole from the first frame.
-pub fn body(mut view: El, still: bool, t: &Theme) -> El {
+/// The files, or the empty place above the dock while the terminal has the
+/// page. The dock's top edge uncovers and covers them where they are, so they
+/// stay until it has passed, or go at once when `still`.
+pub fn body(view: Option<El>, still: bool, t: &Theme) -> El {
+    let place = el().key("session-body").min_w(0.).w_full().clip_rounded(0.);
+    let place = motion::fade_in(place, 0., true);
+    let Some(mut view) = view else {
+        return place.h(0.).child_exit(motion::covered(still));
+    };
     if !t.glassy {
         view = view.fill(t.panel);
     }
-    let place = el().key("session-body");
-    motion::fade_in(place, 0., true)
+    place
         .grow(1.)
         .shrink()
         .min_h(0.)
-        .min_w(0.)
-        .w_full()
-        .clip_rounded(0.)
-        .child(motion::replace("files-view", view, still || t.glassy))
+        .child(motion::replace("files-view", view, true))
 }
 
 #[cfg(test)]

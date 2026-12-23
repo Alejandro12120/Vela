@@ -37,6 +37,9 @@ pub const PANEL: &str = "activity-panel";
 pub struct Dock {
     /// Activity is open, on every page.
     pub activity: bool,
+    /// The last change was of what this page shows, so the dock moves to its
+    /// new place. Selecting another server shows its page at once.
+    pub moves: bool,
 }
 
 impl Default for Dock {
@@ -44,13 +47,52 @@ impl Default for Dock {
         Self {
             activity: crate::dev::transfer_expanded()
                 || crate::dev::edit_view().as_deref() == Some("popover"),
+            moves: false,
         }
     }
 }
 
 impl Workspace {
-    pub fn show_activity(&mut self, _: &mut Tx) {
+    pub fn show_activity(&mut self, tx: &mut Tx) {
         self.dock.activity = true;
+        self.move_dock(tx);
+    }
+
+    /// Takes the dock to its new place after a change of what it or the page
+    /// shows. Everything that moves with its edge does so on one spring, and
+    /// the terminal hears of its final size at once.
+    pub fn move_dock(&mut self, tx: &mut Tx) {
+        self.dock.moves = true;
+        tx.motion(motion::spring());
+        let environment = self.environment.get();
+        let still = environment.reduced_motion;
+        let sidebar = if self.sidebar_visible {
+            crate::sidebar::WIDTH
+        } else {
+            0.
+        };
+        let under_files = self.dock_height();
+        if !self.dock.activity
+            && let Some(id) = &self.selected
+            && let Some(Connection::Connected {
+                view,
+                terminals,
+                files,
+                ..
+            }) = self.connections.get_mut(id)
+            && view.shows_terminal()
+            && let Some(pane) = terminals.active_mut()
+        {
+            let height = if view.shows_files() {
+                under_files
+            } else {
+                environment.height
+                    - crate::details::HEADER_HEIGHT
+                    - files.transfers.banner_height()
+                    - STRIP_HEIGHT
+            };
+            pane.move_to(environment.width - sidebar, height, still);
+        }
     }
 
     /// Opens Activity, over the terminal if the dock shows one, or closes it.
@@ -63,6 +105,7 @@ impl Workspace {
         } else if !self.dock.activity {
             self.focus_terminal(tx);
         }
+        self.move_dock(tx);
     }
 
     /// How high the open dock may get in this window.
@@ -324,9 +367,12 @@ pub fn view(ws: &Workspace, t: &Theme) -> Option<El> {
     } else {
         None
     };
+    // What a closing dock showed goes down with it. Otherwise one body takes
+    // the place of another at once.
+    let still = ws.environment.get().reduced_motion || body.is_some() || !ws.dock.moves;
     let mut dock = col()
         .key("dock")
-        .child_exit(Transition::none())
+        .child_exit(motion::covered(still))
         .w_full()
         .child(strip(ws, session, body.is_some(), t));
     let whole = !view.shows_files();
@@ -352,8 +398,8 @@ pub fn view(ws: &Workspace, t: &Theme) -> Option<El> {
     Some(dock)
 }
 
-/// The active terminal. After a switch of view it fades in as the files do; one
-/// tab replaces another at once.
+/// The active terminal. It fades in as it arrives; one tab replaces another at
+/// once.
 fn terminal(ws: &Workspace, id: &str, terminals: &Terminals, t: &Theme) -> El {
     let mut view = row()
         .key("session-terminal")
@@ -368,7 +414,7 @@ fn terminal(ws: &Workspace, id: &str, terminals: &Terminals, t: &Theme) -> El {
     if !t.glassy {
         view = view.fill(t.panel);
     }
-    let still = ws.environment.get().reduced_motion || t.glassy || !terminals.switched;
+    let still = ws.environment.get().reduced_motion || t.glassy || !ws.dock.moves;
     motion::replace("terminal-view", view, still)
 }
 

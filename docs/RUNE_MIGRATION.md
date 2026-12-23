@@ -330,15 +330,20 @@ pin name.
   - `[keys]` lines come from a window key-capture hook that only logs: the
     Rune key and modifiers, GPUI's action name (or `none`) and the contexts
     GPUI would have (`Workspace`, plus `Terminal` when one has focus).
-  - On a Files/Terminal switch the old view goes at once and the new one fades
-    in over `motion::FAST`, or is whole at once with glass on. GPUI fades the
-    new view in over the old one, but on glass neither has a fill, so both
-    showed through each other, and a fade alone lets the bare backdrop flash.
-    The old view was also dropped only by a later rebuild that nothing asked
-    for: `wake_after` runs `poll`, and the view is rebuilt only if `poll`
-    returns true. Views no longer read a clock while building; Rune's
-    transitions end on their own. What a view holds has Rune's default fade
-    too, so an instant entrance also needs `El::mount_whole`.
+  - A change between Files, Both and Terminal is one edge moving: the top of
+    the dock. The files keep their place and are clipped above it, the
+    terminal goes with it, and what it covers stays whole until it has passed
+    (`motion::covered`), so no frame shows both views, not even on glass, nor
+    a gap. Everything runs on `motion::spring`, which `Workspace::move_dock`
+    sets for that commit (`Tx::motion`). Rune reports a layout's final size
+    once, not one per frame, so `TermPane::move_to` announces it to the
+    program right away: a larger grid is taken at once and a smaller one after
+    `motion::MOVE`, one resize per change. A resize moves rows between the grid
+    and its history, so the grid is drawn that much higher on a sheet that
+    moves with the pane, and the text does not jump.
+  - Views don't read a clock while building; Rune's transitions end on their
+    own. What a view holds has Rune's default fade too, so an instant entrance
+    also needs `El::mount_whole`.
   - A file row's drop highlight and its contents have keys. Rune matches
     children without one by position, so inserting the highlight ahead of the
     name made every column look new, and the old ones faded out where they no

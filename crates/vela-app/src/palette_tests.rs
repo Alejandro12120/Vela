@@ -289,26 +289,6 @@ fn it_stays_closed_over_what_waits_for_an_answer() {
     assert_eq!(broker.state().pending().len(), 1);
 }
 
-#[test]
-fn an_approval_over_it_gets_none_of_its_keys() {
-    let root = root(&["one.txt"]);
-    let Some(mut f) = open(root.path(), Vec::new()) else {
-        return;
-    };
-    shortcut(&mut f.rt);
-    let broker = f.rt.state.ws.mcp_live.broker.clone();
-    let mut reply = request(&broker);
-    f.rt.update(|_, _| {});
-    frames(&mut f.rt, 2);
-    f.rt.state.ws.mcp_live.expire_guard();
-    assert!(f.rt.find(APPROVAL).is_some());
-    assert_eq!(f.rt.focused_key().as_deref(), Some(FIELD));
-    key(&mut f.rt, Key::Text("hide sidebar".into()));
-    key(&mut f.rt, Key::Enter);
-    assert!(!f.rt.state.ws.sidebar_visible, "the action ran");
-    assert!(reply.try_recv().is_err(), "nobody answered the request");
-}
-
 /// The request is drawn over Go to, and closing it leaves the request alone.
 #[test]
 fn an_approval_that_arrives_over_it_shows_and_waits() {

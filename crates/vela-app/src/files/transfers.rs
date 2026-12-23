@@ -571,6 +571,15 @@ impl Transfers {
             .collect();
     }
 
+    /// The running transfer's progress and how many transfers failed.
+    pub fn activity(&self) -> (Option<f32>, usize) {
+        let failed = |row: &&Row| matches!(row.status, Status::CompletedWithErrors | Status::Error);
+        (
+            self.rows.iter().find(|row| row.active()).map(Row::progress),
+            self.rows.iter().filter(failed).count(),
+        )
+    }
+
     pub fn cancel_active(&self) {
         if let Some(row) = self.rows.iter().find(|row| row.active()) {
             row.cancel.cancel();

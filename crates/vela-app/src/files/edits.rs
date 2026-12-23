@@ -106,6 +106,14 @@ impl Edits {
                 .any(|(target, activity)| target.server_id == id && activity.schedule.busy())
     }
 
+    /// How many edited files of server `id` have changes to upload.
+    pub fn unuploaded(&self, id: &str) -> usize {
+        self.rows
+            .iter()
+            .filter(|row| row.target.server_id == id && row.state != State::Synced)
+            .count()
+    }
+
     fn row(&self, target: &Target) -> Option<&Edit> {
         self.rows.iter().find(|edit| &edit.target == target)
     }

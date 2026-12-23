@@ -1,5 +1,6 @@
 //! Vela's desktop UI, on the Rune toolkit.
 
+mod activity;
 mod components;
 mod details;
 mod dev;

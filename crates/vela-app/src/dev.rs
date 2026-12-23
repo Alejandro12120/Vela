@@ -373,9 +373,13 @@ pub fn form_icons() -> bool {
     value("VELA_DEV_FORM_ICONS").as_deref() == Some("1")
 }
 
-/// `VELA_DEV_VIEW=terminal` opens the Terminal view after autoconnect.
+/// `VELA_DEV_VIEW=terminal|both` opens that view after autoconnect.
 pub fn terminal_view() -> bool {
-    value("VELA_DEV_VIEW").as_deref() == Some("terminal")
+    value("VELA_DEV_VIEW").as_deref() == Some("terminal") || both_view()
+}
+
+pub fn both_view() -> bool {
+    value("VELA_DEV_VIEW").as_deref() == Some("both")
 }
 
 /// `VELA_DEV_TERMINAL_TABS=<1–32>`: tabs opened with `VELA_DEV_VIEW=terminal`.

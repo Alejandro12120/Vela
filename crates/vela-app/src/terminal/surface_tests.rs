@@ -278,6 +278,7 @@ fn a_pane_draws_the_output_and_its_layout_resizes_the_grid() {
         pane.poll();
     }
     let (cw, ch) = pane.cell();
+    pane.resized = None;
     pane.layout(100. * cw + 12., 30. * ch + 12., 1.);
     let size = pane.grid_size().unwrap();
     assert_eq!((size.cols, size.rows), (100, 30));
@@ -379,4 +380,20 @@ fn larger_font_shrinks_grid() {
     let grid = pane.terminal.as_ref().unwrap().grid.lock();
     assert_eq!(grid.columns(), usize::from(after.0));
     assert_eq!(grid.screen_lines(), usize::from(after.1));
+}
+
+#[test]
+fn a_tab_is_named_by_its_folder_or_command() {
+    for (title, name) in [
+        ("deploy@web-1: /srv/shop", Some("shop")),
+        ("deploy@web-1:~/projects/", Some("projects")),
+        ("deploy@web-1:~", Some("~")),
+        ("/", Some("/")),
+        ("tail -f error.log", Some("tail -f error.log")),
+        ("make: *** all", Some("make: *** all")),
+        ("deploy@web-1", None),
+        (" ", None),
+    ] {
+        assert_eq!(tab_name(title).as_deref(), name, "{title}");
+    }
 }

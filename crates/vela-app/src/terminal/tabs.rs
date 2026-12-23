@@ -1,25 +1,33 @@
-//! A connection's terminal tabs: adding, closing and cycling tabs, the
-//! scrollable tab strip, restarting, Run, Open Terminal Here and the external
+//! A connection's terminal tabs: adding, closing and cycling tabs, the tabs in
+//! the dock's strip, restarting, Run, Open Terminal Here and the external
 //! terminal.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use rune::{Color, El, KeyEvent, Transition, Tx, row, text};
-use vela_core::{Session, run_script_command, shell_quote, terminal_start_command};
+use vela_core::{
+    Session, path::remote_text, run_script_command, shell_quote, terminal_start_command,
+};
 
 use super::{TermPane, input::Shortcut, surface::RunTarget};
 use crate::{
     App,
-    components::{button::tab_icon_button, session_switch::SessionView},
+    components::{
+        button::{self, tab_icon_button},
+        session_switch::SessionView,
+    },
     external_terminal,
     icons::IconName,
     theme::{Theme, type_},
     workspace::{Connection, Event, Workspace},
 };
 
-pub const TAB_WIDTH: f32 = 180.;
-pub const STRIP_HEIGHT: f32 = 30.;
-const ADD_KEY: &str = "terminal-tabs-add";
+const TAB_MIN: f32 = 96.;
+const TAB_MAX: f32 = 170.;
+pub const ADD_KEY: &str = "add-terminal-tab";
 pub const STRIP_KEY: &str = "terminal-tabs-scroll";
 
 #[derive(Default)]
@@ -30,6 +38,8 @@ pub struct Terminals {
     /// The view was switched since the server was selected, so the one shown
     /// fades in. Selecting another server shows its view at once.
     pub switched: bool,
+    /// The file list that had the focus before the terminal took it.
+    list: Option<String>,
 }
 
 impl Terminals {
@@ -95,15 +105,6 @@ pub(crate) fn ssh_command(session: &Session, command: &str) -> vela_core::Termin
     session.terminal_command(command)
 }
 
-/// What to scroll to for `active` to be in view: the last tab brings the +
-/// button after it along.
-fn reveal_key(terminals: &Terminals, active: u64) -> String {
-    match terminals.tabs.last() {
-        Some(tab) if tab.id == active => ADD_KEY.to_owned(),
-        _ => tab_key(active),
-    }
-}
-
 pub fn tab_key(id: u64) -> String {
     format!("terminal-tab/{id}")
 }
@@ -142,7 +143,7 @@ impl Workspace {
         }
     }
 
-    fn start_command(session: &Session, directory: &std::path::Path) -> vela_core::TerminalCommand {
+    fn start_command(session: &Session, directory: &Path) -> vela_core::TerminalCommand {
         let command = terminal_start_command(&vela_core::path::remote_text(directory));
         ssh_command(session, &command)
     }
@@ -174,7 +175,15 @@ impl Workspace {
         Some(id)
     }
 
-    fn start_terminal(&mut self, server: &str, id: u64, command: vela_core::TerminalCommand) {
+    /// Starts the tab. `origin` is the folder or the command, which names it
+    /// until the shell sets a title.
+    fn start_terminal(
+        &mut self,
+        server: &str,
+        id: u64,
+        command: vela_core::TerminalCommand,
+        origin: &str,
+    ) {
         let shared = &self.terminals_shared;
         let imported = shared.imported.clone();
         let size = shared.effective_size(imported.size);
@@ -182,8 +191,19 @@ impl Workspace {
         if let Some(Connection::Connected { terminals, .. }) = self.connections.get_mut(server)
             && let Some(pane) = terminals.get_mut(id)
         {
+            pane.set_origin(origin.to_owned());
             pane.start(command, &imported, size, theme);
         }
+    }
+
+    /// Starts a shell in the remote pane's folder.
+    fn start_shell(&mut self, server: &str, id: u64) {
+        let Some(Connection::Connected { session, .. }) = self.connections.get(server) else {
+            return;
+        };
+        let directory = self.remote_directory(server).unwrap_or_default();
+        let command = Self::start_command(session, &directory);
+        self.start_terminal(server, id, command, &remote_text(&directory));
     }
 
     /// The active tab, created and started if the connection has none.
@@ -199,12 +219,13 @@ impl Workspace {
     /// The active terminal of the selected connection while it has focus.
     pub fn focused_terminal_mut(&mut self) -> Option<&mut TermPane> {
         let server = self.selected.clone()?;
+        if self.dock.activity {
+            return None;
+        }
         match self.connections.get_mut(&server) {
             Some(Connection::Connected {
                 terminals, view, ..
-            }) if *view == SessionView::Terminal => {
-                terminals.active_mut().filter(|pane| pane.focused())
-            }
+            }) if view.shows_terminal() => terminals.active_mut().filter(|pane| pane.focused()),
             _ => None,
         }
     }
@@ -214,12 +235,11 @@ impl Workspace {
             && let Some(Connection::Connected {
                 terminals, view, ..
             }) = self.connections.get(id)
-            && *view == SessionView::Terminal
+            && view.shows_terminal()
+            && !self.dock.activity
             && let Some(active) = terminals.active
         {
-            if terminals.tabs.len() > 1 {
-                tx.scroll_into_view_in(STRIP_KEY, reveal_key(terminals, active));
-            }
+            tx.scroll_into_view_in(STRIP_KEY, tab_key(active));
             tx.focus(format!("terminal/{active}"), false);
         }
     }
@@ -236,25 +256,98 @@ impl Workspace {
         let Some(server) = self.selected.clone() else {
             return;
         };
-        let Some(Connection::Connected { view, session, .. }) = self.connections.get(&server)
-        else {
-            return;
-        };
-        if *view != SessionView::Terminal {
-            return;
-        }
-        let session = session.clone();
-        let directory = self.remote_directory(&server).unwrap_or_default();
         let Some(id) = self.add_terminal(&server) else {
             return;
         };
-        self.start_terminal(&server, id, Self::start_command(&session, &directory));
+        self.start_shell(&server, id);
+        self.show_terminal(&server, tx);
+    }
+
+    /// Shows the server's terminal in the dock, under the files unless they are
+    /// hidden, and gives it the focus.
+    fn show_terminal(&mut self, server: &str, tx: &mut Tx) {
+        self.remember_list();
+        self.dock.activity = false;
+        if let Some(Connection::Connected {
+            view, terminals, ..
+        }) = self.connections.get_mut(server)
+            && *view == SessionView::Files
+        {
+            *view = SessionView::Both;
+            terminals.switched = true;
+        }
         self.focus_terminal(tx);
     }
 
-    /// Opens a new tab running `command` (a shell already in the chosen
-    /// folder) and shows it, from the Files view or the Terminal view.
-    pub fn open_terminal_here(&mut self, server: &str, command: &str, tx: &mut Tx) {
+    /// Notes which file list has the focus, for F6 to go back to it.
+    fn remember_list(&mut self) {
+        if let Some(id) = &self.selected
+            && let Some(Connection::Connected {
+                files, terminals, ..
+            }) = self.connections.get_mut(id)
+            && let Some(pane) = files.panes().find(|pane| pane.list_focused)
+        {
+            terminals.list = Some(pane.list_key());
+        }
+    }
+
+    /// F6: from the files to the terminal under them, and back.
+    pub fn switch_focus(&mut self, tx: &mut Tx) -> bool {
+        let both = matches!(
+            self.selected
+                .as_ref()
+                .and_then(|id| self.connections.get(id)),
+            Some(Connection::Connected {
+                view: SessionView::Both,
+                ..
+            })
+        );
+        if !both || self.blocked() {
+            return false;
+        }
+        if self.focused_terminal_mut().is_some() {
+            self.focus_files(tx);
+        } else {
+            self.remember_list();
+            self.dock.activity = false;
+            self.focus_terminal(tx);
+        }
+        true
+    }
+
+    /// Shows the files if only the terminal is in view.
+    pub fn show_files(&mut self, tx: &mut Tx) {
+        if let Some(id) = &self.selected
+            && let Some(Connection::Connected { view, .. }) = self.connections.get(id)
+            && !view.shows_files()
+        {
+            self.switch_session_view(SessionView::Files, tx);
+        }
+    }
+
+    fn focus_files(&self, tx: &mut Tx) {
+        if let Some(id) = &self.selected
+            && let Some(Connection::Connected {
+                files, terminals, ..
+            }) = self.connections.get(id)
+        {
+            let last = files
+                .panes()
+                .map(|pane| pane.list_key())
+                .find(|key| terminals.list.as_ref() == Some(key));
+            tx.focus(last.unwrap_or_else(|| files.left().list_key()), false);
+        }
+    }
+
+    /// Opens a new tab running `command`, a shell already in `directory`, and
+    /// shows it. The files stay in view.
+    pub fn open_terminal_here(
+        &mut self,
+        server: &str,
+        command: &str,
+        directory: &Path,
+        tx: &mut Tx,
+    ) {
         if self.blocked() {
             return;
         }
@@ -265,17 +358,12 @@ impl Workspace {
         let Some(id) = self.add_terminal(server) else {
             return;
         };
-        self.start_terminal(server, id, ssh);
-        self.switch_session_view(SessionView::Terminal, tx);
+        self.start_terminal(server, id, ssh, &remote_text(directory));
+        self.show_terminal(server, tx);
     }
 
     pub fn restart_terminal(&mut self, server: &str, id: u64, tx: &mut Tx) {
-        let Some(Connection::Connected { session, .. }) = self.connections.get(server) else {
-            return;
-        };
-        let session = session.clone();
-        let directory = self.remote_directory(server).unwrap_or_default();
-        self.start_terminal(server, id, Self::start_command(&session, &directory));
+        self.start_shell(server, id);
         tx.focus(format!("terminal/{id}"), false);
     }
 
@@ -288,7 +376,7 @@ impl Workspace {
         else {
             return;
         };
-        let focus_terminal = *view == SessionView::Terminal && terminals.active == Some(id);
+        let focus_terminal = view.shows_terminal() && terminals.active == Some(id);
         let mut ids: Vec<u64> = terminals.tabs.iter().map(|tab| tab.id).collect();
         if remove_tab(&mut ids, &mut terminals.active, &id, view).is_none() {
             return;
@@ -298,7 +386,7 @@ impl Workspace {
             closed.stop();
         }
         if let Some(active) = terminals.active {
-            tx.scroll_into_view_in(STRIP_KEY, reveal_key(terminals, active));
+            tx.scroll_into_view_in(STRIP_KEY, tab_key(active));
         }
         if terminals.tabs.is_empty() {
             *view = SessionView::Files;
@@ -322,7 +410,7 @@ impl Workspace {
         else {
             return;
         };
-        if *view != SessionView::Terminal || terminals.tabs.is_empty() {
+        if !view.shows_terminal() || terminals.tabs.is_empty() {
             return;
         }
         let ids: Vec<u64> = terminals.tabs.iter().map(|tab| tab.id).collect();
@@ -330,15 +418,17 @@ impl Workspace {
         self.focus_terminal(tx);
     }
 
+    /// A click on a tab: shows it, with the files if they are in view.
     pub fn select_terminal(&mut self, server: &str, id: u64, tx: &mut Tx) {
         if let Some(Connection::Connected { terminals, .. }) = self.connections.get_mut(server) {
             terminals.active = Some(id);
         }
-        self.focus_terminal(tx);
+        self.show_terminal(server, tx);
     }
 
-    /// Switches the selected connection between Files and Terminal, starting
-    /// the first terminal on the way.
+    /// Switches the selected connection between Files, Both and Terminal,
+    /// starting the first terminal on the way. The dock shows the terminal
+    /// again if it was showing Activity.
     pub fn switch_session_view(&mut self, target: SessionView, tx: &mut Tx) {
         if self.blocked() {
             return;
@@ -346,6 +436,7 @@ impl Workspace {
         let Some(server) = self.selected.clone() else {
             return;
         };
+        self.remember_list();
         let Some(Connection::Connected {
             view, terminals, ..
         }) = self.connections.get_mut(&server)
@@ -356,36 +447,35 @@ impl Workspace {
             *view = target;
             terminals.switched = true;
         }
-        if target == SessionView::Terminal {
+        self.dock.activity = false;
+        if target.shows_terminal() {
             let Some(id) = self.terminal_for(&server) else {
                 return;
             };
             if self
                 .terminal(&server, id)
                 .is_some_and(|pane| !pane.started())
-                && let Some(Connection::Connected { session, .. }) = self.connections.get(&server)
             {
-                let session = session.clone();
-                let directory = self.remote_directory(&server).unwrap_or_default();
-                self.start_terminal(&server, id, Self::start_command(&session, &directory));
+                self.start_shell(&server, id);
             }
         }
         self.focus_session(tx);
     }
 
-    /// `VELA_DEV_VIEW=terminal`: the Terminal view with
+    /// `VELA_DEV_VIEW=terminal|both`: the Terminal or the Both view with
     /// `VELA_DEV_TERMINAL_TABS` started tabs.
     pub fn open_dev_terminals(&mut self, server: &str, tx: &mut Tx) {
-        let Some(Connection::Connected { view, session, .. }) = self.connections.get_mut(server)
-        else {
+        let Some(Connection::Connected { view, .. }) = self.connections.get_mut(server) else {
             return;
         };
-        *view = SessionView::Terminal;
-        let session = session.clone();
-        let directory = self.remote_directory(server).unwrap_or_default();
+        *view = if crate::dev::both_view() {
+            SessionView::Both
+        } else {
+            SessionView::Terminal
+        };
         for _ in 0..crate::dev::terminal_tabs() {
             if let Some(id) = self.add_terminal(server) {
-                self.start_terminal(server, id, Self::start_command(&session, &directory));
+                self.start_shell(server, id);
             }
         }
         if self.selected.as_deref() == Some(server)
@@ -396,14 +486,14 @@ impl Workspace {
         }
     }
 
-    /// Focuses what the selected connection shows: its terminal, or the left
-    /// file list.
+    /// Focuses what the selected connection shows: its terminal, or a file list
+    /// when there is none.
     pub fn focus_session(&self, tx: &mut Tx) {
         if let Some(id) = self.selected.as_ref()
-            && let Some(Connection::Connected { view, files, .. }) = self.connections.get(id)
-            && *view == SessionView::Files
+            && let Some(Connection::Connected { view, .. }) = self.connections.get(id)
+            && (*view == SessionView::Files || *view == SessionView::Both && self.dock.activity)
         {
-            tx.focus(files.left().list_key(), false);
+            self.focus_files(tx);
             return;
         }
         self.focus_terminal(tx);
@@ -438,7 +528,7 @@ impl Workspace {
         }
         let runner = if executable { "" } else { "sh " };
         if target != RunTarget::Prompt {
-            self.start_terminal(server, id, ssh_command(&session, &command));
+            self.start_terminal(server, id, ssh_command(&session, &command), name);
         } else {
             if directory.chars().chain(name.chars()).any(char::is_control) {
                 return Err(format!(
@@ -458,7 +548,7 @@ impl Workspace {
                 pane.command(command);
             }
         }
-        self.switch_session_view(SessionView::Terminal, tx);
+        self.show_terminal(server, tx);
         Ok(())
     }
 
@@ -660,6 +750,7 @@ impl Workspace {
     /// cleanly. True when anything needs a frame.
     pub fn poll_terminals(&mut self, tx: &mut Tx) -> bool {
         let selected = self.selected.clone();
+        let activity = self.dock.activity;
         let mut changed = false;
         let mut exited = Vec::new();
         for (server, connection) in &mut self.connections {
@@ -669,7 +760,7 @@ impl Workspace {
             else {
                 continue;
             };
-            let shown = selected.as_ref() == Some(server) && *view == SessionView::Terminal;
+            let shown = selected.as_ref() == Some(server) && view.shows_terminal() && !activity;
             let active = terminals.active;
             for pane in &mut terminals.tabs {
                 pane.set_selected(shown && active == Some(pane.id));
@@ -688,25 +779,34 @@ impl Workspace {
     }
 }
 
-/// The tab strip for two or more tabs: 180 px tabs that scroll sideways,
-/// the active one joined to the terminal below in its colours, then the +
-/// button and a filler carrying the strip's bottom border.
-pub fn strip(server: &str, terminals: &Terminals, t: &Theme) -> Option<El> {
-    if terminals.tabs.len() < 2 {
-        return None;
+/// A dock part's edge to the panel under the strip, which the tab of what the
+/// panel shows leaves open.
+pub fn edge(part: El, line: bool, t: &Theme) -> El {
+    if line {
+        part.border_sides([0., 0., 1., 0.], t.border)
+    } else {
+        part
     }
+}
+
+/// The server's tabs for the dock's strip, which scroll sideways when they
+/// don't fit. `shown` is whether the dock shows the active one, which then takes
+/// the terminal's colours, and `line` whether the strip has a panel under it.
+pub fn tabs(server: &str, terminals: &Terminals, shown: bool, line: bool, t: &Theme) -> El {
     let mut strip = row()
         .key(STRIP_KEY)
+        .role("tablist")
+        .label("Terminals")
         .child_exit(Transition::none())
-        .w_full()
-        .h(STRIP_HEIGHT)
+        .h_full()
+        .shrink()
         .min_w(0.)
         .items_center()
         .scroll_x()
         // Tabs past an edge show as a fade over it.
         .scroll_fade(rune::ScrollFade::strength(24.));
     for tab in &terminals.tabs {
-        let active = terminals.active == Some(tab.id);
+        let active = shown && terminals.active == Some(tab.id);
         let (background, foreground) = tab.strip_colors();
         let (background, foreground) =
             (t.content(Color::srgb(background)), Color::srgb(foreground));
@@ -722,25 +822,29 @@ pub fn strip(server: &str, terminals: &Terminals, t: &Theme) -> Option<El> {
         let label = tab.label();
         let mut item = row()
             .key(tab_key(id))
+            .child_exit(Transition::none())
             .role("tab")
             .label(label.clone())
+            .help(tab.full_title())
             .checked(active)
+            .focusable(true)
             .hover_group()
             .h_full()
-            .w(TAB_WIDTH)
+            .min_w(TAB_MIN)
+            .max_w(TAB_MAX)
             .items_center()
             .gap(4.)
-            .px(8.)
+            .pl(10.)
+            .pr(4.)
             .on_press(move |s: &mut App, tx: &mut Tx| s.ws.select_terminal(&select_server, id, tx))
             .on_middle_press(move |s: &mut App, tx: &mut Tx| {
                 s.ws.close_terminal(&middle_server, id, tx)
             });
+        item = button::focus(item, t);
         item = if active {
-            item.fill(background).corners([6., 6., 0., 0.])
+            item.fill(background)
         } else {
-            item.fill(t.chrome(t.panel))
-                .border_sides([0., 0., 1., 0.], t.border)
-                .hover_fill(t.chrome(t.hover))
+            edge(item, line, t).hover_fill(t.chrome(t.hover))
         };
         if tab.failed() {
             item = item.child(text("•").key("failed").font(type_::META).color(t.danger));
@@ -767,30 +871,23 @@ pub fn strip(server: &str, terminals: &Terminals, t: &Theme) -> Option<El> {
         }
         strip = strip.child(item.child(close));
     }
-    let mut add = row()
-        .key(ADD_KEY)
+    strip
+}
+
+/// The + after the tabs.
+pub fn add_button(line: bool, t: &Theme) -> El {
+    let add = tab_icon_button(ADD_KEY, "New Terminal", IconName::Plus, t)
+        .help(format!(
+            "New Terminal · {}",
+            crate::keys::shortcut("⌘T", "Ctrl+⇧T")
+        ))
+        .on_press(|s: &mut App, tx: &mut Tx| s.ws.new_terminal(tx));
+    let place = row()
+        .key("terminal-tabs-add")
         .h_full()
         .items_center()
-        .px(4.)
-        .border_sides([0., 0., 1., 0.], t.border)
-        .fill(t.chrome(t.panel));
-    add = add.child(
-        tab_icon_button("add-terminal-tab", "New Terminal", IconName::Plus, t)
-            .help(format!(
-                "New Terminal · {}",
-                crate::keys::shortcut("⌘T", "Ctrl+⇧T")
-            ))
-            .on_press(|s: &mut App, tx: &mut Tx| s.ws.new_terminal(tx)),
-    );
-    strip = strip.child(add).child(
-        rune::el()
-            .key("terminal-tabs-space")
-            .h_full()
-            .grow(1.)
-            .border_sides([0., 0., 1., 0.], t.border)
-            .fill(t.chrome(t.panel)),
-    );
-    Some(strip)
+        .px(4.);
+    edge(place, line, t).child(add)
 }
 
 #[cfg(test)]

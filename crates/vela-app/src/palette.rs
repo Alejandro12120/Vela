@@ -65,6 +65,7 @@ pub enum Go {
 pub enum Action {
     NewTerminal,
     ShowFiles,
+    ShowBoth,
     ShowTerminal,
     OpenExternal,
     Disconnect,
@@ -237,7 +238,7 @@ impl Workspace {
         match go {
             Go::Server(id) => self.go_to_server(&id, tx),
             Go::File(pane, path) => {
-                self.switch_session_view(SessionView::Files, tx);
+                self.show_files(tx);
                 if let Some(pane) = self.file_pane_mut(pane) {
                     pane.reveal(&path, tx);
                 }
@@ -250,16 +251,9 @@ impl Workspace {
     fn run_action(&mut self, action: Action, tx: &mut Tx) {
         let id = self.selected.clone().unwrap_or_default();
         match action {
-            Action::NewTerminal => {
-                // Showing the terminal starts the first one.
-                let another = matches!(self.connections.get(&id),
-                    Some(Connection::Connected { terminals, .. }) if !terminals.tabs.is_empty());
-                self.switch_session_view(SessionView::Terminal, tx);
-                if another {
-                    self.new_terminal(tx);
-                }
-            }
+            Action::NewTerminal => self.new_terminal(tx),
             Action::ShowFiles => self.switch_session_view(SessionView::Files, tx),
+            Action::ShowBoth => self.switch_session_view(SessionView::Both, tx),
             Action::ShowTerminal => self.switch_session_view(SessionView::Terminal, tx),
             Action::OpenExternal => self.open_in_external_terminal(),
             Action::Disconnect => self.disconnect(&id),
@@ -390,6 +384,14 @@ impl Workspace {
                         IconName::Folder,
                         "Show Files",
                         SessionView::Files.shortcut(),
+                    );
+                }
+                if *view != SessionView::Both {
+                    add(
+                        Action::ShowBoth,
+                        IconName::PanelBottom,
+                        "Show Files and Terminal",
+                        SessionView::Both.shortcut(),
                     );
                 }
                 if *view != SessionView::Terminal {

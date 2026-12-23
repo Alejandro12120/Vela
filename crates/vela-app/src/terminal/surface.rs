@@ -16,6 +16,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     task::{Context, Wake},
+    time::{Duration, Instant},
 };
 
 use alacritty_terminal::{
@@ -101,10 +102,48 @@ fn leak(family: &str) -> &'static str {
     name
 }
 
+/// How long the size has to stay before the grid takes it.
+const SETTLE: Duration = Duration::from_millis(100);
+
+/// The size a pane waits to take, and when it is woken up for it.
+struct Refit {
+    width: f32,
+    height: f32,
+    scale: f32,
+    alarm: Instant,
+}
+
+/// What a tab calls a terminal title: the last folder of a path or the
+/// command, without the `user@host:` that shells put before it. `None` when
+/// there is nothing else.
+fn tab_name(title: &str) -> Option<String> {
+    let title = title.trim();
+    let account = |text: &str| text.contains('@') && !text.contains(char::is_whitespace);
+    let rest = match title.split_once(':') {
+        Some((who, rest)) if account(who) => rest.trim(),
+        None if account(title) => "",
+        _ => title,
+    };
+    if rest.is_empty() {
+        return None;
+    }
+    if !rest.starts_with(['/', '~']) {
+        return Some(rest.to_owned());
+    }
+    let last = rest.trim_end_matches('/').rsplit('/').next();
+    Some(
+        last.filter(|name| !name.is_empty())
+            .unwrap_or("/")
+            .to_owned(),
+    )
+}
+
 pub struct TermPane {
     pub id: u64,
     pub number: usize,
     title: Option<String>,
+    /// The folder or command it started with, in full.
+    origin: Option<String>,
     tab_state: (Option<String>, bool),
     pub(crate) terminal: Option<Terminal>,
     /// The configuration as read; `settings` is the resolved, effective copy.
@@ -119,6 +158,9 @@ pub struct TermPane {
     cell: (f32, f32),
     tracking: f32,
     size: Option<GridSize>,
+    /// When the pane last changed its size.
+    resized: Option<Instant>,
+    refit: Option<Refit>,
     rows: Vec<Rc<GridRow>>,
     hashes: Vec<u64>,
     cursor: Option<Cursor>,
@@ -154,6 +196,7 @@ impl TermPane {
             id,
             number,
             title: None,
+            origin: None,
             tab_state: (None, false),
             terminal: None,
             config: config.clone(),
@@ -169,6 +212,8 @@ impl TermPane {
             cell: (8., 16.),
             tracking: 0.,
             size: None,
+            resized: None,
+            refit: None,
             rows: Vec::new(),
             hashes: Vec::new(),
             cursor: None,
@@ -199,12 +244,28 @@ impl TermPane {
         format!("terminal/{}", self.id)
     }
 
+    /// The tab's name: the folder or the command it is in, from the title the
+    /// shell sets or, without one, from how it started.
     pub fn label(&self) -> String {
+        self.title
+            .as_deref()
+            .and_then(tab_name)
+            .or_else(|| self.origin.as_deref().and_then(tab_name))
+            .unwrap_or_else(|| format!("Terminal {}", self.number))
+    }
+
+    /// The whole title, for the tab's tooltip.
+    pub fn full_title(&self) -> String {
         self.title
             .as_ref()
             .filter(|title| !title.trim().is_empty())
+            .or(self.origin.as_ref())
             .cloned()
-            .unwrap_or_else(|| format!("Terminal {}", self.number))
+            .unwrap_or_else(|| self.label())
+    }
+
+    pub fn set_origin(&mut self, origin: String) {
+        self.origin = Some(origin);
     }
 
     /// The terminal's `ssh` process, once it has started.
@@ -392,13 +453,14 @@ impl TermPane {
     /// Drains the engine's redraw and lifecycle signals. Returns whether the
     /// surface needs a frame and what changed for the tab.
     pub fn poll(&mut self) -> (bool, Lifecycle) {
+        let fitted = self.settle_size();
         let Some(terminal) = &self.terminal else {
-            return (false, Lifecycle::default());
+            return (fitted, Lifecycle::default());
         };
         let dirty = terminal.listener.redraw.drain();
         let lifecycle = terminal.listener.lifecycle.drain();
         let mut changes = Lifecycle::default();
-        let mut redraw = dirty;
+        let mut redraw = dirty || fitted;
         if lifecycle {
             let title = terminal.listener.title.lock().unwrap().clone();
             let ended = terminal.ended();
@@ -576,13 +638,79 @@ impl TermPane {
                 f32::from(size.cols) * (f32::from(size.cell_width) / self.scale) + PADDING * 2.,
                 f32::from(size.rows) * (f32::from(size.cell_height) / self.scale) + PADDING * 2.,
             );
-            self.layout(w, h, self.scale);
+            self.fit(w, h, self.scale);
         }
     }
 
-    /// The pane's laid-out size changed: refit the grid, start the shell on
-    /// the first layout and resize the PTY.
+    /// The pane's laid-out size changed. While it keeps changing, as when an
+    /// edge is dragged or the sidebar slides, the grid waits: each new size
+    /// would make the program in it draw everything again.
     pub fn layout(&mut self, width: f32, height: f32, scale: f32) {
+        let now = Instant::now();
+        let moving = self
+            .resized
+            .replace(now)
+            .is_some_and(|last| now - last < SETTLE);
+        let shown = self.terminal.is_some() && self.size.is_some();
+        if !(moving && shown) {
+            self.refit = None;
+            self.fit(width, height, scale);
+            return;
+        }
+        let alarm = match &self.refit {
+            Some(refit) => refit.alarm,
+            None => self.alarm(now),
+        };
+        self.refit = Some(Refit {
+            width,
+            height,
+            scale,
+            alarm,
+        });
+    }
+
+    /// Asks for a poll once the size has had time to settle.
+    fn alarm(&self, now: Instant) -> Instant {
+        let wake = self.wake.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(SETTLE);
+            wake();
+        });
+        now + SETTLE
+    }
+
+    /// Fits the grid to a size that stopped changing. True when it did.
+    fn settle_size(&mut self) -> bool {
+        let Some(refit) = self.refit.take() else {
+            return false;
+        };
+        let now = Instant::now();
+        if self.resized.is_some_and(|last| now - last < SETTLE) {
+            let alarm = if now >= refit.alarm {
+                self.alarm(now)
+            } else {
+                refit.alarm
+            };
+            self.refit = Some(Refit { alarm, ..refit });
+            return false;
+        }
+        self.fit(refit.width, refit.height, refit.scale);
+        true
+    }
+
+    /// How far up the rows go to keep the cursor in view while the pane is
+    /// lower than its grid.
+    fn lift(&self) -> f32 {
+        let (Some(refit), Some(cursor)) = (&self.refit, self.cursor) else {
+            return 0.;
+        };
+        let bottom = f32::from(cursor.row + 1) * self.cell.1;
+        (bottom - (refit.height - PADDING * 2.)).max(0.)
+    }
+
+    /// Refits the grid, starts the shell on the first layout and resizes the
+    /// PTY.
+    fn fit(&mut self, width: f32, height: f32, scale: f32) {
         if (scale - self.scale).abs() > f32::EPSILON {
             self.scale = scale;
             self.measure();
@@ -903,7 +1031,7 @@ impl TermPane {
         let cols = self.size.map_or(80, |size| size.cols);
         let mut surface = el()
             .key(format!("{}/grid", self.key()))
-            .absolute(PADDING, PADDING)
+            .absolute(PADDING, PADDING - self.lift())
             .child(grid(cols, cw, ch, self.rows.clone()));
         if let Some(cursor) = self.cursor {
             let (x, y, w) = (

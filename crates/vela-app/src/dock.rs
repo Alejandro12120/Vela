@@ -1,29 +1,32 @@
-//! The dock at the bottom of a page: a strip that always shows, with what is
-//! running or needs attention on any server and the way into Activity, and the
-//! Activity panel under it while it is open.
+//! The dock at the bottom of a page: a strip that always shows, with the
+//! server's terminal tabs, what is running or needs attention on any server and
+//! the way into Activity. Under it goes the active terminal, in the Both and
+//! Terminal views, or Activity while it is open. The Terminal view leaves the
+//! whole page to the dock.
 
-use rune::{Color, El, Transition, Tx, col, el, row, text};
-use vela_core::transfer::Direction;
+use rune::{Color, Cursor, El, Phase, Transition, Tx, col, el, row, text};
+use vela_core::{settings::FilesSettings, transfer::Direction};
 
 use crate::{
     App,
     components::{
         button::{self, Variant, small_button, small_icon_text_button},
         motion,
+        session_switch::SessionView,
     },
     files::{
-        edits,
+        edits, layout,
         queue::{Retry, Row},
     },
     icons::{IconName, sized},
+    terminal::{Terminals, tabs},
     theme::{Theme, type_},
     workspace::{Connection, Workspace},
 };
 
 pub const STRIP_HEIGHT: f32 = 30.;
-/// The open panel's height, and how much of the window it may take.
-const HEIGHT: f32 = 236.;
-const MAX_HEIGHT: f32 = 0.46;
+/// What the dock leaves for the header and the files above it.
+const FILES_ROOM: f32 = 300.;
 pub const TOGGLE: &str = "toggle-activity";
 pub const PANEL: &str = "activity-panel";
 
@@ -46,13 +49,26 @@ impl Workspace {
         self.dock.activity = true;
     }
 
-    pub fn toggle_activity(&mut self, _: &mut Tx) {
+    /// Opens Activity, over the terminal if the dock shows one, or closes it.
+    pub fn toggle_activity(&mut self, tx: &mut Tx) {
+        let typing = self.focused_terminal_mut().is_some();
         self.dock.activity = !self.dock.activity;
+        if typing {
+            // The terminal goes, and the focus with it.
+            tx.focus(TOGGLE, false);
+        } else if !self.dock.activity {
+            self.focus_terminal(tx);
+        }
     }
 
-    /// The open panel's height in this window.
+    /// How high the open dock may get in this window.
+    fn dock_room(&self) -> f32 {
+        (self.environment.get().height - FILES_ROOM).max(FilesSettings::DOCK_MIN)
+    }
+
+    /// The open dock's height under the files.
     pub fn dock_height(&self) -> f32 {
-        HEIGHT.min(self.environment.get().height * MAX_HEIGHT)
+        self.files_layout.settings.dock_height.min(self.dock_room())
     }
 }
 
@@ -278,40 +294,160 @@ pub fn view(ws: &Workspace, t: &Theme) -> Option<El> {
     if ws.selected_server().is_none() && !crate::activity::any(ws) {
         return None;
     }
-    let open = ws.dock.activity;
-    let dock = col()
+    let session = ws
+        .selected
+        .as_ref()
+        .and_then(|id| match ws.connections.get(id) {
+            Some(Connection::Connected {
+                view, terminals, ..
+            }) => Some((id.as_str(), *view, terminals)),
+            _ => None,
+        });
+    let view = session.map_or(SessionView::Files, |(_, view, _)| view);
+    let body = if ws.dock.activity {
+        let panel = el()
+            .w_full()
+            .h_full()
+            .fill(t.content(t.panel))
+            .child(crate::activity::panel(ws, t));
+        Some(("dock-activity".to_owned(), panel))
+    } else if let Some((id, _, terminals)) = session.filter(|_| view.shows_terminal()) {
+        // Another server's terminal replaces this one at once.
+        Some((
+            format!("dock-terminal/{id}"),
+            terminal(ws, id, terminals, t),
+        ))
+    } else {
+        None
+    };
+    let mut dock = col()
         .key("dock")
         .child_exit(Transition::none())
         .w_full()
-        .fill(t.content(t.panel))
-        .border_sides([1., 0., 0., 0.], t.border)
-        .child(strip(ws, t));
-    Some(if open {
-        dock.child(
-            el().key("dock-body")
-                .w_full()
-                .h(ws.dock_height())
-                .border_sides([1., 0., 0., 0.], t.border)
-                .child(crate::activity::panel(ws, t)),
-        )
+        .child(strip(ws, session, body.is_some(), t));
+    let whole = !view.shows_files();
+    if whole {
+        // The header above has an edge of its own.
+        dock = dock.grow(1.).shrink().min_h(0.);
     } else {
-        dock
-    })
+        dock = dock.border_sides([1., 0., 0., 0.], t.border);
+    }
+    if let Some((key, body)) = body {
+        let place = el()
+            .key(key)
+            .child_exit(Transition::none())
+            .transition(Transition::none())
+            .w_full()
+            .child(body);
+        dock = if whole {
+            dock.child(place.grow(1.).shrink().min_h(0.))
+        } else {
+            dock.child(place.h(ws.dock_height())).child(divider(ws, t))
+        };
+    }
+    Some(dock)
 }
 
-fn strip(ws: &Workspace, t: &Theme) -> El {
-    let open = ws.dock.activity;
-    row()
+/// The active terminal. After a switch of view it fades in as the files do; one
+/// tab replaces another at once.
+fn terminal(ws: &Workspace, id: &str, terminals: &Terminals, t: &Theme) -> El {
+    let mut view = row()
+        .key("session-terminal")
+        .child_exit(Transition::none())
+        .w_full()
+        .h_full()
+        .children(
+            terminals
+                .active()
+                .map(|pane| motion::fade_in(pane.view(id, t), motion::FAST, true)),
+        );
+    if !t.glassy {
+        view = view.fill(t.panel);
+    }
+    let still = ws.environment.get().reduced_motion || t.glassy || !terminals.switched;
+    motion::replace("terminal-view", view, still)
+}
+
+/// The dock's top edge, which resizes it.
+fn divider(ws: &Workspace, t: &Theme) -> El {
+    const TARGET: layout::Target = layout::Target::Dock;
+    let active = ws
+        .files_layout
+        .drag
+        .as_ref()
+        .is_some_and(|drag| drag.target == TARGET);
+    let mut handle = el()
+        .key("dock-divider")
+        .role("separator")
+        .label("Resize")
+        .absolute(0., -4.)
+        .w_full()
+        .h(8.)
+        .cursor(Cursor::ResizeRow)
+        .on_double_press(|s: &mut App, tx: &mut Tx| {
+            s.ws.files_layout.reset(TARGET);
+            s.ws.save_files_layout(tx);
+        })
+        .on_drag(|s: &mut App, drag: &mut rune::Drag, tx: &mut Tx| {
+            if drag.clicks > 1 {
+                return;
+            }
+            match drag.phase {
+                Phase::Down => {
+                    let room = s.ws.dock_room();
+                    s.ws.files_layout.begin(TARGET, room);
+                }
+                Phase::Move => {
+                    // The edge stays under the pointer.
+                    tx.instant();
+                    s.ws.files_layout.move_by(drag.dy);
+                }
+                Phase::Up => {
+                    s.ws.files_layout.end(drag.dy);
+                    s.ws.save_files_layout(tx);
+                }
+            }
+        });
+    if active {
+        handle = handle.child(el().absolute(0., 3.).w_full().h(1.).fill(t.secondary_text));
+    }
+    handle
+}
+
+/// `open` is whether there is a panel under the strip.
+fn strip(
+    ws: &Workspace,
+    session: Option<(&str, SessionView, &Terminals)>,
+    open: bool,
+    t: &Theme,
+) -> El {
+    let activity = ws.dock.activity;
+    let mut strip = row()
         .key("dock-strip")
         .child_exit(Transition::none())
         .w_full()
         .h(STRIP_HEIGHT)
         .items_center()
-        .fill(t.chrome(t.sidebar))
-        // Activity says it all while it is open.
-        .children(note(ws, t).filter(|_| !open).map(|note| note.view(t)))
-        .children(open.then(|| el().key("dock-space").grow(1.)))
-        .child(toggle(ws, t))
+        .fill(t.chrome(t.sidebar));
+    if let Some((id, view, terminals)) = session {
+        let shown = view.shows_terminal() && !activity;
+        if !terminals.tabs.is_empty() {
+            strip = strip.child(tabs::tabs(id, terminals, shown, open, t));
+        }
+        strip = strip.child(tabs::add_button(open, t));
+    }
+    // Activity says it all while it is open.
+    let middle = row()
+        .key("dock-middle")
+        .child_exit(Transition::none())
+        .grow(1.)
+        .shrink()
+        .min_w(0.)
+        .h_full()
+        .children(note(ws, t).filter(|_| !activity).map(|note| note.view(t)));
+    strip
+        .child(tabs::edge(middle, open, t))
+        .child(tabs::edge(toggle(ws, t), open && !activity, t))
 }
 
 fn toggle(ws: &Workspace, t: &Theme) -> El {

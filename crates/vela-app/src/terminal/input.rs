@@ -111,12 +111,14 @@ pub fn shortcut(event: &KeyEvent) -> Option<Shortcut> {
     }
 }
 
-/// The workspace's chords (Cmd on macOS, Ctrl elsewhere, with 1, 2, comma and
-/// S), which work even while the terminal has focus. Go to is Cmd+K on macOS
+/// The workspace's chords (Cmd on macOS, Ctrl elsewhere, with 1, 2, 3, comma
+/// and S, and Ctrl+F6), which work even while the terminal has focus. Go to is Cmd+K on macOS
 /// and Ctrl+Shift+K elsewhere, where Ctrl+K is the shell's.
 pub fn workspace_chord(event: &KeyEvent) -> bool {
     let shift = match event.key {
-        Key::Command('1' | '2' | ',' | 's') => false,
+        // F6 alone is the shell's.
+        Key::Function(6) => return event.mods.ctrl,
+        Key::Command('1' | '2' | '3' | ',' | 's') => false,
         Key::Command('k') => !cfg!(target_os = "macos"),
         _ => return false,
     };

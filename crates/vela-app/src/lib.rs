@@ -267,7 +267,7 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(server) = ws.selected_server()
         && let Some(Connection::Connected { files, view, .. }) = ws.connections.get(&server.id)
     {
-        if *view == SessionView::Files {
+        if view.shows_files() {
             layers.extend(files::view::menus(
                 files,
                 &ws.pickers(&server.id),
@@ -421,6 +421,8 @@ fn trace_key(s: &mut App, event: &KeyEvent) {
         match &event.key {
             Key::Command('1') => "workspace::ShowFiles",
             Key::Command('2') => "workspace::ShowTerminal",
+            Key::Command('3') => "workspace::ShowBoth",
+            Key::Function(6) => "workspace::SwitchFocus",
             Key::Command('s') => "workspace::ToggleSidebar",
             Key::Command(',') => "workspace::OpenSettings",
             Key::Command('k') => "workspace::GoTo",
@@ -464,7 +466,8 @@ fn on_quit_cleanup(s: &mut App, cleanup: QuitCleanup, _: &mut Tx) {
     }
 }
 
-/// Workspace shortcuts: Cmd/Ctrl+1 and +2 switch views, +S toggles the sidebar,
+/// Workspace shortcuts: Cmd/Ctrl+1, +2 and +3 switch views, F6 goes between the
+/// files and the terminal, Cmd+T or Ctrl+Shift+T opens a terminal, +S toggles the sidebar,
 /// +, opens Settings, +K opens Go to and Escape ends a drag or closes the row menu.
 fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
     if s.ws.dialog.is_some() || s.ws.mcp.is_open() {
@@ -477,6 +480,13 @@ fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command('k') if !event.mods.alt => s.ws.toggle_palette(tx),
         Key::Command('1') => s.ws.switch_session_view(SessionView::Files, tx),
         Key::Command('2') => s.ws.switch_session_view(SessionView::Terminal, tx),
+        Key::Command('3') => s.ws.switch_session_view(SessionView::Both, tx),
+        Key::Command('t')
+            if terminal::input::shortcut(event) == Some(terminal::input::Shortcut::NewTab) =>
+        {
+            s.ws.new_terminal(tx)
+        }
+        Key::Function(6) => return s.ws.switch_focus(tx),
         Key::Command('s') => s.ws.toggle_sidebar(),
         Key::Command(',') => s.ws.open_settings(tx),
         Key::Escape => return s.ws.escape(tx),
@@ -565,9 +575,9 @@ pub fn run() {
 }
 
 #[cfg(test)]
-mod font_tests;
-#[cfg(test)]
 mod first_run_tests;
+#[cfg(test)]
+mod font_tests;
 #[cfg(all(test, unix))]
 mod header_tests;
 #[cfg(all(test, unix))]

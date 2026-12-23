@@ -126,6 +126,8 @@ pub struct FilePaneSettings {
 #[serde(default)]
 pub struct FilesSettings {
     pub split_ratio: f32,
+    /// The dock's height under the files.
+    pub dock_height: f32,
     pub left: FilePaneSettings,
     pub right: FilePaneSettings,
 }
@@ -134,6 +136,7 @@ impl Default for FilesSettings {
     fn default() -> Self {
         Self {
             split_ratio: 0.5,
+            dock_height: Self::DOCK_HEIGHT,
             left: FilePaneSettings::default(),
             right: FilePaneSettings::default(),
         }
@@ -141,8 +144,12 @@ impl Default for FilesSettings {
 }
 
 impl FilesSettings {
+    pub const DOCK_HEIGHT: f32 = 236.;
+    pub const DOCK_MIN: f32 = 96.;
+
     pub fn clamped(mut self) -> Self {
         self.split_ratio = bounded(self.split_ratio, 0.5, 0.15, 0.85);
+        self.dock_height = bounded(self.dock_height, Self::DOCK_HEIGHT, Self::DOCK_MIN, 4000.);
         self.left.widths = self.left.widths.clamped();
         self.right.widths = self.right.widths.clamped();
         self

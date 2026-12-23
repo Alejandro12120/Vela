@@ -1,6 +1,6 @@
 //! Terminal tabs in the workspace on Rune's headless runtime: key routing, tab
-//! shortcuts, font size for every terminal, Copy on Select, the tab strip and
-//! header buttons, clean exits and live palettes.
+//! shortcuts, font size for every terminal, Copy on Select, the dock with the
+//! tabs and the terminal, clean exits and live palettes.
 
 use std::{
     sync::{Arc, Mutex},
@@ -345,36 +345,143 @@ fn a_clean_exit_closes_its_tab_and_the_last_returns_to_files() {
 }
 
 #[test]
-fn strip_and_header_lay_out_the_tabs() {
+fn the_dock_lays_out_the_tabs() {
     let Some((mut f, _)) = fixture() else {
         return;
     };
     let rt = &mut f.rt;
-    // One tab: no strip; the header's + and "Open in …" buttons.
-    assert!(rt.find(super::tabs::STRIP_KEY).is_none());
-    assert!(rt.find("new-terminal").is_some());
-    assert!(rt.find("open-external-terminal").is_some());
-    press(rt, Key::Command('t'), terminal_mods());
-    assert!(rt.find(super::tabs::STRIP_KEY).is_some());
     assert!(rt.find("terminal-tab/1").is_some());
-    assert!(rt.find("terminal-tab/2").is_some());
-    assert!(rt.find("add-terminal-tab").is_some());
-    assert!(rt.find("new-terminal").is_none());
-    // The tab's close button and the strip's + work.
+    assert!(rt.find("open-external-terminal").is_some());
+    rt.click(super::tabs::ADD_KEY);
+    frames(rt, 2);
+    assert_eq!(tabs(rt), (vec![1, 2], Some(2)));
+    assert_eq!(rt.focused_key().as_deref(), Some("terminal/2"));
     rt.click("close-terminal/1");
     frames(rt, 2);
     assert_eq!(tabs(rt), (vec![2], Some(2)));
-    assert!(rt.find(super::tabs::STRIP_KEY).is_none());
-    // Files hides the terminal buttons and keeps the tabs.
+    // Files keeps the tabs in the strip and hides what is about the terminal.
     rt.click(SessionView::Files.key());
     frames(rt, 2);
     assert_eq!(view(rt), Some(SessionView::Files));
+    assert_eq!(drawn_views(rt), ["session-files"]);
     assert!(rt.find("open-external-terminal").is_none());
-    assert!(rt.find("new-terminal").is_none());
     assert_eq!(tabs(rt).0, vec![2]);
-    rt.click(SessionView::Terminal.key());
+    // A tab shows its terminal under the files.
+    rt.click("terminal-tab/2");
     frames(rt, 2);
-    assert_eq!(view(rt), Some(SessionView::Terminal));
+    assert_eq!(view(rt), Some(SessionView::Both));
+    assert_eq!(drawn_views(rt), ["session-files", "session-terminal"]);
+    assert_eq!(rt.focused_key().as_deref(), Some("terminal/2"));
+    // The last tab leaves the files.
+    rt.click("close-terminal/2");
+    frames(rt, 2);
+    assert_eq!(view(rt), Some(SessionView::Files));
+    assert_eq!(rt.focused_key().as_deref(), Some("pane-left/list"));
+    // The + starts a shell from there too.
+    rt.click(super::tabs::ADD_KEY);
+    frames(rt, 2);
+    assert_eq!(view(rt), Some(SessionView::Both));
+    assert_eq!(tabs(rt).0, vec![3]);
+}
+
+#[test]
+fn f6_goes_between_the_files_and_the_terminal() {
+    let Some((mut f, sink)) = fixture() else {
+        return;
+    };
+    let rt = &mut f.rt;
+    // Nothing to go to: the key is the program's.
+    press(rt, Key::Function(6), Mods::NONE);
+    assert_eq!(*sink.lock().unwrap(), b"\x1b[17~");
+    sink.lock().unwrap().clear();
+    press(rt, Key::Command('3'), ctrl());
+    assert_eq!(view(rt), Some(SessionView::Both));
+    assert_eq!(rt.focused_key().as_deref(), Some("terminal/1"));
+    press(rt, Key::Function(6), ctrl());
+    assert_eq!(rt.focused_key().as_deref(), Some("pane-left/list"));
+    press(rt, Key::Tab, Mods::NONE);
+    assert_eq!(rt.focused_key().as_deref(), Some("pane-right/list"));
+    press(rt, Key::Function(6), Mods::NONE);
+    assert_eq!(rt.focused_key().as_deref(), Some("terminal/1"));
+    press(rt, Key::Function(6), ctrl());
+    assert_eq!(rt.focused_key().as_deref(), Some("pane-right/list"));
+    // What is typed over the files doesn't reach the shell.
+    press(rt, Key::Text("x".into()), Mods::NONE);
+    press(rt, Key::Escape, Mods::NONE);
+    assert!(sink.lock().unwrap().is_empty());
+}
+
+#[test]
+fn activity_takes_the_place_of_the_terminal_and_gives_it_back() {
+    let Some((mut f, sink)) = fixture() else {
+        return;
+    };
+    let rt = &mut f.rt;
+    for shown in [SessionView::Terminal, SessionView::Both] {
+        rt.click(shown.key());
+        frames(rt, 2);
+        rt.click(crate::dock::TOGGLE);
+        frames(rt, 2);
+        assert!(rt.find(crate::dock::PANEL).is_some());
+        assert!(rt.find("session-terminal").is_none());
+        press(rt, Key::Text("x".into()), Mods::NONE);
+        assert!(sink.lock().unwrap().is_empty());
+        rt.click(crate::dock::TOGGLE);
+        frames(rt, 2);
+        assert_eq!(view(rt), Some(shown));
+        assert_eq!(rt.focused_key().as_deref(), Some("terminal/1"));
+        // Its tab does the same as the button.
+        rt.click(crate::dock::TOGGLE);
+        frames(rt, 2);
+        rt.click("terminal-tab/1");
+        frames(rt, 2);
+        assert_eq!(rt.focused_key().as_deref(), Some("terminal/1"));
+    }
+}
+
+/// The program in the terminal hears of one new size, not of each on the way.
+#[test]
+fn dragging_the_divider_resizes_the_terminal_once() {
+    let Some((mut f, _)) = fixture() else {
+        return;
+    };
+    let rt = &mut f.rt;
+    let rows = |rt: &Runtime<App>| {
+        let pane = rt.state.ws.terminal("a", 1).unwrap();
+        pane.grid_size().unwrap().rows
+    };
+    press(rt, Key::Command('3'), ctrl());
+    // The dock slides to its place.
+    frames(rt, 60);
+    let [x, y, w, _] = rect(rt, "dock-divider");
+    // The size has to settle before the drag, as it does for a hand.
+    std::thread::sleep(Duration::from_millis(150));
+    let before = rows(rt);
+    let (x, y) = (x + w / 2., y + 4.);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    let mut sizes = std::collections::BTreeSet::new();
+    let start = Instant::now();
+    for step in 1..=20 {
+        rt.pointer_move(x, y - 4. * step as f32);
+        frames(rt, 1);
+        sizes.insert(rows(rt));
+    }
+    let quick = start.elapsed() < Duration::from_millis(100);
+    rt.pointer_up(x, y - 80.);
+    settle(rt, |app| {
+        let pane = app.ws.terminal("a", 1).unwrap();
+        pane.grid_size().unwrap().rows > before + 3
+    });
+    sizes.remove(&before);
+    assert!(!quick || sizes.len() <= 1, "{before}: {sizes:?}");
+    assert_eq!(rt.state.ws.settings.files.dock_height, 316.);
+    // It is the same for every server and view, and a double click resets it.
+    rt.frame(1.);
+    for _ in 0..2 {
+        click_at(rt, (x, y - 80.));
+    }
+    assert_eq!(rt.state.ws.settings.files.dock_height, 236.);
 }
 
 #[test]
@@ -440,7 +547,11 @@ fn reduce_motion_switches_the_view_and_the_header_at_once() {
         rt.elements()
             .into_iter()
             .filter(|e| e.visible[1] < 700.)
-            .filter(|e| e.path.contains("session-body") || e.path.contains("session-actions"))
+            .filter(|e| {
+                ["session-body", "session-actions", "/dock/"]
+                    .iter()
+                    .any(|part| e.path.contains(part))
+            })
             .map(|e| (e.path, e.rect, e.opacity))
             .collect()
     };

@@ -85,7 +85,11 @@ pub enum PaneOut {
     /// "Run in External Terminal".
     RunExternal(String),
     /// "Open Terminal Here": a new integrated terminal tab running `command`.
-    TerminalHere(String),
+    /// The command that opens a shell in the folder.
+    TerminalHere {
+        command: String,
+        directory: PathBuf,
+    },
     /// A remote folder changed, so other views of the same server refresh it.
     Changed(Vec<PathBuf>),
     /// A move within one remote pane, checked against open edits first.
@@ -1064,7 +1068,10 @@ impl Pane {
             return;
         }
         match terminal_here_command(directory) {
-            Ok(command) => self.out.push(PaneOut::TerminalHere(command)),
+            Ok(command) => self.out.push(PaneOut::TerminalHere {
+                command,
+                directory: directory.to_owned(),
+            }),
             Err(error) => self.report_error(error),
         }
     }

@@ -17,12 +17,14 @@ pub struct FileLayout {
 pub enum Target {
     Split,
     Column(bool, SortColumn),
+    /// The top edge of the dock.
+    Dock,
 }
 
 pub struct Drag {
     pub target: Target,
     initial: f32,
-    /// The Files view's width, for the split.
+    /// The Files view's width, for the split, or how high the dock may get.
     width: f32,
     columns: [bool; 4],
     maximum: f32,
@@ -57,6 +59,7 @@ impl FileLayout {
     fn value(&self, target: Target) -> f32 {
         match target {
             Target::Split => self.settings.split_ratio,
+            Target::Dock => self.settings.dock_height,
             Target::Column(left, column) => width(self.pane(left).widths, column),
         }
     }
@@ -64,6 +67,7 @@ impl FileLayout {
     fn set(&mut self, target: Target, value: f32) {
         match target {
             Target::Split => self.settings.split_ratio = value,
+            Target::Dock => self.settings.dock_height = value,
             Target::Column(left, column) => {
                 let widths = &mut self.pane_mut(left).widths;
                 match column {
@@ -78,11 +82,16 @@ impl FileLayout {
         self.settings = self.settings.clamped();
     }
 
-    /// A press on a handle. `width` is the Files view's width.
+    /// A press on a handle. `width` is the Files view's width, or how high the
+    /// dock may get.
     pub fn begin(&mut self, target: Target, width: f32) {
         self.drag = Some(Drag {
             target,
-            initial: self.value(target),
+            // The window may show less of the dock than is saved.
+            initial: match target {
+                Target::Dock => self.value(target).min(width),
+                _ => self.value(target),
+            },
             width,
             columns: match target {
                 Target::Column(left, _) => self.columns[left as usize].0,
@@ -90,18 +99,19 @@ impl FileLayout {
             },
             maximum: match target {
                 Target::Column(left, _) => self.value(target) + self.columns[left as usize].1,
+                Target::Dock => width,
                 _ => f32::MAX,
             },
         });
     }
 
-    /// The pointer moved `dx` points since the press.
+    /// The pointer moved `dx` points since the press, or down for the dock.
     pub fn move_by(&mut self, dx: f32) {
         if let Some(drag) = &self.drag {
             let value = match drag.target {
                 Target::Split => drag.initial + dx / drag.width.max(1.),
                 // Metadata handles sit on the left edge of right-anchored columns.
-                Target::Column(..) => (drag.initial - dx).min(drag.maximum),
+                Target::Column(..) | Target::Dock => (drag.initial - dx).min(drag.maximum),
             };
             self.set(drag.target, value);
         }
@@ -127,6 +137,7 @@ impl FileLayout {
             target,
             match target {
                 Target::Split => 0.5,
+                Target::Dock => FilesSettings::DOCK_HEIGHT,
                 Target::Column(_, column) => width(ColumnWidths::default(), column),
             },
         );

@@ -490,14 +490,14 @@ impl Workspace {
                     })
                 });
             }
-            PaneOut::TerminalHere(command) => {
+            PaneOut::TerminalHere { command, directory } => {
                 let Some(server) = server else {
                     return;
                 };
                 if self.selected.as_deref() != Some(server.as_str()) {
                     self.select_session(&server, tx);
                 }
-                self.open_terminal_here(&server, &command, tx);
+                self.open_terminal_here(&server, &command, &directory, tx);
             }
             PaneOut::Changed(paths) => {
                 let Some(server) = server else {

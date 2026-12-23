@@ -125,9 +125,7 @@ impl Pages {
             let leaving: Vec<_> = self
                 .page()
                 .into_iter()
-                // The header's terminal buttons fold away inside their cut
-                // group as its width springs, as when switching the view.
-                .filter(|e| e.exiting && !e.path.contains("/terminal-group/"))
+                .filter(|e| e.exiting)
                 .map(|e| (e.path, e.text))
                 .collect();
             assert!(leaving.is_empty(), "{change}, frame {frame}: {leaving:#?}");
@@ -208,7 +206,7 @@ fn reduce_motion_shows_the_new_page_whole() {
             p.rt.click(&select_key("b"));
             p.rt.frame(0.);
             let faint = p.page().into_iter().find(|e| {
-                let part = e.text.is_some() && !e.path.contains("/terminal-group/");
+                let part = e.text.is_some();
                 part && e.opacity < 1.
             });
             assert!(faint.is_none(), "{from} to {to}: {faint:?}");

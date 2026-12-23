@@ -105,7 +105,7 @@ fn connect_agents_opens_with_apply_disabled_and_closes_with_escape() {
 }
 
 #[test]
-fn the_global_switch_updates_the_header_and_the_menu_without_a_restart() {
+fn the_global_switch_updates_the_header_without_a_restart() {
     let dir = private_dir();
     let mut rt = settled(dir.path(), vec![server("fixture", "Fixture", false)]);
     assert!(rt.find(HEADER).is_none());
@@ -128,8 +128,9 @@ fn the_global_switch_updates_the_header_and_the_menu_without_a_restart() {
         rt.update(|s, tx| s.ws.open_row_menu("fixture", 100., 100., tx));
         frames(&mut rt, 30);
         let item = |index: usize| format!("{}/{index}", server_menu::KEY);
-        assert_eq!(rt.find_by_role("menuitem", "MCP Access…").is_ok(), enabled);
-        let last = if enabled { 5 } else { 4 };
+        // The menu always has it.
+        assert!(rt.find_by_role("menuitem", "MCP Access…").is_ok());
+        let last = 5;
         assert!(rt.find(&item(last)).is_some());
         assert!(rt.find(&item(last + 1)).is_none());
         // Tab goes round inside the menu.
@@ -147,9 +148,7 @@ fn the_global_switch_updates_the_header_and_the_menu_without_a_restart() {
     }
     rt.update(|s, tx| s.ws.open_row_menu("fixture", 100., 100., tx));
     frames(&mut rt, 30);
-    for _ in 0..3 {
-        press(&mut rt, Key::Tab);
-    }
+    press(&mut rt, Key::Tab);
     press(&mut rt, Key::Enter);
     assert!(matches!(rt.state.ws.mcp.dialog, Some(View::Server(_))));
 }

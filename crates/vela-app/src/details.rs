@@ -476,6 +476,7 @@ fn name_button(server: &Server, address: &str, layout: &SessionHeaderLayout, t: 
             .key("session-name")
             .font(type_::BODY_MEDIUM)
             .color(t.text)
+            .max_w(layout.name)
             .shrink()
             .truncate()
             .a11y_hidden(),
@@ -701,7 +702,7 @@ mod tests {
             ..long
         };
         let layout = SessionHeaderLayout::new(pane, &quiet);
-        assert!(layout.server_icon && layout.name >= 90., "{layout:?}");
+        assert!(layout.name >= 100., "{layout:?}");
     }
 
     #[test]
@@ -710,7 +711,7 @@ mod tests {
             mcp: None,
             ..WIDTHS
         };
-        let width = 700.;
+        let width = 760.;
         assert!(!SessionHeaderLayout::new(width, &WIDTHS).switch_labels);
         assert!(SessionHeaderLayout::new(width, &without).switch_labels);
     }

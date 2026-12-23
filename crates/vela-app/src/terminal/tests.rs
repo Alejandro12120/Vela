@@ -778,8 +778,14 @@ fn a_new_terminal_on_another_server_goes_to_it() {
     frames(rt, 3);
     choose(rt, "b", "New Terminal");
     assert_eq!(rt.state.ws.selected.as_deref(), Some("b"));
-    assert_eq!(view(rt), Some(SessionView::Both));
-    let id = tabs(rt).1.expect("a tab");
+    let Some(Connection::Connected {
+        view, terminals, ..
+    }) = rt.state.ws.connections.get("b")
+    else {
+        panic!("b is connected");
+    };
+    assert_eq!(*view, SessionView::Both);
+    let id = terminals.active.expect("a tab");
     assert_eq!(rt.focused_key(), Some(format!("terminal/{id}")));
 }
 

@@ -351,7 +351,6 @@ fn the_dock_lays_out_the_tabs() {
     };
     let rt = &mut f.rt;
     assert!(rt.find("terminal-tab/1").is_some());
-    assert!(rt.find("open-external-terminal").is_some());
     rt.click(super::tabs::ADD_KEY);
     frames(rt, 2);
     assert_eq!(tabs(rt), (vec![1, 2], Some(2)));
@@ -364,7 +363,6 @@ fn the_dock_lays_out_the_tabs() {
     frames(rt, 2);
     assert_eq!(view(rt), Some(SessionView::Files));
     assert_eq!(drawn_views(rt), ["session-files"]);
-    assert!(rt.find("open-external-terminal").is_none());
     assert_eq!(tabs(rt).0, vec![2]);
     // A tab shows its terminal under the files.
     rt.click("terminal-tab/2");
@@ -539,7 +537,7 @@ fn reduce_motion_switches_the_view_and_the_header_at_once() {
         let rows = |pane: &crate::files::pane::Pane| {
             !pane.tree.rows.is_empty() && pane.tree.rows.iter().all(|row| row.entry().is_some())
         };
-        rows(&files.local) && rows(&files.remote)
+        rows(&files.local) && rows(files.remote.as_ref().unwrap())
     });
     frames(rt, 60);
     // The list also keeps a few rows below the window for a while.
@@ -762,6 +760,27 @@ fn a_servers_menu_acts_on_its_own_server() {
     choose(rt, "c", "Connect");
     assert_eq!(rt.state.ws.selected.as_deref(), Some("c"));
     assert_eq!(view(rt), Some(SessionView::Terminal));
+}
+
+/// Its page shows it, as "Connect" does.
+#[test]
+fn a_new_terminal_on_another_server_goes_to_it() {
+    let (Some((mut f, _)), Some(other)) = (three_servers(), SftpServer::start()) else {
+        return;
+    };
+    let rt = &mut f.rt;
+    let session = other.session.clone();
+    rt.update(move |s: &mut App, _| {
+        let files = s.ws.new_files("b", "b", session.clone(), "/".into());
+        let connection = connected(&session, SessionView::Files, files);
+        s.ws.connections.insert("b".into(), connection);
+    });
+    frames(rt, 3);
+    choose(rt, "b", "New Terminal");
+    assert_eq!(rt.state.ws.selected.as_deref(), Some("b"));
+    assert_eq!(view(rt), Some(SessionView::Both));
+    let id = tabs(rt).1.expect("a tab");
+    assert_eq!(rt.focused_key(), Some(format!("terminal/{id}")));
 }
 
 #[test]

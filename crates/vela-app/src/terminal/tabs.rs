@@ -138,7 +138,10 @@ impl Workspace {
     /// The remote folder new terminals start in: the remote pane's folder.
     pub fn remote_directory(&self, server: &str) -> Option<PathBuf> {
         match self.connections.get(server) {
-            Some(Connection::Connected { files, .. }) => Some(files.remote.directory().to_owned()),
+            Some(Connection::Connected { files, .. }) => files
+                .remote
+                .as_ref()
+                .map(|pane| pane.directory().to_owned()),
             _ => None,
         }
     }

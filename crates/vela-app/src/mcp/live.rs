@@ -335,6 +335,7 @@ impl Workspace {
             if let Connection::Connected { session, files, .. } = connection {
                 backend.sessions.insert(id.clone(), session.clone());
                 if self.selected.as_ref() == Some(id)
+                    && let Some(remote) = &files.remote
                     && self.mcp.config().is_some_and(|config| {
                         config.share_ui_context
                             && config.servers.get(id).is_some_and(|server| {
@@ -344,7 +345,7 @@ impl Workspace {
                 {
                     backend.context = Some((
                         id.clone(),
-                        vela_core::path::remote_text(files.remote.directory()).into_owned(),
+                        vela_core::path::remote_text(remote.directory()).into_owned(),
                     ));
                 }
             }
@@ -492,8 +493,10 @@ impl Workspace {
     }
 
     pub(super) fn refresh_for_agent(&mut self, id: &str) {
-        if let Some(Connection::Connected { files, .. }) = self.connections.get_mut(id) {
-            files.remote.refresh();
+        if let Some(Connection::Connected { files, .. }) = self.connections.get_mut(id)
+            && let Some(remote) = &mut files.remote
+        {
+            remote.refresh();
         }
     }
 

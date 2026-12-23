@@ -5,6 +5,7 @@ mod components;
 mod details;
 mod dev;
 mod dialogs;
+mod disconnected;
 mod dock;
 mod external_terminal;
 mod files;
@@ -265,19 +266,17 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     {
         layers.push(security::card(security, &t));
     }
-    if let Some(server) = ws.selected_server()
-        && let Some(Connection::Connected { files, view, .. }) = ws.connections.get(&server.id)
-    {
-        if view.shows_files() {
+    if let Some((owner, files)) = ws.page_files() {
+        if details::shows_files(ws) {
             layers.extend(files::view::menus(
                 files,
-                &ws.pickers(&server.id),
+                &ws.pickers(owner),
                 ws.terminals_shared.external.selected(),
                 &t,
             ));
         }
         if let Some(dialog) = &files.transfers.permissions {
-            layers.push(files::permissions::view(dialog, &server.id, &t));
+            layers.push(files::permissions::view(dialog, owner, &t));
         }
     }
     // A question that comes up while Go to is open waits for it to close.

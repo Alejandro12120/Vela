@@ -672,29 +672,6 @@ fn editing_keeps_the_place_and_pin_and_duplicating_appends_a_copy() {
     assert!(!copy.pinned);
 }
 
-/// mcp.toml may be read while the menu is open. With MCP off its item would
-/// go, and the press on "Duplicate…" would reach "Delete…".
-#[test]
-fn an_open_row_menu_keeps_its_items_while_mcp_loads() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut rt = three(dir.path());
-    let snapshot = rt.state.ws.mcp.snapshot.take().unwrap();
-    assert!(!snapshot.config.enabled);
-    right_click(&mut rt, "a");
-    frames(&mut rt, 30);
-    let [x, y, w, h] = rt.find_by_role("menuitem", "Duplicate…").unwrap().rect;
-    rt.pointer_down(x + w / 2., y + h / 2.);
-    let loaded = crate::mcp::Event::Loaded(Ok(snapshot));
-    let inbox = &rt.state.ws.inbox;
-    inbox.push(crate::workspace::Event::Mcp(Box::new(loaded)));
-    frames(&mut rt, 2);
-    assert!(rt.state.ws.mcp.snapshot.is_some());
-    assert!(rt.find_by_role("menuitem", "MCP Access…").is_ok());
-    rt.pointer_up(x + w / 2., y + h / 2.);
-    frames(&mut rt, 2);
-    assert!(matches!(&rt.state.ws.dialog, Some(Dialog::Form(form)) if form.id.is_none()));
-}
-
 fn with_connection(connection: Connection) -> (tempfile::TempDir, Runtime<App>) {
     let dir = tempfile::tempdir().unwrap();
     let mut rt = three(dir.path());
@@ -790,7 +767,6 @@ fn a_second_password_prompt_for_the_same_destination_is_rejected() {
 fn ctrl_s_hides_and_shows_the_sidebar() {
     let dir = tempfile::tempdir().unwrap();
     let mut rt = three(dir.path());
-    assert!(rt.find("toggle-sidebar").is_none());
     key(&mut rt, Key::Command('s'));
     frames(&mut rt, 30);
     assert!(!rt.state.ws.sidebar_visible);

@@ -11,7 +11,7 @@ use crate::{
     components::button,
     icons::{IconName, sized},
     theme::{Theme, type_},
-    workspace::{Connection, Workspace},
+    workspace::Workspace,
 };
 
 pub struct Filter {
@@ -123,10 +123,7 @@ impl Pane {
 impl Workspace {
     /// What an input method composes and writes over a focused file list.
     pub fn filter_ime(&mut self, ime: &Ime, tx: &mut Tx) -> bool {
-        let Some(id) = self.selected.as_ref() else {
-            return false;
-        };
-        let Some(Connection::Connected { files, .. }) = self.connections.get_mut(id) else {
+        let Some(files) = self.page_files_mut() else {
             return false;
         };
         let shown = files.left().id;

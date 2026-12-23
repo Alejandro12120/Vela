@@ -28,7 +28,7 @@ use crate::{
 /// tests that cut or copy take turns.
 static CLIPBOARD: Mutex<()> = Mutex::new(());
 
-fn clipboard() -> MutexGuard<'static, ()> {
+pub(crate) fn clipboard() -> MutexGuard<'static, ()> {
     CLIPBOARD
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -68,7 +68,7 @@ fn open(local: &Path, remote: &Path) -> Option<Fixture> {
     settle(&mut rt, |app| {
         let files = files_of(app);
         files.local.location.is_none()
-            && files.remote.location.is_none()
+            && files.remote.as_ref().unwrap().location.is_none()
             && files
                 .local
                 .tree
@@ -77,6 +77,8 @@ fn open(local: &Path, remote: &Path) -> Option<Fixture> {
                 .all(|row| row.entry().is_some())
             && files
                 .remote
+                .as_ref()
+                .unwrap()
                 .tree
                 .rows
                 .iter()
@@ -107,7 +109,7 @@ fn left(rt: &Runtime<App>) -> &Pane {
 }
 
 fn right(rt: &Runtime<App>) -> &Pane {
-    &files_of(&rt.state).remote
+    files_of(&rt.state).remote.as_ref().unwrap()
 }
 
 /// Runs `f` on a pane, then the workspace's handling of what it asked for.
@@ -117,7 +119,7 @@ fn update(rt: &mut Runtime<App>, left: bool, f: impl FnOnce(&mut Pane, &mut Tx) 
         let pane = if left {
             files.left_mut()
         } else {
-            &mut files.remote
+            files.remote.as_mut().unwrap()
         };
         f(pane, tx);
         s.ws.dispatch_files(tx);
@@ -1062,11 +1064,18 @@ fn applies_changed_bits_per_item_and_recursively() {
     assert_eq!(notice(rt).as_deref(), Some("Skipped 1 symbolic link"));
     // The listing refreshes, so the Permissions column shows the new mode.
     settle(rt, |app| {
-        files_of(app).remote.tree.rows.iter().any(|row| {
-            row.entry().is_some_and(|entry| {
-                entry.name == "a.txt" && entry.mode.map(|mode| mode & 0o7777) == Some(0o664)
+        files_of(app)
+            .remote
+            .as_ref()
+            .unwrap()
+            .tree
+            .rows
+            .iter()
+            .any(|row| {
+                row.entry().is_some_and(|entry| {
+                    entry.name == "a.txt" && entry.mode.map(|mode| mode & 0o7777) == Some(0o664)
+                })
             })
-        })
     });
 
     // Clearing others write recursively keeps execute on folders.
@@ -1351,7 +1360,9 @@ fn a_native_drag_dropped_inside_moves_or_copies_like_an_internal_one() {
     let copied = t.local.path().join("report.txt");
     settle(rt, |_| copied.exists());
     assert_eq!(fs::read_to_string(&copied).unwrap(), "report");
-    settle(rt, |app| files_of(app).remote.location.is_none());
+    settle(rt, |app| {
+        files_of(app).remote.as_ref().unwrap().location.is_none()
+    });
 
     // Out of the window and back, onto a folder of its own pane: a move of
     // the remote file, and the staged copy is not uploaded.
@@ -1680,7 +1691,9 @@ fn a_name_with_hidden_characters_is_shown_whole_and_deleted_as_it_is() {
     update(rt, false, |pane, _| pane.delete_selected());
     assert_eq!(drawn(rt, &format!("Delete “{shown}” from a?")), 1);
     rt.click("confirm-delete");
-    settle(rt, |app| files_of(app).remote.tree.rows.len() == 1);
+    settle(rt, |app| {
+        files_of(app).remote.as_ref().unwrap().tree.rows.len() == 1
+    });
     assert_eq!(names(&remote), [shown]);
 }
 

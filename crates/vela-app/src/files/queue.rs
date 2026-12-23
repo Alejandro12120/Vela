@@ -23,7 +23,7 @@ use vela_core::{
     },
 };
 
-use super::{edits::EditJob, finder::Purpose, staging, transfers::TransferOrigin};
+use super::{desk::DESK, edits::EditJob, finder::Purpose, staging, transfers::TransferOrigin};
 use crate::{
     dev,
     worker::Inbox,
@@ -581,6 +581,10 @@ impl Workspace {
         };
         row.name = title(&request);
         row.request = Some(request);
+        if owner == DESK {
+            // The page it was asked for on shows its questions.
+            row.follow = self.selected.clone();
+        }
         let key = self.queue.push(row);
         self.run_transfer(key, session, relay);
     }
@@ -657,12 +661,10 @@ impl Workspace {
             return;
         }
         let changed: Vec<PathBuf> = changed.into_iter().collect();
-        for connection in self.connections.values_mut() {
-            if let Connection::Connected { files, .. } = connection {
-                for pane in files.panes_mut() {
-                    if pane.server_id.as_deref() == server {
-                        pane.refresh_peer(&changed);
-                    }
+        for (_, files) in self.all_files_mut() {
+            for pane in files.panes_mut() {
+                if pane.server_id.as_deref() == server {
+                    pane.refresh_peer(&changed);
                 }
             }
         }
@@ -785,9 +787,12 @@ impl Workspace {
     // ----- Copies prepared for the clipboard or a drag -----
 
     pub fn track_stage(&mut self, owner: &str, id: JobId, cancel: Cancel, purpose: Purpose) {
-        let place = self
-            .session(owner)
-            .map_or(Place::Computer, |session| self.place(session, owner));
+        let session = if owner == DESK {
+            self.desk_session()
+        } else {
+            self.session(owner)
+        };
+        let place = session.map_or(Place::Computer, |session| self.place(session, owner));
         let mut row = Row::new(owner, place, Place::Computer, Direction::Download, cancel);
         row.staging = Some(purpose);
         row.job = Some(id);

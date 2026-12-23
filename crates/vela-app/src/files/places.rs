@@ -98,7 +98,7 @@ impl Workspace {
     fn right_picker(&self, owner: &str) -> Picker {
         let server = self.servers.iter().find(|server| server.id == owner);
         let open = matches!(self.connections.get(owner),
-            Some(Connection::Connected { files, .. }) if files.remote.source_menu);
+            Some(Connection::Connected { files, .. }) if files.remote.as_ref().is_some_and(|pane| pane.source_menu));
         Picker {
             icon: server_icons::glyph(server.and_then(|server| server.icon.as_deref())),
             label: server.map_or("Remote", Server::display_name).to_owned(),
@@ -157,8 +157,9 @@ impl Workspace {
         // Stay in the pane the choice was made in.
         if let Some(Connection::Connected { files, view, .. }) = self.connections.get(&server)
             && *view != SessionView::Terminal
+            && let Some(pane) = &files.remote
         {
-            tx.focus(files.remote.list_key(), false);
+            tx.focus(pane.list_key(), false);
         }
     }
 }

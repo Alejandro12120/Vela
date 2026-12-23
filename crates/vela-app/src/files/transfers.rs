@@ -35,7 +35,7 @@ use crate::{
     icons::{IconName, icon, sized},
     theme::{Theme, type_},
     worker::Inbox,
-    workspace::{Connection, Workspace},
+    workspace::Workspace,
 };
 
 /// Height of a one-line strip notice, set by its dismiss button.
@@ -54,6 +54,7 @@ pub struct Deletion {
 
 /// A conflict of a move inside a pane. Those of transfers are in the queue.
 struct PendingConflict {
+    pane: u64,
     conflict: Conflict,
     allow_overwrite: bool,
 }
@@ -99,6 +100,15 @@ impl Transfers {
     pub fn attach(&mut self, owner: &str, queue: Inbox<EditJob>) {
         self.owner = owner.to_owned();
         self.queue = queue;
+    }
+
+    /// Pane `id` went with its connection: so does what it asked and said.
+    pub fn forget_pane(&mut self, id: u64) {
+        self.conflicts.retain(|conflict| conflict.pane != id);
+        self.deletion.take_if(|deletion| deletion.pane == id);
+        self.permissions.take_if(|dialog| dialog.pane() == id);
+        self.error = None;
+        self.finder_notice = None;
     }
 
     pub fn has_dialog(&self) -> bool {
@@ -208,11 +218,7 @@ impl Transfers {
     /// Moves `files` within `source`, asking about conflicts; `pane` then
     /// refreshes the folders involved.
     pub fn move_paths(&mut self, source: Source, files: MoveFiles, pane: u64) {
-        let MoveFiles {
-            sources,
-            folder,
-            also_refresh,
-        } = files;
+        let MoveFiles { sources, folder } = files;
         self.inbox.spawn_with("move", move |inbox| {
             let ask_inbox = inbox.clone();
             let outcome = crate::worker::block_on(move_paths::run(
@@ -222,6 +228,7 @@ impl Transfers {
                 |conflict, allow_overwrite| {
                     ask_inbox.push(Box::new(move |files: &mut Files, _: &mut Tx| {
                         files.transfers.conflicts.push(PendingConflict {
+                            pane,
                             conflict,
                             allow_overwrite,
                         });
@@ -230,15 +237,13 @@ impl Transfers {
                 },
             ));
             inbox.push(Box::new(move |files: &mut Files, _: &mut Tx| {
+                // The pane may have gone with its connection.
+                let Some(pane) = files.pane_mut(pane) else {
+                    return;
+                };
+                pane.refresh_after_move(outcome.parents, outcome.moved);
                 files.transfers.error =
                     (!outcome.errors.is_empty()).then(|| outcome.errors.join("\n"));
-                if let Some(peer) = also_refresh.and_then(|peer| files.pane_mut(peer)) {
-                    let changed: Vec<_> = outcome.parents.iter().cloned().collect();
-                    peer.refresh_peer(&changed);
-                }
-                if let Some(pane) = files.pane_mut(pane) {
-                    pane.refresh_after_move(outcome.parents, outcome.moved);
-                }
             }));
         });
     }
@@ -286,10 +291,11 @@ impl Transfers {
             }
             let pane = deletion.pane;
             Box::new(move |files: &mut Files, _: &mut Tx| {
+                let Some(pane) = files.pane_mut(pane) else {
+                    return;
+                };
+                pane.refresh_changed(parents, None);
                 files.transfers.error = (!errors.is_empty()).then(|| errors.join("\n"));
-                if let Some(pane) = files.pane_mut(pane) {
-                    pane.refresh_changed(parents, None);
-                }
             })
         });
     }
@@ -395,14 +401,12 @@ impl Workspace {
     }
 }
 
-/// The conflict or delete confirmation over the window, if the selected
-/// server's page has one to show.
+/// The conflict or delete confirmation over the window, if the page has one to
+/// show.
 pub fn dialog(ws: &Workspace, t: &Theme) -> Option<El> {
-    let server = ws.selected.as_deref()?;
-    let files = match ws.connections.get(server) {
-        Some(Connection::Connected { files, .. }) => Some(&files.transfers),
-        _ => None,
-    };
+    let page = ws.page_files();
+    let server = page.map_or("", |(owner, _)| owner);
+    let files = page.map(|(_, files)| &files.transfers);
     if files.is_some_and(|files| files.permissions.is_some()) {
         return None;
     }

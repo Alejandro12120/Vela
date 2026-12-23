@@ -84,7 +84,7 @@ impl Fixture {
         let destination = self.remote("");
         self.rt.update(move |s, _| {
             let session = s.ws.session("a").unwrap().clone();
-            let pane = s.ws.files_mut("a").unwrap().remote.id;
+            let pane = s.ws.files_mut("a").unwrap().remote.as_ref().unwrap().id;
             let spec = Spec {
                 direction: Direction::Upload,
                 sources,
@@ -273,7 +273,7 @@ fn a_relay_waits_for_both_servers() {
             sources: vec![source],
             destination,
         };
-        let pane = s.ws.files_mut("a").unwrap().remote.id;
+        let pane = s.ws.files_mut("a").unwrap().remote.as_ref().unwrap().id;
         s.ws.start_transfer("a", origin, spec, pane);
     });
     assert_eq!((f.row().from.name(), f.row().to.name()), ("Bravo", "Alpha"));

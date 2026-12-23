@@ -51,7 +51,14 @@ fn open(root: &Path, more: Vec<Server>) -> Option<Fixture> {
         s.ws.focus_session(tx);
     });
     settle(&mut rt, |app| {
-        files(app).remote.tree.loaded_entries().next().is_some()
+        files(app)
+            .remote
+            .as_ref()
+            .unwrap()
+            .tree
+            .loaded_entries()
+            .next()
+            .is_some()
     });
     Some(Fixture {
         rt,
@@ -171,7 +178,7 @@ fn a_listed_file_is_shown_in_its_pane() {
     search(&mut f.rt, "nginx");
     assert_eq!(found(&f.rt), ["nginx.conf"]);
     key(&mut f.rt, Key::Enter);
-    let pane = &files(&f.rt.state).remote;
+    let pane = files(&f.rt.state).remote.as_ref().unwrap();
     let list = pane.list_key();
     let row = pane.tree.cursor_index().map(|at| &pane.tree.rows[at]);
     assert_eq!(&**row.unwrap().path(), root.path().join("nginx.conf"));
@@ -199,7 +206,7 @@ fn a_file_listed_meanwhile_is_found() {
         let Some(Connection::Connected { files, .. }) = s.ws.connections.get_mut("a") else {
             return;
         };
-        files.remote.refresh();
+        files.remote.as_mut().unwrap().refresh();
     });
     settle(&mut f.rt, |app| {
         let palette = app.ws.palette.as_ref().unwrap();

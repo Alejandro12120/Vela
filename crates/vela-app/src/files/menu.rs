@@ -125,6 +125,8 @@ struct Around<'a> {
     copy_icon: IconName,
     /// Where a copy goes, by name. None while nothing can be copied there.
     destination: Option<&'a str>,
+    /// There is no other pane: the server isn't connected.
+    alone: bool,
     hidden_shown: bool,
     /// Whether there is somewhere to go forward to, in a pane too narrow for
     /// that button.
@@ -174,16 +176,18 @@ fn groups(
             on_row && permissions == PermissionsItem::Enabled,
         ));
     }
-    selection.push(Item::new(
-        Action::Copy,
-        around.copy_icon,
-        around.destination.map_or_else(
-            || "Copy to Other Pane".to_owned(),
-            |name| format!("Copy to {name}"),
-        ),
-        "F5",
-        on_row && selected > 0 && around.destination.is_some(),
-    ));
+    if !around.alone {
+        selection.push(Item::new(
+            Action::Copy,
+            around.copy_icon,
+            around.destination.map_or_else(
+                || "Copy to Other Pane".to_owned(),
+                |name| format!("Copy to {name}"),
+            ),
+            "F5",
+            on_row && selected > 0 && around.destination.is_some(),
+        ));
+    }
     let mut start = Vec::new();
     if run != RunState::Hidden {
         start.push(Item::new(
@@ -277,6 +281,7 @@ pub fn view(
         Around {
             copy_icon: pane.copy_icon(),
             destination,
+            alone: pane.alone,
             hidden_shown: pane.tree.show_hidden,
             forward: (pane.width < super::view::WIDE)
                 .then(|| pane.target(Navigation::Forward).is_some()),
@@ -389,6 +394,7 @@ mod tests {
             Around {
                 copy_icon: IconName::Copy,
                 destination: Some("web-2"),
+                alone: false,
                 hidden_shown: false,
                 forward: None,
             },

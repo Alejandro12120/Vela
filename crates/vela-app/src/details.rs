@@ -1,5 +1,4 @@
-//! The content pane: the selected server before connecting (name, endpoint,
-//! connecting spinner, error banner and actions) and the connected header, one
+//! The content pane: the window without a server, and the server's header, one
 //! row with the server's name, its address, the key exchange, MCP access,
 //! Agents, the switch between Files, Both and Terminal and the ⋯ menu, then the
 //! files and the dock.
@@ -163,24 +162,7 @@ fn sidebar_button(ws: &Workspace, t: &Theme) -> El {
         .on_press(|s: &mut App| s.ws.toggle_sidebar())
 }
 
-/// The Agents button and the server's MCP button on a page before connecting.
-fn mcp_actions(ws: &Workspace, id: &str, agents: Option<El>, t: &Theme) -> Option<El> {
-    let status = ws.mcp_header_status(id);
-    let access = ws
-        .shows_mcp(&status)
-        .then(|| crate::mcp::header_button(id, &status, true, t));
-    (agents.is_some() || access.is_some()).then(|| {
-        row()
-            .key("mcp-actions")
-            .child_exit(Transition::none())
-            .items_center()
-            .gap(4.)
-            .children(agents)
-            .children(access)
-    })
-}
-
-fn action(id: &str, label: &'static str, t: &Theme) -> El {
+pub fn action(id: &str, label: &'static str, t: &Theme) -> El {
     let id = id.to_owned();
     icon_text_button(
         "connect",
@@ -197,7 +179,7 @@ fn action(id: &str, label: &'static str, t: &Theme) -> El {
     .on_press(move |s: &mut App, tx: &mut Tx| s.ws.connect(&id, tx))
 }
 
-fn spinner_row(key: &'static str, label: &str, t: &Theme) -> El {
+pub fn spinner_row(key: &'static str, label: &str, t: &Theme) -> El {
     row()
         .key(format!("{key}/row"))
         .items_center()
@@ -243,7 +225,7 @@ pub fn error_message(error: &Error) -> (&'static str, Option<&str>, bool, bool) 
     }
 }
 
-fn error_banner(ws: &Workspace, id: &str, error: &Error, t: &Theme) -> El {
+pub fn error_banner(ws: &Workspace, id: &str, error: &Error, t: &Theme) -> El {
     let (message, extra, changed, can_edit) = error_message(error);
     let mut banner = col()
         .key("error-banner")
@@ -344,21 +326,17 @@ fn error_banner(ws: &Workspace, id: &str, error: &Error, t: &Theme) -> El {
 
 /// The panel behind the details, which also fills their part of the title bar.
 pub fn background(ws: &Workspace, t: &Theme) -> Color {
-    let connected = ws
-        .selected
-        .as_ref()
-        .is_some_and(|id| matches!(ws.connections.get(id), Some(Connection::Connected { .. })));
-    if t.glassy && !connected {
+    if t.glassy && ws.selected_server().is_none() {
         t.chrome(t.background)
     } else {
         t.chrome(t.panel)
     }
 }
 
-/// The page of the selected server. The connected page and the one before
-/// connecting have a key each, so a change between them drops the old page at
-/// once. The new one fades in over the panel or, on glass, is whole from the
-/// first frame, for the reasons given in [`body`].
+/// The page of the selected server, or the one without any. They have a key
+/// each, so a change between them drops the old page at once. The new one fades
+/// in over the panel or, on glass, is whole from the first frame, for the
+/// reasons given in [`body`].
 pub fn view(ws: &Workspace, t: &Theme, cx: &mut Cx<App>) -> El {
     let (key, page) = match ws.selected_server() {
         Some(server)
@@ -369,7 +347,9 @@ pub fn view(ws: &Workspace, t: &Theme, cx: &mut Cx<App>) -> El {
         {
             ("page/session", connected(ws, server, t, cx))
         }
-        _ => ("page/details", unconnected(ws, t)),
+        // The same page, for the left pane to stay as the server connects.
+        Some(server) => ("page/session", crate::disconnected::view(ws, server, t, cx)),
+        None => ("page/details", empty(ws, t)),
     };
     let mut main = col()
         .key("main")
@@ -403,17 +383,14 @@ pub fn view(ws: &Workspace, t: &Theme, cx: &mut Cx<App>) -> El {
 }
 
 /// Whether the page has more than its header: all but the Terminal view.
-fn shows_files(ws: &Workspace) -> bool {
+pub fn shows_files(ws: &Workspace) -> bool {
     let session = ws.selected.as_ref().and_then(|id| ws.connections.get(id));
     !matches!(session, Some(Connection::Connected { view, .. }) if !view.shows_files())
 }
 
-/// The server before connecting, or the hint while none is selected. Its parts
-/// have keys and go at once, so one that comes or goes above another never
-/// leaves a fading copy where the other now is.
 /// A part of the page before connecting. It fades in, except under Reduce
 /// Motion, where Rune would still fade it.
-fn arriving(ws: &Workspace, el: El) -> El {
+pub fn arriving(ws: &Workspace, el: El) -> El {
     if ws.environment.get().reduced_motion {
         motion::fade_in(el, 0., true)
     } else {
@@ -421,7 +398,25 @@ fn arriving(ws: &Workspace, el: El) -> El {
     }
 }
 
-fn unconnected(ws: &Workspace, t: &Theme) -> El {
+/// The problem with `servers.toml`, where there is no other place for it.
+pub fn config_error(ws: &Workspace, t: &Theme) -> Option<El> {
+    ws.config_error.map(|error| {
+        text(error)
+            .key("config-error")
+            .font(type_::BODY)
+            .color(t.danger)
+            .wrap()
+            .w_full()
+            .padding(12.)
+            .radius(8.)
+            .fill(t.danger_bg)
+    })
+}
+
+/// What a window without a server says. Its parts have keys and go at once, so
+/// one that comes or goes above another never leaves a fading copy where the
+/// other now is.
+fn empty(ws: &Workspace, t: &Theme) -> El {
     let part = |el| arriving(ws, el);
     let mut panel = col().padding(24.).child_exit(Transition::none());
     if t.glassy {
@@ -430,131 +425,34 @@ fn unconnected(ws: &Workspace, t: &Theme) -> El {
     if !ws.sidebar_visible {
         panel = panel.child(sidebar_button(ws, t));
     }
-    if let Some(error) = ws.config_error {
-        panel = panel.child(
-            text(error)
-                .key("config-error")
-                .font(type_::BODY)
-                .color(t.danger)
-                .wrap()
-                .w_full()
-                .padding(12.)
-                .radius(8.)
-                .fill(t.danger_bg),
-        );
-    }
+    panel = panel.children(config_error(ws, t));
     let agents = crate::mcp::live::agents_button(ws, true, t);
-    let Some(server) = ws.selected_server() else {
-        panel = panel.children(agents.map(El::self_start));
-        if let Some(page) = crate::first_run::view(ws, t) {
-            return panel.child(part(page));
-        }
-        let hint = if ws.loading {
-            "Loading servers…"
-        } else if ws.servers.is_empty() {
-            "Add a server to get started"
-        } else {
-            "Connect to a server to get started"
-        };
-        if ws.config_error.is_none() {
-            panel = panel.child(part(
-                el().key("details-hint")
-                    .grow(1.)
-                    .w_full()
-                    .center()
-                    .child(text(hint).font(type_::BODY).color(t.secondary_text)),
-            ));
-        }
-        return panel;
-    };
-    let id = &server.id;
-    let header = row()
-        .key("details-header")
-        .w_full()
-        .items_start()
-        .justify_between()
-        .gap(12.)
-        .child(
-            col()
-                .grow(1.)
-                .shrink()
-                .min_w(0.)
-                .child(
-                    text(server.display_name())
-                        .font(type_::HEADING)
-                        .color(t.text)
-                        .truncate(),
-                )
-                .child(
-                    text(format!("{}@{}", server.user, server.host))
-                        .font(type_::BODY)
-                        .color(t.secondary_text)
-                        .truncate(),
-                ),
-        )
-        .children(mcp_actions(ws, id, agents, t));
-    let mut details = col()
-        .key("details")
-        .child_exit(Transition::none())
-        .w_full()
-        .mt(8.)
-        .gap(12.)
-        .items_start()
-        .child(header);
-    if let Some(warning) = ws.warnings.get(id) {
-        details = details.child(part(motion::appear(
-            text(warning.clone())
-                .key("ssh-warning")
-                .font(type_::BODY)
-                .color(t.warning)
-                .wrap()
-                .w_full()
-                .padding(12.)
-                .radius(8.)
-                .fill(t.warning_bg),
-            -4.,
-            t.still,
-        )));
+    panel = panel.children(agents.map(El::self_start));
+    if let Some(page) = crate::first_run::view(ws, t) {
+        return panel.child(part(page));
     }
-    details = match ws.connections.get(id) {
-        Some(connection @ Connection::Connecting { attempt, .. }) => {
-            let mut state =
-                details.child(part(spinner_row("connecting-spinner", "Connecting…", t)));
-            if connection.can_cancel() {
-                let server_id = id.clone();
-                state = state.child(part(motion::appear(
-                    icon_text_button(
-                        "cancel-connect",
-                        IconName::Close,
-                        "Cancel",
-                        Variant::Secondary,
-                        None,
-                        t,
-                    )
-                    .key(format!("cancel-connect/{attempt}"))
-                    .on_press(move |s: &mut App, tx: &mut Tx| s.ws.cancel_connect(&server_id, tx)),
-                    4.,
-                    t.still,
-                )));
-            }
-            state
-        }
-        Some(Connection::Disconnecting) => details.child(part(spinner_row(
-            "disconnecting-spinner",
-            "Disconnecting…",
-            t,
-        ))),
-        Some(Connection::Connected { .. }) => details,
-        Some(Connection::Error(error)) => details.child(part(error_banner(ws, id, error, t))),
-        None if ws.client.is_some() => details.child(part(action(id, "Connect", t))),
-        None => details.child(part(
-            text("Couldn't start the SSH client.")
-                .key("client-error")
-                .font(type_::BODY)
-                .color(t.danger),
-        )),
+    let hint = if ws.loading {
+        "Loading servers…"
+    } else if ws.servers.is_empty() {
+        "Add a server to get started"
+    } else {
+        "Connect to a server to get started"
     };
-    panel.child(part(details))
+    if ws.config_error.is_none() {
+        panel = panel.child(part(
+            el().key("details-hint")
+                .grow(1.)
+                .w_full()
+                .center()
+                .child(text(hint).font(type_::BODY).color(t.secondary_text)),
+        ));
+    }
+    panel
+}
+
+/// The key of what is under the header, for as long as the page shows `files`.
+pub fn content_key(files: &crate::files::Files) -> String {
+    format!("session-content/{}", files.local.id)
 }
 
 /// The server's icon and name, which open Go to.
@@ -594,12 +492,12 @@ fn name_button(server: &Server, address: &str, layout: &SessionHeaderLayout, t: 
         .on_press(|s: &mut App, tx: &mut Tx| s.ws.open_palette(tx))
 }
 
-/// The connected server's header.
-fn session_header(
+/// The server's header, with its connection's key exchange and view switch
+/// while it has one.
+pub fn session_header(
     ws: &Workspace,
     server: &Server,
-    security: &Security,
-    view: SessionView,
+    session: Option<(&Security, SessionView)>,
     pane_width: f32,
     t: &Theme,
 ) -> El {
@@ -610,10 +508,10 @@ fn session_header(
         &HeaderWidths {
             name: label_width(server.display_name(), 13.),
             address: label_width(&address, 13.),
-            security: security.widths(),
+            security: session.map_or([0.; 2], |(security, _)| security.widths()),
             mcp: mcp.as_ref().map(crate::mcp::header_widths),
             agents: crate::mcp::live::agents_widths(ws),
-            switch: [false, true].map(session_switch::width),
+            switch: session.map_or([0.; 2], |_| [false, true].map(session_switch::width)),
         },
     );
     // Whatever the name leaves. It is cut at its own edge, which springs.
@@ -645,30 +543,43 @@ fn session_header(
         .child(sidebar_button(ws, t))
         .child(name_button(server, &address, &layout, t))
         .child(place)
-        .child(security::indicator(
-            security,
-            layout.security_label,
-            t,
-            |s: &mut App, hovered, _: &mut Tx| s.ws.security_hover = hovered,
-        ))
+        .children(session.map(|(security, _)| {
+            let indicator = security::indicator(
+                security,
+                layout.security_label,
+                t,
+                |s: &mut App, hovered, _: &mut Tx| s.ws.security_hover = hovered,
+            );
+            arriving(ws, indicator)
+        }))
         .children(
             mcp.map(|status| crate::mcp::header_button(&server.id, &status, layout.mcp_label, t)),
         )
         .children(crate::mcp::live::agents_button(ws, layout.agents_label, t))
-        .child(
-            session_switch(
+        .children(session.map(|(_, view)| {
+            let switch = session_switch(
                 view,
                 !layout.switch_labels,
                 t,
                 |s: &mut App, view, tx: &mut Tx| s.ws.switch_session_view(view, tx),
-            )
-            .ml(SWITCH_GAP - HEADER_GAP),
-        )
+            );
+            arriving(ws, switch.ml(SWITCH_GAP - HEADER_GAP))
+        }))
         .child(crate::server_menu::header_button(ws, t));
     if t.glassy {
         header = header.fill(t.chrome(t.panel));
     }
     header
+}
+
+/// The width right of the sidebar.
+pub fn page_width(ws: &Workspace, cx: &mut Cx<App>) -> f32 {
+    let sidebar = if ws.sidebar_visible {
+        crate::sidebar::WIDTH
+    } else {
+        0.
+    };
+    cx.window_width() - sidebar
 }
 
 fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El {
@@ -682,31 +593,19 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
     else {
         return el();
     };
-    let sidebar_width = if ws.sidebar_visible {
-        crate::sidebar::WIDTH
-    } else {
-        0.
-    };
-    let pane_width = cx.window_width() - sidebar_width;
     let current = *view;
     let still = ws.environment.get().reduced_motion;
-    let header = session_header(ws, server, security, current, pane_width, t);
-    // What is under the header belongs to this server: another server's rows
-    // and tabs replace it at once. The header stays, for its widths to spring
-    // to the new names.
+    let header = session_header(ws, server, Some((security, current)), page_width(ws, cx), t);
+    // What is under the header belongs to these files: another server's rows
+    // and tabs replace it at once, and the files stay as their server connects
+    // or goes. The header stays, for its widths to spring to the new names.
     let mut content = col()
-        .key(format!("session-content/{}", server.id))
+        .key(content_key(files))
         .child_exit(Transition::none())
         .w_full();
     if current.shows_files() {
-        let view = crate::files::view::view(
-            files,
-            &server.id,
-            &ws.files_layout,
-            &ws.pickers(&server.id),
-            still,
-            t,
-        );
+        let view =
+            crate::files::view::view(files, &ws.files_layout, &ws.pickers(&server.id), still, t);
         content =
             content
                 .grow(1.)
@@ -727,7 +626,7 @@ fn connected(ws: &Workspace, server: &Server, t: &Theme, cx: &mut Cx<App>) -> El
 /// The files. After a switch from the terminal they fade in over the panel.
 /// Frosted glass has no panel behind them: the bare backdrop would flash, so
 /// there they are whole from the first frame.
-fn body(mut view: El, still: bool, t: &Theme) -> El {
+pub fn body(mut view: El, still: bool, t: &Theme) -> El {
     if !t.glassy {
         view = view.fill(t.panel);
     }

@@ -5,10 +5,16 @@
 use std::{path::PathBuf, time::Duration};
 
 use rune::Tx;
-use vela_core::{Session, settings::SortColumn, text::visible};
+use vela_core::{
+    Session,
+    config::Server,
+    settings::{FileSort, SortColumn},
+    text::visible,
+};
 
 use super::{
     Files, Pane, PaneOut, Source,
+    desk::DESK,
     menu::Action,
     permissions::{PermissionsDialog, Target},
     places::{Choice, Picker},
@@ -20,58 +26,33 @@ use crate::{
 };
 
 impl Workspace {
-    pub fn files_mut(&mut self, server: &str) -> Option<&mut Files> {
-        match self.connections.get_mut(server) {
-            Some(Connection::Connected { files, .. }) => Some(files),
-            _ => None,
-        }
-    }
-
-    /// The server whose Files view holds pane `id`.
+    /// The server whose Files view holds pane `id`, or [`DESK`].
     pub fn pane_owner(&self, id: u64) -> Option<String> {
-        self.connections
-            .iter()
-            .find_map(|(server, connection)| match connection {
-                Connection::Connected { files, .. } if files.pane(id).is_some() => {
-                    Some(server.clone())
-                }
-                _ => None,
-            })
+        self.all_files()
+            .find(|(_, files)| files.pane(id).is_some())
+            .map(|(owner, _)| owner.to_owned())
     }
 
     pub fn files_for_pane(&mut self, id: u64) -> Option<&mut Files> {
-        self.connections
-            .values_mut()
-            .find_map(|connection| match connection {
-                Connection::Connected { files, .. } if files.pane(id).is_some() => {
-                    Some(&mut **files)
-                }
-                _ => None,
-            })
+        self.all_files_mut()
+            .map(|(_, files)| files)
+            .find(|files| files.pane(id).is_some())
     }
 
     pub fn file_pane(&self, id: u64) -> Option<&Pane> {
-        self.connections
-            .values()
-            .find_map(|connection| match connection {
-                Connection::Connected { files, .. } => files.pane(id),
-                _ => None,
-            })
+        self.all_files().find_map(|(_, files)| files.pane(id))
     }
 
     pub fn is_own_drag(&self, id: u64, paths: &[PathBuf]) -> bool {
-        self.connections.values().any(|connection| {
-            matches!(connection, Connection::Connected { files, .. }
-                if files.pane(id).is_some() && files.is_own_drag(paths))
-        })
+        self.all_files()
+            .any(|(_, files)| files.pane(id).is_some() && files.is_own_drag(paths))
     }
 
     /// The window lost the focus. With focus following the pointer, that is
     /// how a payload drag hears that it left the window, before Rune cancels it.
     pub fn files_blurred(&mut self) {
-        for connection in self.connections.values() {
-            if let Connection::Connected { files, .. } = connection
-                && let Some((id, paths)) = &files.payload_drag
+        for (_, files) in self.all_files() {
+            if let Some((id, paths)) = &files.payload_drag
                 && let Some(pane) = files.pane(*id)
             {
                 pane.drag_left_window(paths);
@@ -81,32 +62,6 @@ impl Workspace {
 
     pub fn file_pane_mut(&mut self, id: u64) -> Option<&mut Pane> {
         self.files_for_pane(id)?.pane_mut(id)
-    }
-
-    /// A new connection's Files view, with the `VELA_DEV_*` actions armed.
-    pub fn new_files(
-        &mut self,
-        id: &str,
-        name: &str,
-        session: Session,
-        path: PathBuf,
-    ) -> Box<Files> {
-        self.queue_connected(id);
-        let memory = self.pane_memory.entry(id.to_owned()).or_default().clone();
-        let mut files = Files::new(
-            session,
-            name,
-            path,
-            memory,
-            self.inbox.sibling(),
-            self.finder.clone(),
-        );
-        files.remote.server_id = Some(id.to_owned());
-        files.transfers.attach(id, self.queue.inbox.clone());
-        let sort = self.files_layout.pane(false).sort;
-        files.remote.tree.set_sort(sort);
-        files.local.tree.set_sort(self.files_layout.pane(true).sort);
-        Box::new(files)
     }
 
     /// F5 or the toolbar's copy button.
@@ -132,19 +87,17 @@ impl Workspace {
     }
 
     fn apply_files_sort(&mut self) {
-        let left = self.files_layout.pane(true).sort;
-        let right = self.files_layout.pane(false).sort;
-        for connection in self.connections.values_mut() {
-            if let Connection::Connected { files, .. } = connection {
-                for pane in files.panes_mut() {
-                    let sort = if pane.left { left } else { right };
-                    if pane.tree.sort != sort {
-                        pane.tree.set_sort(sort);
-                        pane.check_copy_selection();
-                    }
-                }
-            }
+        let layout = &self.files_layout;
+        let sorts = [layout.pane(false).sort, layout.pane(true).sort];
+        for (_, files) in self.all_files_mut() {
+            sort_panes(files, sorts);
         }
+    }
+
+    /// Sorts new panes as the others of their side.
+    pub fn sort_new(&self, files: &mut Files) {
+        let layout = &self.files_layout;
+        sort_panes(files, [layout.pane(false).sort, layout.pane(true).sort]);
     }
 
     /// Saves `[files]` once a drag or a sort committed a change.
@@ -159,9 +112,31 @@ impl Workspace {
 
     // ----- The left pane's source -----
 
-    /// The left pane's picker for the connection `owner`.
+    /// What the left pane of `owner` shows, when it is not this computer.
+    fn left_source(&self, owner: &str) -> Option<&String> {
+        if owner == DESK {
+            let (id, _) = self.desk.as_ref()?.left_server.as_ref()?;
+            return Some(id);
+        }
+        self.left_sources.get(owner)
+    }
+
+    /// The servers `owner`'s left pane can show: any other one or, on the desk,
+    /// those that are open, as choosing there never connects.
+    fn left_servers(&self, owner: &str) -> impl Iterator<Item = &Server> {
+        self.servers.iter().filter(move |server| {
+            server.id != owner
+                && (owner != DESK
+                    || matches!(
+                        self.connections.get(&server.id),
+                        Some(Connection::Connected { .. })
+                    ))
+        })
+    }
+
+    /// The left pane's picker for the connection `owner`, or for the desk.
     pub fn left_picker(&self, owner: &str) -> Picker {
-        let selected = self.left_sources.get(owner);
+        let selected = self.left_source(owner);
         let server = selected.and_then(|id| self.servers.iter().find(|server| &server.id == id));
         let connecting = selected
             .and_then(|id| self.connections.get(id))
@@ -176,19 +151,16 @@ impl Workspace {
         };
         let choices = (self.left_menu.as_deref() == Some(owner)).then(|| {
             std::iter::once(Choice::local())
-                .chain(
-                    self.servers
-                        .iter()
-                        .filter(|server| server.id != owner)
-                        .map(Choice::server),
-                )
+                .chain(self.left_servers(owner).map(Choice::server))
                 .collect()
         });
         Picker {
             icon: server.map_or(&crate::icons::svg::LAPTOP, |server| {
                 crate::server_icons::glyph(server.icon.as_deref())
             }),
-            enabled: true,
+            enabled: owner != DESK
+                || selected.is_some()
+                || self.left_servers(owner).next().is_some(),
             label,
             selected: selected.cloned(),
             choices,
@@ -203,16 +175,14 @@ impl Workspace {
         let Some(owner) = self.pane_owner(pane) else {
             return;
         };
-        let selected = self.left_sources.get(&owner).cloned();
-        let current = if selected.is_none() {
-            0
-        } else {
-            self.servers
-                .iter()
-                .filter(|server| server.id != owner)
-                .position(|server| Some(&server.id) == selected.as_ref())
-                .map_or(0, |index| index + 1)
-        };
+        if !self.left_picker(&owner).enabled {
+            return;
+        }
+        let selected = self.left_source(&owner);
+        let current = self
+            .left_servers(&owner)
+            .position(|server| Some(&server.id) == selected)
+            .map_or(0, |index| index + 1);
         self.left_menu = Some(owner);
         tx.focus_when_shown(format!("left-source-option/{current}"), false);
     }
@@ -228,6 +198,10 @@ impl Workspace {
             return;
         };
         tx.focus("left-source", false);
+        if owner == DESK {
+            self.set_desk_left(source.as_deref());
+            return;
+        }
         self.choose_left_for(&owner, source, tx);
     }
 
@@ -271,23 +245,26 @@ impl Workspace {
                 Some(Connection::Connecting { .. })
             )
         });
-        let source = choice.and_then(|id| {
-            let server = self.servers.iter().find(|server| server.id == *id)?;
-            let Connection::Connected { session, files, .. } = self.connections.get(id)? else {
-                return None;
-            };
-            Some((
-                server.id.clone(),
-                server.display_name().to_owned(),
-                session.clone(),
-                files.initial_remote_path.clone(),
-            ))
-        });
+        let source = choice.and_then(|id| self.left_session(id));
         let sort = self.files_layout.pane(true).sort;
         if let Some(files) = self.files_mut(owner) {
             files.set_left(source, waiting);
             files.left_mut().tree.set_sort(sort);
         }
+    }
+
+    /// What a left pane needs to show the open server `id`.
+    pub fn left_session(&self, id: &str) -> Option<(String, String, Session, PathBuf)> {
+        let server = self.servers.iter().find(|server| server.id == id)?;
+        let Connection::Connected { session, files, .. } = self.connections.get(id)? else {
+            return None;
+        };
+        Some((
+            server.id.clone(),
+            server.display_name().to_owned(),
+            session.clone(),
+            files.initial_remote_path.clone(),
+        ))
     }
 
     /// Server `id` connected or went away: left panes showing it follow.
@@ -304,16 +281,9 @@ impl Workspace {
             }
             self.sync_left(&owner);
         }
-    }
-
-    /// The connection `id` ended: its cut, its left-pane uses and its picker.
-    pub fn files_disconnected(&mut self, id: &str, session: &Session) {
-        self.finder.borrow_mut().forget_session(session);
-        self.queue_disconnected(id);
-        if self.left_menu.as_deref() == Some(id) {
-            self.left_menu = None;
+        if !connected && self.left_source(DESK).is_some_and(|source| source == id) {
+            self.set_desk_left(None);
         }
-        self.update_left_dependents(id, false);
     }
 
     /// A connection finished: its left pane, `VELA_DEV_LEFT` and its edits.
@@ -389,12 +359,9 @@ impl Workspace {
         }
     }
 
-    /// Ends the renames in the selected server's panes, as leaving their field
-    /// does.
+    /// Ends the renames in the page's panes, as leaving their field does.
     pub fn commit_renames(&mut self, tx: &mut Tx) {
-        if let Some(id) = self.selected.clone()
-            && let Some(files) = self.files_mut(&id)
-        {
+        if let Some(files) = self.page_files_mut() {
             files.panes_mut().for_each(|pane| pane.commit_rename(tx));
         }
         self.dispatch_files(tx);
@@ -404,12 +371,10 @@ impl Workspace {
     pub fn dispatch_files(&mut self, tx: &mut Tx) {
         loop {
             let mut work = Vec::new();
-            for (owner, connection) in &mut self.connections {
-                if let Connection::Connected { files, .. } = connection {
-                    for pane in files.panes_mut() {
-                        if !pane.out.is_empty() {
-                            work.push((owner.clone(), pane.id, std::mem::take(&mut pane.out)));
-                        }
+            for (owner, files) in self.all_files_mut() {
+                for pane in files.panes_mut() {
+                    if !pane.out.is_empty() {
+                        work.push((owner.to_owned(), pane.id, std::mem::take(&mut pane.out)));
                     }
                 }
             }
@@ -500,16 +465,12 @@ impl Workspace {
                 self.open_terminal_here(&server, &command, &directory, tx);
             }
             PaneOut::Changed(paths) => {
-                let Some(server) = server else {
-                    return;
-                };
-                // The same session can back another view with its own tree.
-                for connection in self.connections.values_mut() {
-                    if let Connection::Connected { files, .. } = connection {
-                        for peer in files.panes_mut() {
-                            if peer.id != id && peer.server_id.as_deref() == Some(server.as_str()) {
-                                peer.refresh_peer(&paths);
-                            }
+                // Other panes show the same server, or this computer, in trees
+                // of their own.
+                for (_, files) in self.all_files_mut() {
+                    for peer in files.panes_mut() {
+                        if peer.id != id && peer.server_id == server {
+                            peer.refresh_peer(&paths);
                         }
                     }
                 }
@@ -587,14 +548,12 @@ impl Workspace {
         }
     }
 
-    /// Applies finished Files work in every connection. True when anything
-    /// changed.
+    /// Applies finished Files work in every connection and on the desk. True
+    /// when anything changed.
     pub fn poll_files(&mut self, tx: &mut Tx) -> bool {
         let mut changed = false;
-        for connection in self.connections.values_mut() {
-            if let Connection::Connected { files, .. } = connection {
-                changed |= files.poll(tx);
-            }
+        for (_, files) in self.all_files_mut() {
+            changed |= files.poll(tx);
         }
         self.dispatch_files(tx);
         changed |= self.poll_queue(tx);
@@ -603,18 +562,35 @@ impl Workspace {
     }
 }
 
+/// `sorts` are those of the right and the left panes.
+fn sort_panes(files: &mut Files, sorts: [FileSort; 2]) {
+    for pane in files.panes_mut() {
+        let sort = sorts[usize::from(pane.left)];
+        if pane.tree.sort != sort {
+            pane.tree.set_sort(sort);
+            pane.check_copy_selection();
+        }
+    }
+}
+
 impl Files {
     /// Runs the `VELA_DEV_*` file actions when their time comes. Returns
     /// whether the view changed.
     pub fn dev_tick(&mut self, tx: &mut Tx) -> bool {
-        if !cfg!(feature = "dev") || self.dev_done {
+        // What a run asks for waits for the connection it also asks for.
+        if !cfg!(feature = "dev")
+            || self.dev_done
+            || (self.remote.is_none() && dev::autoconnect().is_some())
+        {
             return false;
         }
-        let before = (
-            self.dev_steps.copy,
-            self.dev_steps.transfer,
-            self.remote.external_hover.is_some(),
-        );
+        let hovered = |files: &Self| {
+            files
+                .remote
+                .as_ref()
+                .is_some_and(|pane| pane.external_hover.is_some())
+        };
+        let before = (self.dev_steps.copy, self.dev_steps.transfer, hovered(self));
         let elapsed = self.created.elapsed();
         let mut pending = false;
         let half = Duration::from_millis(500);
@@ -622,21 +598,25 @@ impl Files {
             if elapsed >= half {
                 self.dev_steps.copy = true;
                 let paths = dev::copy_paths();
-                if !paths.is_empty() {
-                    self.remote.dev_copy(paths);
-                }
-                if dev::paste_remote() {
-                    self.remote.finder_paste(tx);
+                if let Some(remote) = &mut self.remote {
+                    if !paths.is_empty() {
+                        remote.dev_copy(paths);
+                    }
+                    if dev::paste_remote() {
+                        remote.finder_paste(tx);
+                    }
                 }
                 if let Some(state) = dev::file_state()
                     && let Some((side, action)) = state.split_once(':')
                 {
                     let pane = if side == "remote" {
-                        &mut self.remote
+                        self.remote.as_mut()
                     } else {
-                        &mut self.local
+                        Some(&mut self.local)
                     };
-                    pane.dev_state(action, tx);
+                    if let Some(pane) = pane {
+                        pane.dev_state(action, tx);
+                    }
                 }
             } else {
                 pending = true;
@@ -647,12 +627,14 @@ impl Files {
             let delay = dev::transfer_delay();
             if elapsed >= delay {
                 self.dev_steps.transfer = true;
-                if let Some(spec) = dev::transfer() {
+                if let Some(spec) = dev::transfer()
+                    && let Some(remote) = &self.remote
+                {
                     let target = match spec.direction {
-                        vela_core::transfer::Direction::Upload => self.remote.id,
+                        vela_core::transfer::Direction::Upload => remote.id,
                         _ => self.local.id,
                     };
-                    if let Source::Remote(session) = &self.remote.source {
+                    if let Source::Remote(session) = &remote.source {
                         let origin = TransferOrigin::Session(session.clone());
                         self.transfers.enqueue_using(origin, spec, target);
                     }
@@ -662,27 +644,24 @@ impl Files {
                 tx.wake_after(delay - elapsed);
             }
         }
-        if dev::drop_highlight() {
+        if dev::drop_highlight()
+            && let Some(remote) = &mut self.remote
+        {
             let (start, end) = (Duration::from_millis(600), Duration::from_millis(5600));
             if elapsed < start {
                 pending = true;
                 tx.wake_after(start - elapsed);
             } else if elapsed < end {
                 pending = true;
-                self.remote.external_hover = Some(None);
-                self.remote.external_zone = "list";
+                remote.external_hover = Some(None);
+                remote.external_zone = "list";
                 tx.wake_after(end - elapsed);
-            } else if self.remote.external_hover == Some(None) {
-                self.remote.external_hover = None;
+            } else if remote.external_hover == Some(None) {
+                remote.external_hover = None;
             }
         }
         self.dev_done = !pending;
-        before
-            != (
-                self.dev_steps.copy,
-                self.dev_steps.transfer,
-                self.remote.external_hover.is_some(),
-            )
+        before != (self.dev_steps.copy, self.dev_steps.transfer, hovered(self))
     }
 
     /// A move inside one pane through the session's queue.
@@ -717,11 +696,8 @@ impl Files {
         let folder = target.folder;
         if drag.pane == id {
             if let Some(pane) = self.pane_mut(id) {
-                pane.out.push(PaneOut::Move(super::pane::MoveFiles {
-                    sources,
-                    folder,
-                    also_refresh: None,
-                }));
+                pane.out
+                    .push(PaneOut::Move(super::pane::MoveFiles { sources, folder }));
             }
         } else {
             self.copy_between(drag.pane, sources, Some(folder));

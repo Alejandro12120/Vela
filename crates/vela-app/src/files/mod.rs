@@ -1,6 +1,7 @@
 //! The Files view: two panes with a draggable split over the session's transfer
 //! queue.
 
+pub mod desk;
 pub mod drop_target;
 pub mod edits;
 pub mod filter;
@@ -36,7 +37,7 @@ use std::{
 use rune::Tx;
 use vela_core::{Session, transfer::Direction};
 
-pub use pane::{Pane, PaneMemory, PaneOut, Slot};
+pub use pane::{ExpansionMemory, Pane, PaneMemory, PaneOut, Slot};
 pub use source::{Side, Source};
 use transfers::{TransferOrigin, Transfers};
 
@@ -57,7 +58,8 @@ pub struct Files {
     pub local: Pane,
     /// Another server's files in the left pane, by server id.
     pub left_server: Option<(String, Pane)>,
-    pub remote: Pane,
+    /// The server's files. None on the [desk](self::desk), without a connection.
+    pub remote: Option<Pane>,
     pub transfers: Transfers,
     pub initial_remote_path: PathBuf,
     pub inbox: Inbox<Job>,
@@ -81,15 +83,15 @@ pub struct DevSteps {
 }
 
 impl Files {
+    /// This computer's files alone, in `folder` or the usual one.
     pub fn new(
-        session: Session,
-        server_name: &str,
-        remote_path: PathBuf,
-        memory: PaneMemory,
+        folder: Option<PathBuf>,
+        memory: ExpansionMemory,
         inbox: Inbox<Job>,
         finder: finder::SharedFinder,
     ) -> Self {
-        let local_path = dev::local_root()
+        let local_path = folder
+            .or_else(dev::local_root)
             .or_else(std::env::home_dir)
             .unwrap_or_else(|| "/".into());
         let mut local = Pane::new(
@@ -97,28 +99,17 @@ impl Files {
             Slot::Left,
             Source::Local,
             local_path,
-            memory.local,
+            memory,
             inbox.clone(),
             finder.clone(),
         );
-        let mut remote = Pane::new(
-            next_pane_id(),
-            Slot::Right,
-            Source::Remote(session.clone()),
-            remote_path.clone(),
-            memory.remote,
-            inbox.clone(),
-            finder.clone(),
-        );
-        remote.server_name = Some(server_name.to_owned());
         local.start(None);
-        remote.start(None);
         let mut files = Self {
             local,
             left_server: None,
-            remote,
+            remote: None,
             transfers: Transfers::new(inbox.clone()),
-            initial_remote_path: remote_path,
+            initial_remote_path: PathBuf::new(),
             inbox,
             finder,
             native_drag: None,
@@ -130,6 +121,55 @@ impl Files {
         };
         files.wire();
         files
+    }
+
+    /// Opens the server `id`'s files beside the left pane, which stays as it is.
+    pub fn attach(
+        &mut self,
+        id: &str,
+        name: &str,
+        session: Session,
+        path: PathBuf,
+        memory: ExpansionMemory,
+    ) {
+        let mut remote = Pane::new(
+            next_pane_id(),
+            Slot::Right,
+            Source::Remote(session),
+            path.clone(),
+            memory,
+            self.inbox.clone(),
+            self.finder.clone(),
+        );
+        remote.server_name = Some(name.to_owned());
+        remote.server_id = Some(id.to_owned());
+        remote.start(None);
+        self.remote = Some(remote);
+        self.initial_remote_path = path;
+        self.created = std::time::Instant::now();
+        self.dev_steps = DevSteps::default();
+        self.dev_done = false;
+        self.wire();
+    }
+
+    /// The connection ended: only the left pane stays, with what it was doing.
+    pub fn detach(&mut self) {
+        let Some(remote) = self.remote.take() else {
+            return;
+        };
+        self.native_drag = None;
+        if self
+            .payload_drag
+            .as_ref()
+            .is_none_or(|(id, _)| *id == remote.id)
+        {
+            self.payload_drag = None;
+            self.end_drag();
+        }
+        self.transfers.forget_pane(remote.id);
+        // The server it waited for was this connection's choice.
+        self.local.left_waiting = false;
+        self.wire();
     }
 
     pub fn left(&self) -> &Pane {
@@ -149,7 +189,7 @@ impl Files {
         [
             Some(&self.local),
             self.left_server.as_ref().map(|(_, pane)| pane),
-            Some(&self.remote),
+            self.remote.as_ref(),
         ]
         .into_iter()
         .flatten()
@@ -157,36 +197,28 @@ impl Files {
     }
 
     pub fn pane_mut(&mut self, id: u64) -> Option<&mut Pane> {
-        if self.local.id == id {
-            return Some(&mut self.local);
-        }
-        if self.remote.id == id {
-            return Some(&mut self.remote);
-        }
-        self.left_server
-            .as_mut()
-            .map(|(_, pane)| pane)
-            .filter(|pane| pane.id == id)
+        self.panes_mut().find(|pane| pane.id == id)
     }
 
     pub fn panes(&self) -> impl Iterator<Item = &Pane> {
-        [self.left(), &self.remote].into_iter()
+        std::iter::once(self.left()).chain(&self.remote)
     }
 
     pub fn panes_mut(&mut self) -> impl Iterator<Item = &mut Pane> {
-        [Some(&mut self.local), Some(&mut self.remote)]
-            .into_iter()
-            .flatten()
+        std::iter::once(&mut self.local)
+            .chain(&mut self.remote)
             .chain(self.left_server.as_mut().map(|(_, pane)| pane))
     }
 
-    /// The pane on the other side of `id`'s, as it is shown now.
+    /// The pane on the other side of `id`'s, as it is shown now. There is none
+    /// without a connection.
     pub fn other(&self, id: u64) -> Option<u64> {
         let left = self.left().id;
-        if id == self.remote.id {
+        let remote = self.remote.as_ref()?.id;
+        if id == remote {
             Some(left)
         } else if id == left {
-            Some(self.remote.id)
+            Some(remote)
         } else {
             None
         }
@@ -196,10 +228,11 @@ impl Files {
     /// that relay between two servers.
     pub fn wire(&mut self) {
         let left_remote = self.left().is_remote().then_some(self.left().id);
-        let remote = self.remote.id;
-        self.left_mut().other_remote = Some(remote);
-        self.remote.other_remote = left_remote;
-        self.local.other_remote = Some(remote);
+        let remote = self.remote.as_ref().map(|pane| pane.id);
+        for pane in self.panes_mut() {
+            pane.other_remote = if pane.left { remote } else { left_remote };
+            pane.alone = remote.is_none();
+        }
     }
 
     /// Shows another server in the left pane, or this computer again.

@@ -131,13 +131,7 @@ impl Workspace {
 
     /// A dialog, Settings, a pane's menu, a drag or an approval on screen.
     fn palette_blocked(&self) -> bool {
-        let files = self.selected.as_ref().and_then(|id| {
-            let connection = self.connections.get(id);
-            match connection {
-                Some(Connection::Connected { files, .. }) => Some(files),
-                _ => None,
-            }
-        });
+        let files = self.page_files().map(|(_, files)| files);
         self.quitting
             || self.loading
             || self.dialog.is_some()
@@ -274,13 +268,12 @@ impl Workspace {
         let mut found = self.find_servers(search);
         let mut no_files = false;
         if !search.is_empty()
-            && let Some(Connection::Connected { files, .. }) = self
-                .selected
-                .as_ref()
-                .and_then(|id| self.connections.get(id))
+            && let Some((_, files)) = self.page_files()
         {
             let before = found.len();
-            found.extend(find_files(&files.remote, search));
+            if let Some(remote) = &files.remote {
+                found.extend(find_files(remote, search));
+            }
             if !files.left().left_waiting {
                 found.extend(find_files(files.left(), search));
             }

@@ -205,8 +205,7 @@ pub fn percent(progress: f32) -> String {
 /// What the strip says, the most pressing first: a message about what was just
 /// done here, a question, a failure, then what is running.
 fn note(ws: &Workspace, t: &Theme) -> Option<Note> {
-    let page = ws.selected.as_ref().and_then(|id| ws.connections.get(id));
-    if let Some(Connection::Connected { files, .. }) = page
+    if let Some((_, files)) = ws.page_files()
         && let Some(notice) = files.transfers.notice()
     {
         return Some(Note::new(

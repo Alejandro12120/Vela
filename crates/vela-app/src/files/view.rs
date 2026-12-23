@@ -1559,19 +1559,29 @@ fn native_drag_over(panes: El, id: u64) -> El {
         })
 }
 
-/// The Files view of a connection: both panes with the split between them,
-/// then the transfer strip.
-pub fn view(
+/// The Files view of a connection: both panes with the split between them.
+pub fn view(files: &Files, layout: &FileLayout, pickers: &Pickers, still: bool, t: &Theme) -> El {
+    let right = files.remote.as_ref().map(|pane| {
+        let destination = destination(files, pickers, pane);
+        pane_view(pane, layout, pickers, destination, still, t)
+    });
+    beside(files, right, layout, pickers, still, t)
+}
+
+/// The left pane with `right` on the other side of the split. The left one is
+/// the same element whatever is beside it.
+pub fn beside(
     files: &Files,
-    server: &str,
+    right: Option<El>,
     layout: &FileLayout,
     pickers: &Pickers,
     still: bool,
     t: &Theme,
 ) -> El {
     let ratio = layout.settings.effective_ratio(files.width);
-    let remote = files.remote.id;
     let left = files.left();
+    // The local pane outlives a change of the one shown on the left.
+    let id = files.local.id;
     let split_active = layout
         .drag
         .as_ref()
@@ -1583,7 +1593,7 @@ pub fn view(
         .min_h(0.)
         .w_full()
         .on_layout(move |s: &mut App, rect: [f32; 4]| {
-            if let Some(files) = s.ws.files_for_pane(remote) {
+            if let Some(files) = s.ws.files_for_pane(id) {
                 files.width = rect[2];
             }
         })
@@ -1608,31 +1618,24 @@ pub fn view(
                 .shrink()
                 .h_full()
                 .min_w(0.)
-                .child(pane_view(
-                    &files.remote,
-                    layout,
-                    pickers,
-                    destination(files, pickers, &files.remote),
-                    still,
-                    t,
-                )),
+                .child_exit(rune::Transition::none())
+                .children(right),
         )
         .child(
             handle(
                 "split-resize".into(),
                 Target::Split,
-                Some(remote),
+                Some(id),
                 split_active,
                 t,
             )
             .absolute(files.width * ratio - 4., 0.),
         );
     let panes = if NATIVE_DRAG {
-        native_drag_over(panes, remote).children(files.native_chip(t))
+        native_drag_over(panes, id).children(files.native_chip(t))
     } else {
         panes
     };
-    let _ = server;
     col().key("session-files").w_full().h_full().child(panes)
 }
 

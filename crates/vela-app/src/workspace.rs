@@ -222,6 +222,8 @@ pub struct Workspace {
     pub files_saved: u64,
     /// Expanded folders per server, kept across reconnects.
     pub pane_memory: HashMap<String, crate::files::PaneMemory>,
+    /// The files shown for a server that isn't connected.
+    pub desk: Option<Box<crate::files::Files>>,
     /// The server each connection shows in its left pane.
     pub left_sources: HashMap<String, String>,
     /// The connection whose left source menu is open.
@@ -406,6 +408,7 @@ impl Workspace {
             },
             files_saved: 0,
             pane_memory: HashMap::new(),
+            desk: None,
             left_sources: HashMap::new(),
             left_menu: None,
             finder: Default::default(),
@@ -473,6 +476,7 @@ impl Workspace {
         }
         changed |= listed;
         changed |= self.poll_mcp(tx);
+        changed |= self.ensure_desk(None);
         // Timers (the cancel delay, the agent unlock hint) only need a redraw.
         changed |= self.pending_timer();
         changed
@@ -817,8 +821,12 @@ impl Workspace {
                 terminals.switched = false;
             }
         }
+        let folder = self
+            .page_files()
+            .map(|(_, files)| files.local.root().to_owned());
         self.selected = Some(id.to_owned());
         self.row_menu = None;
+        self.ensure_desk(folder);
     }
 
     /// A click on a row: selects it and focuses what its connection shows.
@@ -991,6 +999,8 @@ impl Workspace {
                 && self.row_menu.is_none()
                 && self.palette.is_none()
                 && !self.searching_servers()
+                // The left pane came along, with what the user was doing there.
+                && !self.in_left_pane()
             {
                 self.focus_session(tx);
             }
@@ -1030,17 +1040,14 @@ impl Workspace {
     }
 
     pub fn disconnect(&mut self, id: &str) {
-        if !matches!(self.connections.get(id), Some(Connection::Connected { .. })) {
-            return;
-        }
-        let Some(Connection::Connected { session, .. }) = self
-            .connections
-            .insert(id.into(), Connection::Disconnecting)
-        else {
+        let Some(Connection::Connected { session, .. }) = self.connections.get(id) else {
             return;
         };
+        let session = session.clone();
         self.security_hover = false;
         self.files_disconnected(id, &session);
+        self.connections
+            .insert(id.into(), Connection::Disconnecting);
         let id = id.to_owned();
         self.inbox.spawn("disconnect", move || Event::Disconnected {
             result: block_on(session.disconnect()),
@@ -1655,6 +1662,7 @@ impl Workspace {
             .filter_map(|pane| pane.close())
             .collect();
         self.connections.clear();
+        self.desk = None;
         self.files_quit();
         self.shutdown = Some(Shutdown {
             mcp,

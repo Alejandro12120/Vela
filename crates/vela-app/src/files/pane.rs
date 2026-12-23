@@ -67,8 +67,6 @@ impl Slot {
 pub struct MoveFiles {
     pub sources: Vec<PathBuf>,
     pub folder: PathBuf,
-    /// Another pane showing the sources, refreshed after the move.
-    pub also_refresh: Option<u64>,
 }
 
 /// What a pane asks of the files view or the workspace.
@@ -90,7 +88,7 @@ pub enum PaneOut {
         command: String,
         directory: PathBuf,
     },
-    /// A remote folder changed, so other views of the same server refresh it.
+    /// These folders changed, so other panes that show them refresh.
     Changed(Vec<PathBuf>),
     /// A move within one remote pane, checked against open edits first.
     Move(MoveFiles),
@@ -171,6 +169,8 @@ pub struct Pane {
     pub finder_shared: super::finder::SharedFinder,
     /// The other pane's id when it is remote too, so copies relay between them.
     pub other_remote: Option<u64>,
+    /// There is no pane on the other side: the server isn't connected.
+    pub alone: bool,
     /// An external file drag over the pane: Some(None) for its folder,
     /// Some(Some(folder)) for a folder row.
     pub external_hover: Option<Option<Arc<Path>>>,
@@ -247,6 +247,7 @@ impl Pane {
             finder: Default::default(),
             finder_shared,
             other_remote: None,
+            alone: false,
             external_hover: None,
             external_zone: "",
             path_width: 0.,
@@ -410,6 +411,15 @@ impl Pane {
             memory.remove(&self.tree.root);
         } else {
             memory.insert(self.tree.root.clone(), self.tree.expanded.clone());
+        }
+    }
+
+    /// Remembers the expanded folders in `memory` from now on, with what this
+    /// pane knows of them.
+    pub fn adopt_memory(&mut self, memory: ExpansionMemory) {
+        if !Rc::ptr_eq(&memory, &self.memory) {
+            memory.borrow_mut().extend(self.memory.borrow().clone());
+            self.memory = memory;
         }
     }
 
@@ -946,7 +956,8 @@ impl Pane {
             Key::Command('l') if mods.alt && !cfg!(target_os = "macos") => {
                 self.out.push(PaneOut::OpenSource)
             }
-            Key::Tab if !mods.cmd && !mods.alt => self.out.push(PaneOut::SwitchPane),
+            // Without another pane Tab goes on through the page, to Connect.
+            Key::Tab if !mods.cmd && !mods.alt && !self.alone => self.out.push(PaneOut::SwitchPane),
             Key::Escape if self.menu.is_some() => {
                 self.dismiss_menu();
                 tx.focus(self.list_key(), false);
@@ -1292,7 +1303,7 @@ impl Pane {
     }
 
     fn emit_changed(&mut self, paths: &[PathBuf]) {
-        if self.is_remote() && !paths.is_empty() {
+        if !paths.is_empty() {
             self.out.push(PaneOut::Changed(paths.to_vec()));
         }
     }
@@ -1555,4 +1566,4 @@ pub fn terminal_here_command(directory: &Path) -> Result<String, String> {
 
 #[cfg(all(test, unix))]
 #[path = "pane_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -798,6 +798,25 @@ impl Pane {
     }
 
     pub fn set_expanded(&mut self, path: Arc<Path>, expanded: bool, tx: &mut Tx) {
+        self.expand(path, expanded);
+        if !self.dragging {
+            self.scroll_to_cursor(tx);
+        }
+    }
+
+    /// A press on a folder's disclosure arrow. Presses can come faster than
+    /// frames, so the state is the tree's and not the drawn row's. The list
+    /// keeps its scroll, so the arrow stays under the pointer for the next one.
+    pub fn toggle_expanded(&mut self, path: Arc<Path>) {
+        let folder = self.tree.rows.iter().find(|row| {
+            *row.path() == path && row.entry().is_some_and(|entry| entry.is_directory())
+        });
+        if let Some(expanded) = folder.map(|row| row.expanded) {
+            self.expand(path, !expanded);
+        }
+    }
+
+    fn expand(&mut self, path: Arc<Path>, expanded: bool) {
         // Collapsing is instant. Expanding fades the new rows in.
         self.expansion = expanded.then(|| Expansion {
             folder: path.clone(),
@@ -807,9 +826,6 @@ impl Pane {
         self.check_copy_selection();
         self.remember();
         self.load_expanded();
-        if !self.dragging {
-            self.scroll_to_cursor(tx);
-        }
         self.report_rows();
     }
 

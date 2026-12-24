@@ -1249,6 +1249,26 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_collapsed_while_loading_is_listed_once() {
+        let mut tree = tree(vec![entry("a", Directory), entry("z", File)]);
+        tree.set_expanded(path("a"), true);
+        assert_eq!(tree.claim_loads(), vec![path("a")]);
+        for expanded in [false, true, false, true, false] {
+            tree.set_expanded(path("a"), expanded);
+            assert!(tree.claim_loads().is_empty());
+            let loading = matches!(tree.rows[1].state, RowState::Loading(_));
+            assert_eq!(loading, expanded);
+        }
+        // The listing lands while the folder is closed, and shows on reopening.
+        let (folder, result) = listing("a", vec![entry("f", File)]);
+        tree.finish(folder, result);
+        assert_eq!(names(&tree), vec![("a", 0), ("z", 0)]);
+        tree.set_expanded(path("a"), true);
+        assert!(tree.claim_loads().is_empty());
+        assert_eq!(names(&tree), vec![("a", 0), ("f", 1), ("z", 0)]);
+    }
+
+    #[test]
     fn marquee_modes_directed_edges_and_status_rows() {
         let mut tree = tree(vec![
             entry("a", Directory),

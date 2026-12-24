@@ -665,6 +665,142 @@ fn clicking_a_disclosure_arrow_does_not_arm_a_marquee() {
     assert_eq!(selected(rt), before);
 }
 
+fn arrow_point(rt: &Runtime<App>, pane: &Pane, folder: &Path) -> (f32, f32) {
+    rt.find(&format!("{}/disclose", pane.row_key(folder)))
+        .unwrap()
+}
+
+/// A press and release without a frame after it.
+fn quick_press(rt: &mut Runtime<App>, (x, y): (f32, f32)) {
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+}
+
+fn is_open(pane: &Pane, folder: &Path) -> bool {
+    pane.tree.rows[pane.row_index(folder).unwrap()].expanded
+}
+
+/// Rune counts quick presses in one place as 2, 3, 4…, and time only passes
+/// with the frames here, so all of these are one run.
+#[test]
+fn every_quick_press_on_a_disclosure_arrow_toggles_the_folder() {
+    let (local, remote) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    for dir in [&local, &remote] {
+        fs::create_dir(dir.path().join("Documents")).unwrap();
+        fs::write(dir.path().join("Documents/inner.txt"), "").unwrap();
+        fs::write(dir.path().join("note.txt"), "").unwrap();
+    }
+    for left_pane in [true, false] {
+        let pane = if left_pane { left } else { right };
+        let root = if left_pane { &local } else { &remote }.path();
+        let folder = root.join("Documents");
+        // On a selected row, all of which takes presses, and on another.
+        for row in ["Documents", "note.txt"] {
+            // A new pane each time, so the first presses find it loading.
+            let Some(mut fixture) = open(local.path(), remote.path()) else {
+                return;
+            };
+            let rt = &mut fixture.rt;
+            select(rt, left_pane, &[row]);
+            let selection = pane(rt).tree.selected.clone();
+            let at = arrow_point(rt, pane(rt), &folder);
+            rt.pointer_move(at.0, at.1);
+            for press in 1..=9 {
+                quick_press(rt, at);
+                frames(rt, 1);
+                assert_eq!(is_open(pane(rt), &folder), press % 2 == 1, "press {press}");
+            }
+            // Presses that share a frame count one by one too.
+            for presses in [2, 3, 2, 3] {
+                let before = is_open(pane(rt), &folder);
+                for _ in 0..presses {
+                    quick_press(rt, at);
+                }
+                frames(rt, 1);
+                let toggled = is_open(pane(rt), &folder) != before;
+                assert_eq!(toggled, presses % 2 == 1, "{presses} in a frame");
+            }
+            assert!(is_open(pane(rt), &folder));
+            settle(rt, move |app| {
+                let files = files_of(app);
+                let pane = if left_pane {
+                    files.left()
+                } else {
+                    files.remote.as_ref().unwrap()
+                };
+                let rows = &pane.tree.rows;
+                rows.len() == 3 && rows.iter().all(|row| row.entry().is_some())
+            });
+            let pane = pane(rt);
+            assert_eq!(pane.tree.root, root);
+            assert!(pane.location.is_none(), "nothing is being opened");
+            assert_eq!(pane.tree.selected, selection);
+            assert!(pane.marquee.is_none());
+        }
+    }
+}
+
+#[test]
+fn a_press_on_the_arrow_of_a_folder_that_is_gone_does_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Documents");
+    fs::create_dir(&folder).unwrap();
+    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    update(rt, true, move |pane, _| {
+        pane.tree
+            .finish(pane.tree.root.as_path().into(), Ok(Vec::new()));
+        pane.toggle_expanded(folder.as_path().into());
+        assert!(pane.tree.expanded.is_empty());
+        assert!(pane.expansion.is_none());
+    });
+}
+
+/// The next press would hit another row if the list went to the cursor.
+#[test]
+fn a_disclosure_arrow_stays_under_the_pointer_and_the_keys_still_scroll() {
+    let dir = files_in(60);
+    let folder = dir.path().join("Documents");
+    fs::create_dir(&folder).unwrap();
+    for index in 0..60 {
+        fs::write(folder.join(format!("in-{index:02}.txt")), "").unwrap();
+    }
+    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    // Opening the folder, which is first, pushes the cursor's row out below.
+    select(rt, true, &["005.txt"]);
+    let at = arrow_point(rt, left(rt), &folder);
+    rt.pointer_move(at.0, at.1);
+    let listed = folder.clone();
+    quick_press(rt, at);
+    settle(rt, move |app| {
+        let tree = &files_of(app).local.tree;
+        tree.has_branch(&listed) && tree.rows.len() == 121
+    });
+    for press in 2..=7 {
+        quick_press(rt, at);
+        frames(rt, 2);
+        assert_eq!(is_open(left(rt), &folder), press % 2 == 1, "press {press}");
+        assert_eq!(left(rt).scroll_y, 0., "press {press}");
+        assert_eq!(arrow_point(rt, left(rt), &folder), at, "press {press}");
+    }
+    // Left and Right show the row they act on.
+    select(rt, true, &["Documents"]);
+    for (key, open) in [(Key::Left, false), (Key::Right, true)] {
+        let scroll = left(rt).scroll_key();
+        rt.update(move |_, tx| tx.scroll_to_instant(scroll, 0., 300.));
+        frames(rt, 2);
+        assert_eq!(left(rt).scroll_y, 300.);
+        press(rt, key, Mods::NONE);
+        assert_eq!(is_open(left(rt), &folder), open);
+        assert_eq!(left(rt).scroll_y, 0.);
+    }
+}
+
 #[test]
 fn pressing_blank_space_of_a_selected_row_does_not_start_a_box() {
     let dir = files_in(6);

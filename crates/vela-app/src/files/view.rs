@@ -920,13 +920,10 @@ fn row_view(pane: &Pane, index: usize, style: &RowStyle) -> El {
             .label(if expanded { "Collapse" } else { "Expand" })
             .child(chevron)
             .on_press(move |s: &mut App, tx: &mut Tx| {
-                if tx.press_clicks() != 1 {
-                    return;
-                }
                 let path = disclose.clone();
                 with_pane(s, id, tx, |pane, tx| {
                     tx.focus(pane.list_key(), false);
-                    pane.set_expanded(path, !expanded, tx);
+                    pane.toggle_expanded(path);
                 });
             });
     }

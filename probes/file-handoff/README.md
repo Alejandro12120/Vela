@@ -1,6 +1,6 @@
 # File handoff probe
 
-This probe tests whether the OS file manager accepts a local file already downloaded to a cache. It uses GTK 4 on Linux and AppKit on macOS. SFTP transport and the main UI are validated separately.
+This probe tests whether the OS file manager accepts a local file already downloaded to a cache. It uses GTK 4 on Linux and AppKit on macOS. It does not cover SFTP transport or the main UI.
 
 ## Run in a graphical session
 

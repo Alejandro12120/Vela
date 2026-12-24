@@ -1,11 +1,10 @@
 # Rune: copy-only drops are refused on Hyprland
 
 Draft issue for `anomalyco/rune`, with a patch in
-[rune-hyprland-copy-drop.patch](rune-hyprland-copy-drop.patch). Neither has
-been sent. Vela builds Rune with the patch applied by
-`scripts/rune-source.py`; see
-[Bumping Rune](../RUNE_MIGRATION.md#bumping-rune), which also says when to
-delete it. Every `*.patch` in this directory is applied.
+[rune-hyprland-copy-drop.patch](rune-hyprland-copy-drop.patch). We have sent
+neither. Vela builds Rune with the patch applied by
+`scripts/rune-source.py`, which applies every `*.patch` in this directory.
+[Bumping Rune](../RUNE_MIGRATION.md#bumping-rune) also says when to delete it.
 
 `0951b59a20b3854b6524756eb75f7ff0229d651c` (2026-12-22) still needs it. The
 patch was written against `9b6e86b718f157ed6804d9178cb83da6e552cedc` and

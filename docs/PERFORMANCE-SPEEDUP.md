@@ -1,6 +1,6 @@
 # December 2026 UI and SFTP performance pass
 
-A historic record: the app metrics here were measured on the former GPUI app, and its two
+This is a historical record. The app metrics come from the former GPUI app, and the two
 `-p vela-app` commands only run on revisions that still have it.
 
 Measured on 2026-12-05, Arch Linux x86-64, Linux 7.3.5-arch1-1,
@@ -25,16 +25,16 @@ cargo test --release --locked -p vela-core --test sshd benchmark_transfer_and_di
 
 App metrics use five samples. Flattening uses its nine-iteration median.
 SSH/SFTP metrics use the median of each invocation's samples, then the median
-of three invocations. Transfer throughput is one observation per revision;
-the plain-directory listing uses three samples. These are sequential loopback
-measurements, not a controlled alternating trial; small timing differences and
-large-file throughput differences must be interpreted with that limitation.
+of three invocations. Transfer throughput is one observation per revision.
+The plain-directory listing uses three samples. These are sequential loopback
+measurements, not a controlled alternating trial, so small timing differences and
+large-file throughput differences may come from run conditions.
 
 Time reduction is `100 * (1 - after / before)`. Rate speedup is
 `100 * (before / after - 1)` for timed operations and
 `100 * (after / before - 1)` for throughput. Positive numbers indicate improvement.
-A 50% rate speedup means the operation takes at most two thirds as long;
-a 50% time reduction means it takes at most half as long.
+A 50% rate speedup means the operation takes two thirds as long.
+A 50% time reduction means it takes half as long.
 
 ## Implementation
 
@@ -50,13 +50,13 @@ a 50% time reduction means it takes at most half as long.
   a compiled byte-pattern match. Shared size/permission helpers format on the
   stack and use static storage for common labels.
 - SFTP metadata concurrency is 64. A trial at 32 lost the initial recursive
-  download gain; secondary metadata timings varied across runs. Small-file
+  download gain, and secondary metadata timings varied across runs. Small-file
   batches contain up to 32 files
   with a 2 MiB budget based on listed sizes. Local conflict probes share one
   blocking task. Conflict-free small downloads buffer up to 256 KiB per file
   and publish in order through one blocking task per file. A file that grows
   beyond that cap falls back to streaming. Concurrent source changes can use
-  up to 32 × 256 KiB of buffers; staging-cache downloads retain streaming and
+  up to 32 × 256 KiB of buffers. Staging-cache downloads retain streaming and
   their existing byte-limit checks. Publication preserves exclusive partial
   creation, mode, mtime, cancellation checks, cleanup and exclusive rename.
 - SSH readiness checks use a 1/2/3/5/10 ms initial backoff and 15 ms polling.
@@ -92,19 +92,18 @@ not performed on this Linux machine.
 | download | 858.760000 MB/s | 762.230000 MB/s | — | -11.24% |
 | listing_10000 | 25.170000 ms | 24.940000 ms | +0.91% | +0.92% |
 
-The selected work delivers more than 50% **rate speedup** for local listing/tree
-preparation, terminal prepaint and recursive SFTP downloads. It does **not**
-establish a universal 50% time reduction or a regression-free result. Cursor
+The rate speedup exceeds 50% for local listing/tree preparation, terminal
+prepaint and recursive SFTP downloads. The time reduction exceeds 50% only for
+terminal prepaint, and some metrics regressed. Cursor
 stepping and flattening are essentially unchanged. Drop resolution and modified
 labels measured slower by about 1.75 µs per 500 calls and 30 µs per 10,000 rows,
-respectively; symlink listing also measured slightly slower. These regressions
-remain visible rather than being rounded away.
+respectively. Symlink listing measured 4.09% slower.
 
 The single large-download observation fell 11.24%. The large-file streaming
 implementation is unchanged. An exploratory three-pair alternating comparison
 with metadata concurrency 32 instead of the final 64 produced baseline/after
-medians of 713.26/740.64 MB/s download and 384.85/522.81 MB/s upload, confirming
-that sequential loopback throughput is sensitive to run conditions. That tuning
+medians of 713.26/740.64 MB/s download and 384.85/522.81 MB/s upload, so
+sequential loopback throughput depends on run conditions. That tuning
 trial did not preserve the recursive-download gain, so the final code uses 64.
 These observations do not prove the absence of a large-file regression.
 

@@ -9,7 +9,7 @@ the [Rune pin](#rune-pin) and how to bump it, what
 [final measurements](#final-measurements) and the
 [manual checklist for macOS and Windows](#manual-checklist-for-macos-and-windows).
 
-Until F6 the two apps lived side by side: GPUI in `crates/vela-app` (binary
+Until F6 the tree had both apps: GPUI in `crates/vela-app` (binary
 `vela`) and Rune in `crates/vela-rune` (binary `vela-rune`). The phase notes
 name the binaries as they were then. Paths are today's. The last commit with
 the GPUI app is `15fb4c4`. The go/no-go spike is on `spike/rune-ui`.
@@ -80,9 +80,9 @@ the GPUI app is `15fb4c4`. The go/no-go spike is on `spike/rune-ui`.
     cards with the nearly critically damped spring everything shares (520/44). Cards
     making room for a dragged one, the divider and the dropped card now use
     their own `motion::reorder_spring` (520/26): they pass their place by
-    about 11 % (5 to 6 px for one row) and rest within 0.3 s. Tried in the
-    app: 520/30 and 420/26 (3 px, hardly seen), 300/19 (the same bounce,
-    slower to answer) and 420/20 (8 px, it wobbles). The dragged card stays
+    about 11 % (5 to 6 px for one row) and rest within 0.3 s. We also tried
+    these in the app: 520/30 and 420/26 (3 px, hardly visible), 300/19 (the
+    same bounce, slower to respond) and 420/20 (8 px, it wobbles). The dragged card stays
     exactly under the pointer. It keeps its slot until its centre is 4 px past
     the edge (`SLOT_HOLD`), so resting on a boundary doesn't flicker. Every
     move of the drag calls `tx.animated()`: Rune applies a drag's moves at
@@ -155,7 +155,7 @@ the GPUI app is `15fb4c4`. The go/no-go spike is on `spike/rune-ui`.
 
 The `rev` in `crates/vela-app/Cargo.toml` is the only place the SHA is
 written by hand (`Cargo.lock` follows it). `docs/upstream/*.patch` is applied
-on top by one script, needing only Python 3 and Git:
+on top by one script, which needs only Python 3 and Git:
 
 ```sh
 python3 scripts/rune-source.py          # prepare; does nothing when up to date
@@ -180,7 +180,7 @@ editing one rebuilds Rune.
 - `ci.yml` and `release.yml` run it on Linux, macOS and Windows before their
   cache step. They keep the checkout outside the workspace (`--dir`), so
   rust-cache stores Rune like any other dependency.
-- The root `Cargo.toml` excludes `.rune`: otherwise Cargo resolves the
+- The root `Cargo.toml` excludes `.rune`, because otherwise Cargo resolves the
   checkout's `workspace = true` keys against Vela's manifest.
 
 ### Bumping Rune
@@ -192,9 +192,9 @@ editing one rebuilds Rune.
    `python3 scripts/rune-source.py --unpatched`, build `vela` with `dev`
    and, on Hyprland, drop a file from Dolphin onto a remote pane (or run the
    repro in [docs/upstream](upstream/rune-hyprland-copy-drop.md)). If it
-   uploads, upstream or Hyprland works: delete the patch and its document.
+   uploads, upstream or Hyprland has fixed it. Delete the patch and its document.
    Otherwise run the script again without options. Never commit or release
-   the unpatched state; its build prints a warning.
+   the unpatched state. Its build prints a warning.
 3. Run the workspace checks. On Hyprland, check drops from Dolphin (pane and
    folder row), remote drag-out, an internal drag, idle memory in Files and
    Terminal (see Memory) and a sample of the captures.
@@ -264,8 +264,9 @@ pin name.
   - The row menu's "MCP Access…" item, which GPUI only shows when MCP is
     enabled (off by default), came with the MCP sheet in F5.
   - The Edits popover shows its empty state until remote edits arrive in
-    F3, and the Settings gear and update install until F4. The update button and its checking, available, confirm, installing and
-    error states are real and read `vela-core`'s updater.
+    F3. The Settings gear and the update install arrive in F4. The update
+    button and its checking, available, confirm, installing and error states
+    are real and read `vela-core`'s updater.
   - `VELA_DEV_WINDOW_FLOAT` asks Rune to float the window (F6). Hyprland
     ignores it, as it did with GPUI.
   - The header's compact layout measures its labels with `rune::text::advance`
@@ -427,9 +428,8 @@ pin name.
     happen: Rune runs every payload drag as a native drag with a private
     type, which uses up the button press and stops the pointer events the
     hand-off waits for, and Hyprland's keyboard leave then cancels it. The
-    spike's rows used `drag_out` alone, so they worked. (An earlier note here
-    blamed missing frames; that was wrong.) On Linux a selection that is
-    already staged now starts as the file drag itself, and the panes
+    spike's rows used `drag_out` alone, so they worked. On Linux a selection
+    that is already staged now starts as the file drag itself, and the panes
     recognise their own staged copies coming back over them, so moving within
     a pane, copying to the other, spring-loading, edge scrolling, the chip
     and the highlights behave as in a payload drag. Unstaged selections still
@@ -450,17 +450,17 @@ pin name.
     2026-12-22). Hyprland 0.57.2 ignores `wl_data_offer.set_actions` and
     reports Move before the drag enters. Rune only delivers a drop whose
     reported action was asked for, so it refuses Vela's Copy-only target;
-    GPUI never reads the action. Accepting Move is out. The repro, the patch
+    GPUI never reads the action. Vela must not accept Move. The repro, the patch
     and the issue text are in
-    [docs/upstream](upstream/rune-hyprland-copy-drop.md); nothing was sent.
+    [docs/upstream](upstream/rune-hyprland-copy-drop.md). We have sent nothing.
     With the patch, a 3 MB binary dropped on the pane and a file with a
     space, `ñ` and `#` dropped on a folder row uploaded byte-identical, and
     the originals stayed.
   - A wheel outside the file menu closes it and scrolls the list, as GPUI
     (`modal_wheel_outside`). Rune measures the real offset change where
     GPUI summed event deltas.
-  - "Clear edit copies?" opens from Settings → Editor (F4). Quit cleanup of edit copies and staging
-    runs from the window's close hook.
+  - "Clear edit copies?" opens from Settings → Editor (F4). Quit cleanup of
+    edit copies and staging runs from the window's close hook.
   - Tree rows carry no `aria-selected`, and the `[keys]` trace has no
     `FileList` actions yet.
   - The wheel step is set for Linux only; macOS and Windows keep Rune's
@@ -527,8 +527,8 @@ pin name.
     scheme miniatures and the ends of the hue bar. The alpha checkerboard has
     4 px squares in logical pixels, not device pixels.
   - Return presses the focused button window-wide (`Cx::press_on_return`), as
-    in GPUI. F1–F3 only reacted to Space, and their dialogs confirmed on
-    Return even with Cancel focused; both are fixed.
+    in GPUI. F1 to F3 only reacted to Space, and their dialogs confirmed on
+    Return even with Cancel focused. F4 fixed both.
   - The text caret is the accent colour everywhere, as in GPUI.
   - In a narrow window GPUI breaks the "Socket" label letter by letter beside
     the open socket field. Rune keeps the label and narrows the field.
@@ -593,7 +593,7 @@ pin name.
   - [x] The move with `git mv`, one `build.rs` (Windows resources plus the
     Rune source check), and the deletion of GPUI. `Cargo.lock` went from 798
     to 269 packages, all of which it already had at the same versions.
-  - [x] The Spanish text the port had inherited, in English. `mcp.toml`
+  - [x] The Spanish text that the port had inherited is now in English. `mcp.toml`
     exceptions for a recursive delete saved as `recursivo` still apply, and
     copied profiles keep their `-copia-N` ids. `edits.toml` keeps its stored
     state words, so that working copies survive in both directions.
@@ -651,8 +651,8 @@ in Inter.
   (DejaVu Sans, Noto Sans, …, Noto Color Emoji) and tries them before the
   generic families, where its bundled Inter is. A colour emoji font has glyphs
   for the digits, the space, `#` and `*`, so without DejaVu or Noto Sans it
-  drew those. The missing family alone loads the emoji font; no emoji has to
-  be on screen.
+  drew those. The missing family alone loads the emoji font, even with no emoji
+  on screen.
 - **The terminal had it too.** Noto Color Emoji is fixed-width for fontconfig,
   so with no other monospace font `fc-match` chose it. Without any font the
   terminal was drawn in Inter, which is proportional.
@@ -663,7 +663,7 @@ in Inter.
   Windows. The default monospace family needs all of ASCII and no colours,
   which also excludes icon fonts such as Symbols Nerd Font Mono.
 - **Rune embeds IBM Plex Mono only on the web.** Naming it on Linux did
-  nothing until Vela embedded it. Inter is there on every platform.
+  nothing until Vela embedded it. Rune embeds Inter on every platform.
 - **An installed IBM Plex** is not used for the interface, so versions never
   mix. The embedded Sans files are those of `@ibm/plex-sans@1.1.0`.
 - **macOS** keeps `system-ui` alone. Rune has no family for it and loads the
@@ -695,8 +695,9 @@ half. The extra memory was font files copied onto the heap, in every view.
   5 to 26 s).
 - **Fix.** `crates/vela-app/src/fonts.rs` maps the installed faces Vela draws
   and registers them with Rune's zero-copy `add_static_font` before Rune looks
-  the family up. The interface font is embedded since then. If a face is missing, the whole family is left to Rune. It
-  does nothing on macOS and Windows, which were not measured.
+  the family up. Vela has embedded the interface font since then. If a face is
+  missing, Vela leaves the whole family to Rune. It does nothing on macOS and
+  Windows, which we have not measured.
 
 Median of three runs per cell (1100 × 700 at scale 1.25, dark, connected to
 the loopback fixture, a local pane of 10 000 files, one terminal tab, release
@@ -733,7 +734,7 @@ run each), and 66.0 / 60.5 and 66.5 / 61.1 MiB with no connection. Idle CPU is
 ### First launch
 
 With an empty `XDG_CACHE_HOME`, the app used to stay at about 150 MiB PSS
-until it restarted. The memory was free, but glibc kept it:
+until it restarted. The app had freed the memory, but glibc kept it:
 
 - **When.** Only when both Rune's pipeline cache (`rune/pipeline-cache`) and
   Mesa's shader cache are empty, so every pipeline is compiled. With either
@@ -760,11 +761,11 @@ threshold (128 KiB) saved 2 MiB more and slowed uploads.
 
 ## `drag_out` in the second pane (spike limitation 1)
 
-The spike saw some sideways drags that started on a remote row never start
+In the spike, some sideways drags that started on a remote row never became
 a drag-out. A headless test rebuilt the spike's layout: two side-by-side
 panes, each a focusable vertical scroll viewport over `virtual_rows`. The
 rows carried the spike's `on_press` (which focuses the list), `drag_out`,
-`on_drag_start` and `on_drag_end`. It is gone; the pane test
+`on_drag_start` and `on_drag_end`. That test is gone. The pane test
 `a_staged_file_can_be_dragged_out_in_every_direction` now checks Vela's own
 remote rows on Linux.
 
@@ -775,12 +776,12 @@ remote rows on Linux.
   that gesture starts no drag, even if the payload becomes available before
   the pointer stops.
 
-Conclusion: **the spike code caused it, not Rune.** The spike's remote
+**The spike code caused it, not Rune.** The spike's remote
 `drag_item` returns `None` on the first drag of a selection, while it starts
 staging, and for folder rows. The left pane never staged, so local drags
-always worked. Those gestures look exactly like the reported misses. No
-upstream issue is needed. F3 shows the "Ready to drag" state, as GPUI does;
-see its notes for the drags checked on Hyprland.
+always worked. Those gestures look exactly like the reported misses, so there
+is no issue to report upstream. F3 shows the "Ready to drag" state, as GPUI
+does. Its notes list the drags checked on Hyprland.
 
 ## Visual differences that remain
 
@@ -964,10 +965,10 @@ five runs for GPUI and twenty for Rune; see [Startup time](#startup-time).
 
 - **Memory** is about half of GPUI's in RSS and 58–63 % of it in PSS.
 - **The binary grew by 52 %** and the archive by 79 %.
-- **Vela opens sooner than GPUI, except on a first launch with glass on.** This
-  table used to give 907–1073 ms for the first launch and 94–127 ms for later
-  ones. Those were the times when the GPU took over, not the first frame. With
-  glass on, which is not the default, the first launch does wait for the
+- **Vela opens sooner than the GPUI app, except on a first launch with glass
+  on.** This table used to give 907–1073 ms for the first launch and 94–127 ms
+  for later ones. Those were the times when the GPU took over, not the first
+  frame. With glass on, which is not the default, the first launch does wait for the
   shaders. That happens again when the driver's or Rune's cache is cleared or
   goes stale, for example after a Mesa update.
 - The terminal used 72.3 MiB of RSS after the bump (P). The Rune build from
@@ -1008,7 +1009,7 @@ was 0–1 ticks over those 22 s in every run.
 
 - **Glass off.** Rune paints the first frame on the CPU and builds the GPU
   renderer on another thread. Keys sent every few milliseconds meanwhile were
-  all handled, at most 22 ms late. The handover cannot be seen: with
+  all handled, at most 22 ms late. The handover is not visible. With
   `RUNE_CPU_BOOT_DRIFT=1`, 0 of 1,203,125 pixels differ, in light and in dark.
 - **The trace was wrong.** `VELA_TRACE_STARTUP` used Rune's
   `on_frame_presented`, which does not report frames painted on the CPU, so it
@@ -1042,12 +1043,13 @@ a transparent window on the CPU, and Vela's glass window was visible at
    (31, 27, 28) in the dark content area, which would show at the handover.
 3. The handover of a transparent window needs the same pixel check.
 
-This was read and measured, not built. macOS and Windows were not measured.
+We read the code and measured, but built none of this. We did not measure macOS
+or Windows.
 
 ## Manual checklist for macOS and Windows
 
-Nobody has run the Rune app on macOS or Windows yet: CI only builds it and runs
-its headless tests there. So **every step below is a first run on that system**.
+Nobody has run the Rune app on macOS or Windows yet. CI only builds it and runs
+its headless tests there, so **every step below is a first run on that system**.
 Steps marked **in GPUI** are features the GPUI app shipped on macOS, so a failure
 is a regression. The MCP named pipe was never run natively on Windows in either
 app.
@@ -1125,8 +1127,8 @@ Use a test server with files you can lose. In order of risk:
     run of the named pipe.
 12. **Settings.** Each page, a theme change, glass (what is behind the window is
     blurred, also under the title bar, while resizing and, on macOS, with
-    another window in front; with the system's reduced transparency on and off), reduced motion, Statistics, and that they persist
-    after a restart.
+    another window in front, with the system's reduced transparency on and
+    off), reduced motion, Statistics, and that they persist after a restart.
 13. **Update.** On a copy of an installed release, not on your own: with a
     prerelease published, update from the GPUI version, which replaces
     `Vela.app` or `vela.exe` and restarts. Only Linux has run this.

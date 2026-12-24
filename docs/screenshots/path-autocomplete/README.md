@@ -8,4 +8,4 @@ Captured 2026-12-22 on Arch Linux / Hyprland using an isolated loopback SSH fixt
 
 The local and remote panes share the completion UI and listing flow. Local keyboard regression tests cover accepting with Tab, highlighted Enter navigation, common-prefix completion, Escape and blur cleanup.
 
-IME input, and macOS and Windows desktop behavior remain unverified.
+Nobody has verified IME input or the desktop behavior on macOS and Windows.

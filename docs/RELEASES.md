@@ -6,14 +6,14 @@ CI runs on every push to any branch and on every pull request:
 
 - **Format** (`ubuntu-latest`): `cargo fmt --all --check`.
 - **Build and Test** (`ubuntu-latest`, `macos-15`, and `windows-latest`):
-  - `python3 scripts/rune-source.py` prepares the pinned Rune commit with Vela's patches (see [Bumping Rune](RUNE_MIGRATION.md#bumping-rune)). The release builds run it too.
+  - `python3 scripts/rune-source.py` prepares the pinned Rune commit with Vela's patches (see [Bumping Rune](RUNE_MIGRATION.md#bumping-rune)). The release workflow runs it too.
   - `cargo clippy --workspace --all-targets --locked -- -D warnings`
   - `cargo clippy --workspace --all-targets --features dev --locked -- -D warnings`
   - `cargo test --workspace --locked`
   - `sh scripts/test-installer.sh` on Linux and macOS, and `pwsh -NoProfile -File scripts/test-installer.ps1` on Windows.
 - **Release cache** (`main` only, the same three systems): compiles the release build when its Cargo cache is missing or out of date, so that a release from any branch starts with Rune and the other dependencies compiled.
 
-Only `main` saves Cargo caches. A branch can read its own caches and those of `main`, and caches for every branch would exceed GitHub's 10 GB limit and push each other out. A branch that changes dependencies, the toolchain or the Rune pin compiles what changed on each run until it is merged.
+Only `main` saves Cargo caches. Every branch can read the caches of `main`. If each branch saved its own, together they would exceed GitHub's 10 GB limit and evict each other. A branch that changes dependencies, the toolchain or the Rune pin compiles what changed on each run until it is merged.
 
 ## 2. Signing key (Ed25519)
 
@@ -43,7 +43,7 @@ Open **Actions > Release > Run workflow** and pick the branch to publish.
 - **`release`** publishes a stable version. Enter `X.Y.Z` or leave the field empty to use the Cargo base version. The tag must be unused. If the version changes, the workflow updates both manifests and `Cargo.lock`, pushes the commit to the selected branch, and creates the release from that commit. The Actions bot needs push permission on that branch.
 - **`draft`** is off by default. Turn it on to review the release before the installer or updater sees it.
 
-The workspace tests and the release build run side by side on each system. Nothing is signed or published unless all of them pass.
+The workspace tests and the release build run side by side on each system. The workflow signs and publishes only if all of them pass.
 
 ### Publish with a tag
 
@@ -69,7 +69,7 @@ The workspace tests and the release build run side by side on each system. Nothi
 
 Both `.sig` (raw 64-byte Ed25519) and `.sshsig` (OpenSSH SSHSIG, namespace `vela-release`) come from `VELA_SIGNING_KEY`. The public keys live in [packaging/vela-release.pub](../packaging/vela-release.pub) and [packaging/vela-release-public.pem](../packaging/vela-release-public.pem).
 
-The stable channel installs stable versions. When you turn off **Include Prereleases**, Vela can downgrade from a prerelease to an earlier stable release in the same major version, down to `0.1.4`. Versions up to `0.2.3` can't read a `servers.toml` with servers added from `~/.ssh/config` (`kind = "ssh_config"`): they show an error and leave the file alone. Delete those servers before you downgrade.
+The stable channel installs stable versions. When you turn off **Include Prereleases**, Vela can downgrade from a prerelease to an earlier stable release in the same major version, down to `0.1.4`. Versions up to `0.2.3` can't read a `servers.toml` with servers added from `~/.ssh/config` (`kind = "ssh_config"`). They show an error and leave the file alone. Delete those servers before you downgrade.
 
 Vela extracts the signed archive with limits of 4096 entries and 512 MiB of unpacked data. On Windows, Vela validates `.zip` entries before extracting with system `tar.exe`, and replaces the running `vela.exe` by renaming it to `vela.exe.old`, which the next launch deletes. Archives contain only regular files and directories with relative paths, and extraction strips special permission bits. GitHub artifact URLs use two path segments, the tag and the file name. When you pass a version to the installer, the tag in the signed manifest must match it.
 
@@ -90,4 +90,4 @@ openssl pkeyutl -verify -pubin -inkey packaging/vela-release-public.pem \
   -rawin -in manifest.json -sigfile manifest.json.sig
 ```
 
-Vela checks for updates once at launch after loading the selected release channel. Failures are silent; an available release appears in the sidebar. Update previews skip the launch check.
+Vela checks for updates once at launch after loading the selected release channel. It does not report a failed check. An available release appears in the sidebar. Update previews skip the launch check.

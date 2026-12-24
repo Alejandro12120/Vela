@@ -45,6 +45,18 @@ In a narrow window the header stays on one row. It drops these in order, so that
 
 Only then does Vela cut the name. A control that loses its label keeps it in a tooltip.
 
+## Key exchange
+
+The lock in the header shows whether the connection negotiated a post-quantum key exchange. Those are the ML-KEM and sntrup761 hybrids, which OpenSSH 9.0 and later offer by default.
+
+- A lock alone means post-quantum.
+- **Classical** or **Unknown** beside the lock names the other two results. A narrow window shortens them to `!` and `?`.
+- Clients older than OpenSSH 8.5 report Unknown.
+
+Hover over the lock to see the key exchange, the host key, the cipher and, unless the cipher includes it, the MAC. Vela reads these from the connection's own `ssh`, so they describe the target host even through `ProxyJump`. It limits `LogVerbose` to the OpenSSH functions that report them, and neither stores other debug output nor shows it in error messages.
+
+On Windows, the lock describes the file-transfer `ssh.exe`, because each terminal opens its own connection.
+
 ## Server menu
 
 **⋯** in the header and a right click on a server in the sidebar open the same menu. The right click does not select the server, and the menu acts on the server it was opened on.
@@ -70,6 +82,12 @@ Ctrl+K (Cmd+K on macOS) opens one field for servers, files and actions. With a t
 - **Actions**: what can be done now, such as a new terminal, disconnecting, the MCP access of the server or Settings, with its shortcut. Each one does the same as its button, with the same confirmations.
 
 It does not open over a dialog, Settings, a menu or an MCP request, and it never answers one. A question from SSH or about a transfer that comes up while it is open shows when it closes. An MCP request shows over it, without taking the keys.
+
+## Signing in
+
+The server form lists the keys of your Bitwarden SSH agent. Vela passes the chosen public key with `IdentitiesOnly=yes`, so extra keys do not use up the server's authentication attempts. With a password, Vela asks when you connect and never writes it to disk.
+
+On macOS and Linux, Vela keeps one `ControlMaster` connection per server, so OpenSSH asks for a password, passphrase or agent approval once per session.
 
 ## First server
 

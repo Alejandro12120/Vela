@@ -40,6 +40,15 @@ While a pane has a selection, its footer offers **Copy to <name>** (`F5`), named
 
 A narrow pane leaves buttons out: Forward and Show Hidden Files under 420 pixels, and Refresh under 300. They stay in the context menu with their shortcuts, as New Folder does. The source keeps only its icon under 240 pixels.
 
+## Path bar
+
+The path bar of a pane suggests folders as you type, local or remote. Hidden folders appear when you type a dot or show hidden files.
+
+- Up and Down highlight a suggestion.
+- Tab or a click accepts it, and you can keep typing. Without a highlight, Tab completes the part that all suggestions share.
+- Enter opens the highlighted folder, or the typed path without a highlight.
+- Esc closes the suggestions.
+
 ## Filter by typing
 
 Type over a file list to show only the names that contain the text, in any case. "Find:" shows the text under the list, the footer counts the matches and each match is highlighted. Backspace removes the last letter. Escape, the × button and opening another folder clear it. Escape clears the filter first and a cut after that. Letters that need an input method or a dead key work too. Space and Delete keep their usual actions in a list, so the text cannot contain spaces. Shortcuts with Ctrl, Cmd or Alt keep working.
@@ -96,6 +105,10 @@ Selected files always change. Recursion uses the same changed-bits rule, so clea
 Vela never changes or follows symbolic links, since SFTP SETSTAT changes a link's target. It skips selected links and links found inside. The footer counts selected links, and a notice reports how many Vela skipped in total.
 
 Apply runs on the session's worker. During a long run the button counts the items examined, and Cancel (or Esc) stops between items. Failures, such as "Operation not permitted" on items owned by someone else, do not stop the run. They appear afterwards in the banner below the panes with one `path · error` line per item (the first 20, then "…and N more"). A short notice reports a stopped run and skipped links. Affected listings refresh, so the Permissions column shows the new modes. Esc or a click on the backdrop closes the dialog without applying. Enter applies when Apply is available. The dialog has no keyboard shortcut.
+
+## Remote editing
+
+Double-clicking a remote text file downloads a working copy and opens it in the editor chosen in **Settings > Editor**, or in the system's default. When you save, Vela checks the remote file for conflicts and overwrites it in place, so its inode, owner and permissions stay the same. **Activity** lists the open edits, with **Upload Now** and **Stop Editing**.
 
 ## Activity
 

@@ -789,6 +789,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2a180dd8642fa45cdb7dd721cd4c11b1cadd4929ce112ebd8b9f5803cc79d536"
 dependencies = [
  "bitflags",
+ "block2",
  "dispatch2",
  "objc2",
 ]
@@ -2335,8 +2336,10 @@ version = "0.2.4"
 dependencies = [
  "alacritty_terminal",
  "async-process",
+ "block2",
  "libc",
  "objc2",
+ "objc2-core-foundation",
  "rune",
  "rune-runtime",
  "serde_json",

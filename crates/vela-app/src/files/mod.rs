@@ -18,6 +18,7 @@ pub mod permissions;
 pub mod places;
 pub mod queue;
 pub mod rename;
+pub mod share;
 pub mod source;
 pub mod staging;
 pub mod transfers;

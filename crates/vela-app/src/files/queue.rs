@@ -202,6 +202,7 @@ impl Row {
             None => &self.name,
             Some(Purpose::Copy) if self.status == Status::Completed => "Prepared to copy",
             Some(Purpose::Drag) if self.status == Status::Completed => "Prepared to drag",
+            Some(Purpose::Share) if self.status == Status::Completed => "Prepared to share",
             Some(purpose) => purpose.caption(),
         }
     }

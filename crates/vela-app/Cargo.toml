@@ -31,9 +31,11 @@ async-process = "=2.5.0"
 libc = "=0.2.191"
 tempfile = "=3.27.0"
 
-# The window's background on macOS (src/macos.rs).
+# The window's background and the share menu on macOS (src/macos.rs).
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = "=0.6.2"
 objc2 = "=0.6.5"
+objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std", "block2", "objc2", "CFCGTypes", "CFRunLoop"] }
 
 [dev-dependencies]
 # The same Rune checkout, with the headless runtime's test accessors

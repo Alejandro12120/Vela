@@ -18,7 +18,11 @@ use crate::files::tree::RowState;
 use crate::{
     App,
     components::session_switch::SessionView,
-    files::{finder, next_pane_id, permissions::PermissionsDialog},
+    files::{
+        finder, next_pane_id,
+        permissions::PermissionsDialog,
+        share::tests::{OPENED, Opened},
+    },
     test_support::{SftpServer, connected},
     tests::{click_at, frames, press, right_click, runtime, secondary, server, settle},
     workspace::Connection,
@@ -222,8 +226,10 @@ fn the_arrows_step_over_the_file_menus_lines_and_disabled_items() {
     let rt = &mut fixture.rt;
     select(rt, true, &["000.txt", "001.txt"]);
     update(rt, true, |pane, tx| pane.open_menu(Some(0), 200., 130., tx));
-    // From New Folder, past Rename, which takes one item, to the end.
-    for item in [1, 3, 4, 5, 6, 6] {
+    // From New Folder, past Rename, which takes one item, to the end. macOS
+    // has Share… too.
+    let last = 6 + usize::from(crate::files::share::OFFERED);
+    for item in [1].into_iter().chain(3..=last).chain([last]) {
         press(rt, Key::Down, Mods::NONE);
         let key = crate::files::menu::item_key(left(rt).key(), item);
         assert_eq!(rt.focused_key(), Some(key));
@@ -984,6 +990,122 @@ fn paste_on_another_filesystem_keeps_the_originals() {
         notice(rt).as_deref(),
         Some("Cut files can only be moved within this computer. Use Copy to copy them here.")
     );
+}
+
+/// Shares the selection from the file menu, opened on the first row.
+fn share(rt: &mut Runtime<App>, left: bool) {
+    update(rt, left, |pane, tx| {
+        pane.open_menu(Some(0), 200., 130., tx);
+        pane.menu_action(Action::Share, tx);
+    });
+}
+
+/// The share menus this test opened since the last call.
+fn shared() -> Vec<Opened> {
+    OPENED.take()
+}
+
+#[test]
+fn sharing_local_files_opens_the_menu_on_them_at_once() {
+    let _clipboard = clipboard();
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("fotos ñ")).unwrap();
+    fs::write(dir.path().join("a #1.txt"), "a").unwrap();
+    fs::write(dir.path().join("b.txt"), "b").unwrap();
+    let Some((mut fixture, _remote)) = open_local(dir.path()) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    let change = finder::change_count();
+    select(rt, true, &["fotos ñ", "a #1.txt"]);
+    share(rt, true);
+    assert!(left(rt).menu.is_none());
+    let items = vec![
+        (dir.path().join("fotos ñ"), true),
+        (dir.path().join("a #1.txt"), false),
+    ];
+    let opened = shared().remove(0);
+    assert_eq!((opened.items, opened.at), (items, (200., 130.)));
+    assert_eq!(finder::change_count(), change);
+
+    // macOS couldn't show it.
+    share(rt, true);
+    (shared().remove(0).failed)();
+    settle(rt, |app| files_of(app).transfers.error.is_some());
+    assert_eq!(
+        files_of(&rt.state).transfers.error.as_deref(),
+        Some("Couldn't open the share menu")
+    );
+}
+
+#[test]
+fn sharing_remote_files_prepares_copies_without_replacing_a_copy() {
+    let _clipboard = clipboard();
+    let (_dir, local, remote) = sides();
+    fs::create_dir(remote.join("docs")).unwrap();
+    fs::write(remote.join("docs/n ñ.txt"), "n").unwrap();
+    fs::write(remote.join("report.txt"), "report").unwrap();
+    let Some(mut fixture) = open(&local, &remote) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    select(rt, false, &["docs", "report.txt"]);
+    let change = finder::change_count();
+    update(rt, false, |pane, tx| pane.finder_copy(true, tx));
+    share(rt, false);
+    let opened = || OPENED.with_borrow(|opened| opened.len());
+    // Both arrive, and only the copy writes to the clipboard.
+    settle(rt, move |_| {
+        opened() == 1 && finder::change_count() > change
+    });
+    assert_eq!(finder::change_count(), change + 1);
+    let Opened { items, at, .. } = shared().remove(0);
+    assert_eq!(at, (200., 130.));
+    let find = |name: &str| items.iter().find(|(path, _)| path.ends_with(name)).unwrap();
+    let ((docs, true), (report, false)) = (find("docs"), find("report.txt")) else {
+        panic!("{items:?}");
+    };
+    assert_eq!(items.len(), 2);
+    assert_eq!(fs::read_to_string(docs.join("n ñ.txt")).unwrap(), "n");
+    assert_eq!(fs::read_to_string(report).unwrap(), "report");
+    assert!(!finder::valid_external_paths(std::slice::from_ref(report)));
+    assert!(
+        rt.state
+            .ws
+            .queue
+            .rows
+            .iter()
+            .any(|row| row.name() == "Prepared to share")
+    );
+
+    // The copies outlive the connection, not Vela.
+    rt.update(|s: &mut App, _| {
+        s.ws.connections.remove("a");
+    });
+    frames(rt, 2);
+    assert!(report.exists());
+    rt.update(|s: &mut App, _| s.ws.begin_quit());
+    assert!(!report.exists() && !docs.exists());
+}
+
+#[test]
+fn sharing_remote_files_over_the_limit_says_so() {
+    let (_dir, local, remote) = sides();
+    let big = fs::File::create(remote.join("big.iso")).unwrap();
+    big.set_len(crate::files::staging::BYTE_LIMIT + 1).unwrap();
+    let Some(mut fixture) = open(&local, &remote) else {
+        return;
+    };
+    let rt = &mut fixture.rt;
+    select(rt, false, &["big.iso"]);
+    share(rt, false);
+    settle(rt, |app| files_of(app).transfers.error.is_some());
+    let error = files_of(&rt.state).transfers.error.clone().unwrap();
+    assert!(
+        error.starts_with("Files over 2 GB can't be shared from a server."),
+        "{error}"
+    );
+    assert!(shared().is_empty());
 }
 
 /// The left pane shows the same server as the right one.

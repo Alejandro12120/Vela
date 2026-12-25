@@ -1016,6 +1016,7 @@ impl Pane {
     }
 
     pub fn menu_action(&mut self, action: Action, tx: &mut Tx) {
+        let at = self.menu.as_ref().map(|menu| (menu.x, menu.y));
         let (folder, terminal_directory) = self.menu.take().map_or_else(
             || (self.tree.root.clone(), self.tree.root.clone()),
             |menu| (menu.folder, menu.terminal_directory),
@@ -1035,6 +1036,11 @@ impl Pane {
             }
             Action::Delete => self.delete_selected(),
             Action::Copy => self.out.push(PaneOut::CopyToOther),
+            Action::Share => {
+                if let Some(at) = at {
+                    self.share_selection(at);
+                }
+            }
             Action::Forward => self.navigate(Navigation::Forward, tx),
             Action::ToggleHidden => self.toggle_hidden(tx),
             Action::Refresh => self.refresh(),

@@ -1,6 +1,21 @@
 //! What Vela asks of AppKit itself.
 
-use objc2::{class, msg_send, runtime::AnyObject};
+use std::{
+    cell::{Cell, RefCell},
+    ffi::CString,
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
+};
+
+use block2::RcBlock;
+use objc2::{
+    MainThreadMarker, class, msg_send,
+    rc::{Allocated, Retained},
+    runtime::AnyObject,
+};
+use objc2_core_foundation::{CFRunLoop, CGPoint, CGRect, CGSize, kCFRunLoopDefaultMode};
+
+use crate::files::share::{ANCHOR_SIZE, anchor};
 
 /// `NSWindowStyleMaskTitled`.
 const TITLED: usize = 1;
@@ -49,5 +64,149 @@ pub fn keep_shadow_outside() {
             let () = msg_send![window, setBackgroundColor: color];
             let () = msg_send![window, invalidateShadow];
         }
+    }
+}
+
+thread_local! {
+    /// The last share menu. AppKit doesn't say that it keeps the picker while its
+    /// menu is open or the chosen service works, so Vela keeps it until the next
+    /// one.
+    static PICKER: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
+}
+
+/// Opens the system's share menu for `items`, each with whether it is a folder,
+/// at the point `at` of Vela's window, in points from its top left. Main thread
+/// only.
+///
+/// It opens on the next turn of the main run loop, unless `wanted` says no by
+/// then. Before macOS 13 it is a menu that runs a loop of its own until it
+/// closes, and inside Rune's poll or event handler that would hold every frame
+/// and re-enter Rune. Rune opens its own native menus this way too. The default
+/// mode also makes it wait while another menu is open.
+///
+/// Apple asks for `showRelativeToRect` on mouse down, and this comes later.
+/// `show_share_menu` is the only place to change if that turns out not to work.
+pub fn share(
+    items: Vec<(PathBuf, bool)>,
+    at: (f32, f32),
+    wanted: impl Fn() -> bool + 'static,
+    failed: impl FnOnce() + 'static,
+) {
+    let open = Cell::new(Some(move || {
+        if wanted() && !show_share_menu(&items, at) {
+            failed();
+        }
+    }));
+    let block = RcBlock::new(move || {
+        if let Some(open) = open.take() {
+            open();
+        }
+    });
+    let Some(run_loop) = CFRunLoop::main() else {
+        return;
+    };
+    // SAFETY: the mode is one of CoreFoundation's constants, and the call copies
+    // the block. The block runs on this thread, which owns what it captures.
+    unsafe {
+        run_loop.perform_block(kCFRunLoopDefaultMode.map(|mode| mode as _), Some(&block));
+    }
+    run_loop.wake_up();
+}
+
+/// Returns whether AppKit was asked to show the menu.
+fn show_share_menu(items: &[(PathBuf, bool)], at: (f32, f32)) -> bool {
+    if MainThreadMarker::new().is_none() {
+        return false;
+    }
+    // SAFETY: AppKit methods with the types they declare, on the main thread,
+    // outside Rune's handlers. Null objects are checked. `Retained` balances the
+    // `alloc`, and every other object is retained while it is used here.
+    unsafe {
+        let Some(window) = main_window() else {
+            return false;
+        };
+        let view: Option<Retained<AnyObject>> = msg_send![&*window, contentView];
+        let Some(view) = view else {
+            return false;
+        };
+        let urls: Option<Retained<AnyObject>> = msg_send![class!(NSMutableArray), array];
+        let Some(urls) = urls else {
+            return false;
+        };
+        for (path, folder) in items {
+            let Some(url) = file_url(path, *folder) else {
+                return false;
+            };
+            let () = msg_send![&*urls, addObject: &*url];
+        }
+        let picker: Allocated<AnyObject> = msg_send![class!(NSSharingServicePicker), alloc];
+        let picker: Option<Retained<AnyObject>> = msg_send![picker, initWithItems: &*urls];
+        let Some(picker) = picker else {
+            return false;
+        };
+        let bounds: CGRect = msg_send![&*view, bounds];
+        let flipped: bool = msg_send![&*view, isFlipped];
+        let CGRect { origin, size } = bounds;
+        let anchor = anchor(at, [origin.x, origin.y, size.width, size.height], flipped);
+        let rect = CGRect::new(
+            CGPoint::new(anchor.x, anchor.y),
+            CGSize::new(ANCHOR_SIZE, ANCHOR_SIZE),
+        );
+        let previous = PICKER.replace(Some(picker.clone()));
+        let () = msg_send![
+            &*picker,
+            showRelativeToRect: rect,
+            ofView: &*view,
+            preferredEdge: anchor.edge
+        ];
+        drop(previous);
+    }
+    true
+}
+
+/// Vela's window: the key window, or else the visible one with a title bar.
+/// Panels, such as an open file dialog, are not it.
+///
+/// # Safety
+///
+/// Main thread only.
+unsafe fn main_window() -> Option<Retained<AnyObject>> {
+    // SAFETY: plain AppKit getters with the types they declare. The caller is on
+    // the main thread. Null objects are checked.
+    unsafe {
+        let is_main = |window: &AnyObject| {
+            let style: usize = msg_send![window, styleMask];
+            let visible: bool = msg_send![window, isVisible];
+            let panel: bool = msg_send![window, isKindOfClass: class!(NSPanel)];
+            style & TITLED != 0 && visible && !panel
+        };
+        let app: Option<Retained<AnyObject>> = msg_send![class!(NSApplication), sharedApplication];
+        let app = app?;
+        let key: Option<Retained<AnyObject>> = msg_send![&*app, keyWindow];
+        if let Some(key) = key.filter(|window| is_main(window)) {
+            return Some(key);
+        }
+        let windows: Option<Retained<AnyObject>> = msg_send![&*app, windows];
+        let windows = windows?;
+        let count: usize = msg_send![&*windows, count];
+        (0..count).find_map(|index| {
+            let window: Option<Retained<AnyObject>> = msg_send![&*windows, objectAtIndex: index];
+            window.filter(|window| is_main(window))
+        })
+    }
+}
+
+/// The `NSURL` of a file, from the bytes of its path: a name need not be text.
+fn file_url(path: &Path, folder: bool) -> Option<Retained<AnyObject>> {
+    let path = CString::new(path.as_os_str().as_bytes()).ok()?;
+    let base: Option<&AnyObject> = None;
+    // SAFETY: the path is a C string that outlives the call, which copies it.
+    unsafe {
+        msg_send![
+            class!(NSURL),
+            fileURLWithFileSystemRepresentation: path.as_ptr(),
+            isDirectory: folder,
+            relativeToURL: base
+        ]
     }
 }

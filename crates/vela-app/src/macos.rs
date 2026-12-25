@@ -9,9 +9,9 @@ use std::{
 
 use block2::RcBlock;
 use objc2::{
-    MainThreadMarker, class, msg_send,
+    DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, extern_protocol, msg_send,
     rc::{Allocated, Retained},
-    runtime::AnyObject,
+    runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolObject},
 };
 use objc2_core_foundation::{CFRunLoop, CGPoint, CGRect, CGSize, kCFRunLoopDefaultMode};
 
@@ -19,6 +19,9 @@ use crate::files::share::{ANCHOR_SIZE, anchor};
 
 /// `NSWindowStyleMaskTitled`.
 const TITLED: usize = 1;
+
+/// `NSSharingCollaborationModeCollaborate`, an `NSInteger`.
+const COLLABORATE: isize = 1;
 
 /// Keeps the window's shadow outside a transparent window. With the clear
 /// background that Rune gives it, macOS takes the shadow from what is drawn and
@@ -67,11 +70,75 @@ pub fn keep_shadow_outside() {
     }
 }
 
+extern_protocol!(
+    // SAFETY: AppKit's protocol of this name, which inherits from `NSObject`. All
+    // its methods are optional, and `ShareDelegate` declares the one it has.
+    #[allow(clippy::missing_safety_doc)] // Clippy misses the docs in this macro.
+    unsafe trait NSSharingServicePickerDelegate: NSObjectProtocol {}
+);
+
+define_class!(
+    /// Makes the share menu send a copy. Without it macOS offers to collaborate
+    /// on a file, which first asks to move it to iCloud. Holds the restrictions
+    /// for AppKit, or none before macOS 15.
+    // SAFETY: `NSObject` has no subclassing requirements, and this class does not
+    // implement `Drop`.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = Option<Retained<AnyObject>>]
+    struct ShareDelegate;
+
+    // Not in the protocol's block below: debug builds of objc2 panic there when
+    // the system's protocol lacks the method, as it does before macOS 15.
+    impl ShareDelegate {
+        // SAFETY: AppKit declares it as taking the picker and returning a nullable
+        // array, autoreleased, which `method_id` does. It only retains an object
+        // made earlier, so nothing here can panic into AppKit.
+        #[unsafe(method_id(sharingServicePickerCollaborationModeRestrictions:))]
+        fn collaboration_mode_restrictions(
+            &self,
+            _picker: &AnyObject,
+        ) -> Option<Retained<AnyObject>> {
+            self.ivars().clone()
+        }
+    }
+
+    unsafe impl NSObjectProtocol for ShareDelegate {}
+
+    unsafe impl NSSharingServicePickerDelegate for ShareDelegate {}
+);
+
+impl ShareDelegate {
+    fn new(main_thread: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(main_thread).set_ivars(no_collaboration());
+        // SAFETY: `NSObject`'s `init`, with the type it declares.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// An `NSArray` with the restriction that turns collaboration off. It gives no
+/// reason, so the menu does not show that mode at all. `None` before macOS 15,
+/// which has no such class.
+fn no_collaboration() -> Option<Retained<AnyObject>> {
+    let class = AnyClass::get(c"NSSharingCollaborationModeRestriction")?;
+    // SAFETY: AppKit methods with the types they declare. `Retained` balances the
+    // `alloc`, and the array keeps the restriction.
+    unsafe {
+        let restriction: Allocated<AnyObject> = msg_send![class, alloc];
+        let restriction: Option<Retained<AnyObject>> =
+            msg_send![restriction, initWithDisabledMode: COLLABORATE];
+        msg_send![class!(NSArray), arrayWithObject: &*restriction?]
+    }
+}
+
+/// An `NSSharingServicePicker` and its delegate, which the picker does not retain.
+type Picker = (Retained<AnyObject>, Retained<ShareDelegate>);
+
 thread_local! {
     /// The last share menu. AppKit doesn't say that it keeps the picker while its
     /// menu is open or the chosen service works, so Vela keeps it until the next
     /// one.
-    static PICKER: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
+    static PICKER: RefCell<Option<Picker>> = const { RefCell::new(None) };
 }
 
 /// Opens the system's share menu for `items`, each with whether it is a folder,
@@ -115,9 +182,9 @@ pub fn share(
 
 /// Returns whether AppKit was asked to show the menu.
 fn show_share_menu(items: &[(PathBuf, bool)], at: (f32, f32)) -> bool {
-    if MainThreadMarker::new().is_none() {
+    let Some(main_thread) = MainThreadMarker::new() else {
         return false;
-    }
+    };
     // SAFETY: AppKit methods with the types they declare, on the main thread,
     // outside Rune's handlers. Null objects are checked. `Retained` balances the
     // `alloc`, and every other object is retained while it is used here.
@@ -144,6 +211,10 @@ fn show_share_menu(items: &[(PathBuf, bool)], at: (f32, f32)) -> bool {
         let Some(picker) = picker else {
             return false;
         };
+        let delegate = ShareDelegate::new(main_thread);
+        let protocol: &ProtocolObject<dyn NSSharingServicePickerDelegate> =
+            ProtocolObject::from_ref(&*delegate);
+        let () = msg_send![&*picker, setDelegate: protocol];
         let bounds: CGRect = msg_send![&*view, bounds];
         let flipped: bool = msg_send![&*view, isFlipped];
         let CGRect { origin, size } = bounds;
@@ -152,7 +223,7 @@ fn show_share_menu(items: &[(PathBuf, bool)], at: (f32, f32)) -> bool {
             CGPoint::new(anchor.x, anchor.y),
             CGSize::new(ANCHOR_SIZE, ANCHOR_SIZE),
         );
-        let previous = PICKER.replace(Some(picker.clone()));
+        let previous = PICKER.replace(Some((picker.clone(), delegate)));
         let () = msg_send![
             &*picker,
             showRelativeToRect: rect,

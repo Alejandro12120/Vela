@@ -83,7 +83,9 @@ Local files open the menu at once. Vela first copies remote files to its staging
 
 The staged copies stay until Vela quits, because AirDrop and Mail read them after the menu closes. Quitting while one is still sending can interrupt it. A shared copy cannot be dropped back into Vela.
 
-Nobody has tried the system menu on a Mac yet. Linux tests cover the item, the staging and the position of the menu.
+From macOS 15, Vela asks macOS only to send a copy, not to collaborate through iCloud. On macOS 13 and 14, choose "Send Copy" in the menu yourself.
+
+The menu has opened on a Mac with v0.2.5-rc.1. AirDrop and remote files are still unconfirmed there. Linux tests cover the item, the staging and the position of the menu.
 
 ## Cut and paste
 

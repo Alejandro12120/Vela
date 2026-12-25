@@ -28,6 +28,7 @@ use super::{
     Files, metadata,
     native_drag::NATIVE_DRAG,
     pane::{MoveFiles, Pane, PaneOut},
+    share,
     source::{Side, Source},
     staging,
     transfers::TransferOrigin,
@@ -54,6 +55,7 @@ pub fn change_count() -> isize {
 pub enum Purpose {
     Copy,
     Drag,
+    Share,
 }
 
 impl Purpose {
@@ -61,6 +63,7 @@ impl Purpose {
         match self {
             Self::Copy => "Preparing to copy…",
             Self::Drag => "Preparing to drag…",
+            Self::Share => "Preparing to share…",
         }
     }
 }
@@ -94,7 +97,7 @@ impl Request {
         *self.worker.lock().unwrap() = Some(worker);
     }
 
-    fn cancelled(&self) -> bool {
+    pub fn cancelled(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst)
     }
 
@@ -107,6 +110,8 @@ impl Request {
 pub struct PaneFinder {
     copy: Option<(Weak<Request>, Arc<[PathBuf]>)>,
     drag: Option<(Arc<Request>, Arc<[PathBuf]>)>,
+    /// The last share from this pane.
+    share: Weak<Request>,
     ready: HashMap<Arc<[PathBuf]>, Staged>,
     /// The selection whose drag staging hit the size limit. It stays silent
     /// until the drag leaves the window, since a drop inside Vela needs no staging.
@@ -123,6 +128,9 @@ impl Drop for PaneFinder {
             request.cancel();
         }
         if let Some((request, _)) = &self.drag {
+            request.cancel();
+        }
+        if let Some(request) = self.share.upgrade() {
             request.cancel();
         }
     }
@@ -154,6 +162,13 @@ struct PaneCopy {
     clipboard_change: isize,
 }
 
+/// The last share: its files are being prepared, or its menu was asked for.
+struct Share {
+    request: Arc<Request>,
+    /// Where the file menu was opened, in window coordinates.
+    at: (f32, f32),
+}
+
 /// Files marked with Cut, waiting for a paste that moves them.
 pub struct Cut {
     source: Source,
@@ -178,7 +193,8 @@ impl Cut {
     }
 }
 
-/// The clipboard state every pane shares: Vela's own copy and the pending cut.
+/// The state every pane shares: Vela's own clipboard copy, the pending cut and
+/// the share.
 #[derive(Default)]
 pub struct FinderState {
     pending: Option<Arc<Request>>,
@@ -186,6 +202,11 @@ pub struct FinderState {
     current: Option<ClipboardCopy>,
     active: Vec<Weak<staging::Directory>>,
     drag_directories: Vec<Arc<staging::Directory>>,
+    share: Option<Share>,
+    /// Staged copies that were shared. AirDrop and Mail read them after the
+    /// share menu closes and don't say when they are done, so they stay until
+    /// Vela quits.
+    share_directories: Vec<Arc<staging::Directory>>,
     quitting: bool,
     cut: Option<Cut>,
     generation: u64,
@@ -198,6 +219,13 @@ impl FinderState {
         self.pane_copy = None;
         if let Some(request) = self.pending.take() {
             request.cancel();
+        }
+    }
+
+    /// Stops preparing a share, and keeps its menu from opening if it hasn't.
+    fn cancel_share(&mut self) {
+        if let Some(share) = self.share.take() {
+            share.request.cancel();
         }
     }
 
@@ -253,6 +281,7 @@ impl FinderState {
 
     pub fn begin_quit(&mut self) {
         self.cancel_copy();
+        self.cancel_share();
         self.quitting = true;
     }
 
@@ -270,6 +299,7 @@ impl FinderState {
         }
         self.current = None;
         self.drag_directories.clear();
+        self.share_directories.clear();
         if let Some(root) = root
             && let Err(error) = staging::cleanup(&root, clipboard)
         {
@@ -491,6 +521,8 @@ pub enum Handoff {
     /// The system clipboard. `in_vela` tells whether pasting in the other pane
     /// still works, which needs a paired remote pane.
     Clipboard { in_vela: bool },
+    /// The system's share menu.
+    Share,
 }
 
 pub fn size_limit_message(handoff: Handoff) -> String {
@@ -504,6 +536,9 @@ pub fn size_limit_message(handoff: Handoff) -> String {
         ),
         Handoff::Clipboard { in_vela: false } => format!(
             "Files over {limit} can't be pasted into other apps. Press F5 to copy to the other pane instead."
+        ),
+        Handoff::Share => format!(
+            "Files over {limit} can't be shared from a server. Copy them to this computer and share them from there instead."
         ),
     }
 }
@@ -525,8 +560,10 @@ pub fn drag_blocker(too_large: bool, preparing: bool) -> Option<DragBlocker> {
     }
 }
 
-fn prepare_error() -> &'static str {
-    if cfg!(target_os = "linux") {
+fn prepare_error(purpose: Purpose) -> &'static str {
+    if purpose == Purpose::Share {
+        "Couldn't prepare the files to share"
+    } else if cfg!(target_os = "linux") {
         "Couldn't prepare the files for the file manager"
     } else {
         "Couldn't prepare the files for Finder"
@@ -635,6 +672,71 @@ impl Pane {
             self.finder.copy = Some((Arc::downgrade(&request), paths.clone()));
         }
         self.stage(paths, Purpose::Copy, request);
+    }
+
+    /// Share… in the file menu, which was opened at `at`: the system's share
+    /// menu for the selection. A remote one is staged first. A newer share
+    /// replaces one that is still being prepared.
+    pub fn share_selection(&mut self, at: (f32, f32)) {
+        let paths = self.tree.selected_paths();
+        if paths.is_empty() || self.shared().quitting {
+            return;
+        }
+        let request = self.begin_share(at);
+        if self.source.side() == Side::Remote {
+            self.stage(paths, Purpose::Share, request);
+        } else {
+            self.open_share(local_urls(&paths), at, request);
+        }
+    }
+
+    fn begin_share(&mut self, at: (f32, f32)) -> Arc<Request> {
+        let request = Arc::new(Request::default());
+        self.finder.share = Arc::downgrade(&request);
+        let mut shared = self.shared();
+        shared.cancel_share();
+        shared.share = Some(Share {
+            request: request.clone(),
+            at,
+        });
+        request
+    }
+
+    fn open_share(&self, items: Vec<(PathBuf, bool)>, at: (f32, f32), request: Arc<Request>) {
+        dev::log(format_args!("Share: {} paths", items.len()));
+        let inbox = self.inbox().clone();
+        share::open(items, at, request, move || {
+            inbox.push(Box::new(|files: &mut Files, tx: &mut Tx| {
+                let error = FinderOut::Error("Couldn't open the share menu".into());
+                files.transfers.finder(error, tx);
+            }));
+        });
+    }
+
+    /// The staging of a share ended.
+    fn finish_share(
+        &mut self,
+        request: &Arc<Request>,
+        session: &Session,
+        result: Result<Stage, String>,
+    ) {
+        let at = match &self.shared().share {
+            Some(share) if Arc::ptr_eq(&share.request, request) => share.at,
+            _ => return,
+        };
+        if request.cancelled() {
+            return;
+        }
+        match result {
+            Ok(Stage::Ready(_)) if session.is_closed() => {}
+            Ok(Stage::Ready(staged)) => {
+                self.shared().share_directories.push(staged.directory);
+                self.open_share(staged.urls, at, request.clone());
+            }
+            Ok(Stage::Cancelled) => {}
+            Ok(Stage::TooLarge) => self.finder_error(self.limit_message(Handoff::Share)),
+            Err(error) => self.finder_error(error),
+        }
     }
 
     pub fn invalidate_drag_cache(&mut self) {
@@ -1116,6 +1218,10 @@ impl Pane {
         result: Result<Stage, String>,
         tx: &mut Tx,
     ) {
+        if purpose == Purpose::Share {
+            self.finish_share(request, &session, result);
+            return;
+        }
         self.check_copy_selection();
         if purpose == Purpose::Copy {
             let mut shared = self.shared();
@@ -1261,7 +1367,7 @@ fn stage_job(
             return match status {
                 Status::Cancelled => Ok(Stage::Cancelled),
                 Status::Completed if !staged.urls.is_empty() => Ok(Stage::Ready(staged)),
-                _ => Err(prepare_error().into()),
+                _ => Err(prepare_error(purpose).into()),
             };
         }
     }
@@ -1285,6 +1391,10 @@ mod tests {
         assert_eq!(
             size_limit_message(Handoff::Clipboard { in_vela: false }),
             "Files over 2 GB can't be pasted into other apps. Press F5 to copy to the other pane instead."
+        );
+        assert_eq!(
+            size_limit_message(Handoff::Share),
+            "Files over 2 GB can't be shared from a server. Copy them to this computer and share them from there instead."
         );
     }
 
@@ -1539,5 +1649,189 @@ mod tests {
             file_uri(Path::new("/tmp/a b#ñ.txt")),
             "file:///tmp/a%20b%23%C3%B1.txt"
         );
+    }
+
+    /// Shares from a remote pane whose staging ended as each test says.
+    #[cfg(unix)]
+    mod sharing {
+        use super::*;
+        use crate::{files::share::tests::OPENED, test_support::SftpServer};
+
+        const AT: (f32, f32) = (200., 130.);
+
+        struct Remote {
+            pane: Pane,
+            session: Session,
+            cache: tempfile::TempDir,
+            _sftp: SftpServer,
+        }
+
+        impl Remote {
+            fn start() -> Option<Self> {
+                let sftp = SftpServer::start()?;
+                let session = sftp.session.clone();
+                Some(Self {
+                    pane: Pane::new(
+                        super::super::super::next_pane_id(),
+                        super::super::super::Slot::Right,
+                        Source::Remote(session.clone()),
+                        PathBuf::from("/"),
+                        Default::default(),
+                        Default::default(),
+                        Default::default(),
+                    ),
+                    session,
+                    cache: tempfile::tempdir().unwrap(),
+                    _sftp: sftp,
+                })
+            }
+
+            /// A finished stage of `name`, and its folder.
+            fn staged(&self, name: &str) -> (Stage, PathBuf) {
+                let directory = staging::create(self.cache.path()).unwrap();
+                let path = directory.path().to_owned();
+                std::fs::write(path.join(name), name).unwrap();
+                let staged = Staged {
+                    urls: vec![(path.join(name), false)],
+                    directory: Arc::new(directory),
+                    sources: vec![Path::new("/").join(name)],
+                };
+                (Stage::Ready(staged), path)
+            }
+
+            fn finish(&mut self, request: &Arc<Request>, result: Result<Stage, String>) {
+                self.pane.finish_share(request, &self.session, result);
+            }
+        }
+
+        /// The names shared since the last call.
+        fn opened() -> Vec<String> {
+            OPENED
+                .take()
+                .iter()
+                .flat_map(|share| &share.items)
+                .map(|(path, _)| path.file_name().unwrap().to_string_lossy().into_owned())
+                .collect()
+        }
+
+        #[test]
+        fn shared_copies_stay_until_vela_quits() {
+            let Some(mut remote) = Remote::start() else {
+                return;
+            };
+            let mut folders = Vec::new();
+            for name in ["a ñ.txt", "b.txt"] {
+                let request = remote.pane.begin_share(AT);
+                let (stage, folder) = remote.staged(name);
+                remote.finish(&request, Ok(stage));
+                assert_eq!(opened(), [name]);
+                folders.push(folder);
+            }
+            // The pane goes with its connection, but AirDrop may still be reading.
+            let shared = remote.pane.finder_shared.clone();
+            drop(remote.pane);
+            staging::cleanup(remote.cache.path(), &[]).unwrap();
+            assert!(folders[0].join("a ñ.txt").exists() && folders[1].join("b.txt").exists());
+            shared.borrow_mut().quit_cleanup(&[]);
+            assert!(folders.iter().all(|folder| !folder.exists()));
+        }
+
+        #[test]
+        fn only_the_share_still_wanted_opens() {
+            type Meanwhile = fn(&mut Remote, &Arc<Request>);
+            let cases: [(&str, Meanwhile); 4] = [
+                ("cancelled", |_, request| request.cancel()),
+                ("replaced by a newer one", |remote, _| {
+                    remote.pane.begin_share((1., 1.));
+                }),
+                ("the session closed", |remote, _| {
+                    let _ = crate::worker::block_on(remote.session.disconnect());
+                    crate::worker::block_on(remote.session.closed());
+                }),
+                ("Vela is quitting", |remote, _| {
+                    remote.pane.shared().begin_quit();
+                }),
+            ];
+            for (name, meanwhile) in cases {
+                let Some(mut remote) = Remote::start() else {
+                    return;
+                };
+                let request = remote.pane.begin_share(AT);
+                meanwhile(&mut remote, &request);
+                let (stage, folder) = remote.staged("a.txt");
+                remote.finish(&request, Ok(stage));
+                assert!(opened().is_empty(), "{name}");
+                assert!(!folder.exists(), "{name}: its copies go");
+            }
+        }
+
+        #[test]
+        fn a_share_that_was_not_prepared_opens_nothing() {
+            let Some(mut remote) = Remote::start() else {
+                return;
+            };
+            for result in [
+                Ok(Stage::Cancelled),
+                Ok(Stage::TooLarge),
+                Err("No space left".to_owned()),
+            ] {
+                let request = remote.pane.begin_share(AT);
+                remote.finish(&request, result);
+                assert!(opened().is_empty());
+            }
+        }
+
+        /// The menu itself opens a moment later, so it asks the request again.
+        #[test]
+        fn a_menu_about_to_open_is_called_off_with_its_pane_or_by_a_newer_one() {
+            let wanted = || !OPENED.with_borrow(|opened| opened[0].request.cancelled());
+            for newer in [true, false] {
+                let Some(mut remote) = Remote::start() else {
+                    return;
+                };
+                let request = remote.pane.begin_share(AT);
+                let (stage, _) = remote.staged("a.txt");
+                remote.finish(&request, Ok(stage));
+                assert!(wanted());
+                if newer {
+                    remote.pane.begin_share(AT);
+                } else {
+                    drop(remote);
+                }
+                assert!(!wanted());
+                OPENED.take();
+            }
+        }
+
+        #[test]
+        fn a_share_leaves_a_pending_copy_cut_and_drag_alone() {
+            let Some(mut remote) = Remote::start() else {
+                return;
+            };
+            let paths: Arc<[PathBuf]> = [PathBuf::from("/a.txt")].into();
+            let (copy, drag) = (Arc::new(Request::default()), Arc::new(Request::default()));
+            remote.pane.finder.copy = Some((Arc::downgrade(&copy), paths.clone()));
+            remote.pane.finder.drag = Some((drag.clone(), paths.clone()));
+            {
+                let mut shared = remote.pane.shared();
+                shared.pending = Some(copy.clone());
+                shared.cut = Some(Cut {
+                    source: Source::Local,
+                    rows: Rc::new(paths.iter().cloned().collect()),
+                    paths: paths.clone(),
+                    change: change_count(),
+                });
+            }
+            let request = remote.pane.begin_share(AT);
+            let (stage, _) = remote.staged("a.txt");
+            remote.finish(&request, Ok(stage));
+            assert_eq!(opened(), ["a.txt"]);
+
+            assert!(!copy.cancelled() && !drag.cancelled());
+            let finder = &remote.pane.finder;
+            assert!(finder.copy.is_some() && finder.drag.is_some() && finder.ready.is_empty());
+            let shared = remote.pane.shared();
+            assert!(shared.pending.is_some() && shared.cut.is_some() && shared.current.is_none());
+        }
     }
 }

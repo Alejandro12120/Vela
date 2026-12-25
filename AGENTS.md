@@ -191,4 +191,6 @@ Windows includes the MCP server, CLI, harness registration and Agents UI. IPC us
 
 Files panes have a draggable split and metadata column widths, plus per-pane header sorting, and the dock under them (`dock.rs`: terminal tabs, the terminal in Both, and Activity) a draggable height. These preferences persist under `[files]` in settings.toml. See [Files layout and sorting](docs/FILES.md) for defaults, clamps and ordering.
 
+The file menu has **Share…** on macOS only (`files::share::OFFERED`). `share_selection` in `finder.rs` stages remote files with `Purpose::Share` and keeps those copies until Vela quits. `macos::share` opens `NSSharingServicePicker` on the next turn of the main run loop, never inside a Rune handler. Tests record the call in `files::share::tests::OPENED` instead. The native menu has opened on a Mac with v0.2.5-rc.1; AirDrop, remote files and the copy-only restriction (`ShareDelegate`, from macOS 15) are unconfirmed there. See [Share](docs/FILES.md#share).
+
 Dragging within a file pane moves items. Dragging into the opposite pane copies through the transfer queue. Ctrl/Cmd+X then Ctrl/Cmd+V moves within the same server connection or between local panes only. See [Cut and paste](docs/FILES.md#cut-and-paste).

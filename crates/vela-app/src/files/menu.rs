@@ -30,6 +30,7 @@ pub enum Action {
     Permissions,
     Delete,
     Copy,
+    Share,
     Forward,
     ToggleHidden,
     Refresh,
@@ -127,6 +128,8 @@ struct Around<'a> {
     destination: Option<&'a str>,
     /// There is no other pane: the server isn't connected.
     alone: bool,
+    /// The system has a share menu.
+    share: bool,
     hidden_shown: bool,
     /// Whether there is somewhere to go forward to, in a pane too narrow for
     /// that button.
@@ -186,6 +189,15 @@ fn groups(
             ),
             "F5",
             on_row && selected > 0 && around.destination.is_some(),
+        ));
+    }
+    if around.share {
+        selection.push(Item::new(
+            Action::Share,
+            IconName::Share,
+            "Share…",
+            "",
+            on_row && selected > 0,
         ));
     }
     let mut start = Vec::new();
@@ -282,6 +294,7 @@ pub fn view(
             copy_icon: pane.copy_icon(),
             destination,
             alone: pane.alone,
+            share: super::share::OFFERED,
             hidden_shown: pane.tree.show_hidden,
             forward: (pane.width < super::view::WIDE)
                 .then(|| pane.target(Navigation::Forward).is_some()),
@@ -375,6 +388,7 @@ mod tests {
 
     /// The groups for one selected row, as labels; a disabled one in brackets.
     fn shown(
+        share: bool,
         on_row: bool,
         selected: usize,
         run: RunState,
@@ -395,6 +409,7 @@ mod tests {
                 copy_icon: IconName::Copy,
                 destination: Some("web-2"),
                 alone: false,
+                share,
                 hidden_shown: false,
                 forward: None,
             },
@@ -414,7 +429,7 @@ mod tests {
         let delete = &["Delete…"][..];
         let external = crate::external_terminal::action_label("Run", None);
         assert_eq!(
-            shown(true, 1, RunState::Remote, T::Shown, P::Enabled),
+            shown(false, true, 1, RunState::Remote, T::Shown, P::Enabled),
             [
                 create,
                 &["Rename", "Permissions…", "Copy to web-2"],
@@ -425,7 +440,7 @@ mod tests {
         );
         // Several items, among them only links.
         assert_eq!(
-            shown(true, 3, RunState::Hidden, T::Shown, P::Disabled),
+            shown(false, true, 3, RunState::Hidden, T::Shown, P::Disabled),
             [
                 create,
                 &["[Rename]", "[Permissions…]", "Copy to web-2"],
@@ -436,7 +451,7 @@ mod tests {
         );
         // A local pane has neither terminals nor permissions.
         assert_eq!(
-            shown(true, 1, RunState::Disabled, T::Hidden, P::Hidden),
+            shown(false, true, 1, RunState::Disabled, T::Hidden, P::Hidden),
             [
                 create,
                 &["Rename", "Copy to web-2"],
@@ -446,13 +461,50 @@ mod tests {
             ]
         );
         assert_eq!(
-            shown(false, 1, RunState::Hidden, T::Hidden, P::Hidden),
+            shown(false, false, 1, RunState::Hidden, T::Hidden, P::Hidden),
             [
                 create,
                 &["[Rename]", "[Copy to web-2]"],
                 refresh,
                 &["[Delete…]"],
             ]
+        );
+    }
+
+    #[test]
+    fn share_ends_the_selection_group_where_the_system_offers_it() {
+        use PermissionsItem as P;
+        use TerminalHere as T;
+        let selection = |share, on_row, selected, terminal, permissions| -> Vec<String> {
+            shown(
+                share,
+                on_row,
+                selected,
+                RunState::Hidden,
+                terminal,
+                permissions,
+            )
+            .swap_remove(1)
+        };
+        // A remote pane, then a local one.
+        assert_eq!(
+            selection(true, true, 1, T::Shown, P::Enabled),
+            ["Rename", "Permissions…", "Copy to web-2", "Share…"]
+        );
+        assert_eq!(
+            selection(true, true, 3, T::Hidden, P::Hidden),
+            ["[Rename]", "Copy to web-2", "Share…"]
+        );
+        // Off the rows, or with nothing selected.
+        for (on_row, selected) in [(false, 1), (true, 0)] {
+            assert_eq!(
+                selection(true, on_row, selected, T::Hidden, P::Hidden),
+                ["[Rename]", "[Copy to web-2]", "[Share…]"]
+            );
+        }
+        assert_eq!(
+            selection(false, true, 1, T::Hidden, P::Hidden),
+            ["Rename", "Copy to web-2"]
         );
     }
 

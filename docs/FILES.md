@@ -75,6 +75,16 @@ Drag files or folders from Finder, Dolphin or another file manager onto a remote
 
 Vela keeps the temporary copies of remote files for a drag out in its staging folder (`$XDG_CACHE_HOME/vela/staging`, `~/Library/Caches/Vela/staging`). It refuses a drop that includes any file from there, so dragging a staged copy back in cannot send it to the server. The pane shows no highlight and uploads nothing, even when the selection also has other files. The check compares real paths, so symlinks and `..` do not get around it.
 
+## Share
+
+On macOS, right-click a selection and choose **Share…** to open the system's share menu, with AirDrop, Mail, Messages and your share extensions. It works in local and remote panes, with files and folders. Linux and Windows do not show the item.
+
+Local files open the menu at once. Vela first copies remote files to its staging folder. Activity shows "Preparing to share…" with its progress and **Cancel**, and the menu opens when the copies are ready. The limit is 2 GB, as for a drag to another app. Over it, copy the files to this computer and share them from there. A newer share replaces one that is still being prepared. Disconnecting stops it. The clipboard, a cut and a pending drag stay as they were.
+
+The staged copies stay until Vela quits, because AirDrop and Mail read them after the menu closes. Quitting while one is still sending can interrupt it. A shared copy cannot be dropped back into Vela.
+
+Nobody has tried the system menu on a Mac yet. Linux tests cover the item, the staging and the position of the menu.
+
 ## Cut and paste
 
 Ctrl+X (Cmd+X on macOS) in a file list marks the selected items as cut. Their icons fade and their names turn secondary wherever they are visible, including other panes and views of the same server. Paste (Ctrl/Cmd+V) then moves them into the folder a regular paste would use: the selected folder under the cursor, or else the pane's folder. The move uses the same rename, conflict dialog and open-edit check as dragging within a pane, and refreshes the panes that show either folder.

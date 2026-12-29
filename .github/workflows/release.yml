@@ -32,6 +32,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Match Info.plist's LSMinimumSystemVersion while linking against the macOS 26 SDK.
+  MACOSX_DEPLOYMENT_TARGET: '14.0'
 
 jobs:
   prepare:
@@ -149,7 +151,7 @@ jobs:
           - platform: linux-x86_64
             os: ubuntu-latest
           - platform: macos-aarch64
-            os: macos-15
+            os: macos-26
           - platform: windows-x86_64
             os: windows-latest
     steps:
@@ -224,7 +226,7 @@ jobs:
             os: ubuntu-latest
             asset: vela-${{ needs.prepare.outputs.version }}-linux-x86_64.tar.gz
           - platform: macos-aarch64
-            os: macos-15
+            os: macos-26
             asset: Vela-${{ needs.prepare.outputs.version }}-macos-aarch64.tar.gz
           - platform: windows-x86_64
             os: windows-latest

@@ -5,7 +5,7 @@
 CI runs on every push to any branch and on every pull request:
 
 - **Format** (`ubuntu-latest`): `cargo fmt --all --check`.
-- **Build and Test** (`ubuntu-latest`, `macos-15`, and `windows-latest`):
+- **Build and Test** (`ubuntu-latest`, `macos-26`, and `windows-latest`):
   - `python3 scripts/rune-source.py` prepares the pinned Rune commit with Vela's patches (see [Bumping Rune](RUNE_MIGRATION.md#bumping-rune)). The release workflow runs it too.
   - `cargo clippy --workspace --all-targets --locked -- -D warnings`
   - `cargo clippy --workspace --all-targets --features dev --locked -- -D warnings`

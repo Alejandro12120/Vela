@@ -16,6 +16,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Match Info.plist's LSMinimumSystemVersion while linking against the macOS 26 SDK.
+  MACOSX_DEPLOYMENT_TARGET: '14.0'
 
 jobs:
   fmt:
@@ -71,7 +73,7 @@ jobs:
           - name: Linux
             os: ubuntu-latest
           - name: macOS
-            os: macos-15
+            os: macos-26
           - name: Windows
             os: windows-latest
     steps:
@@ -149,7 +151,7 @@ jobs:
           - name: Linux
             os: ubuntu-latest
           - name: macOS
-            os: macos-15
+            os: macos-26
           - name: Windows
             os: windows-latest
     steps:
